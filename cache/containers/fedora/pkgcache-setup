@@ -32,6 +32,10 @@ set -euo pipefail
 CACHE="${CACHE:-http://noir.lan:3129}"
 REPO_DIR=/etc/yum.repos.d
 CACHE_REPO="$REPO_DIR/fedora-cache.repo"
+# Fedora 45+ ships the stock repos in /usr/share/dnf5/repos.d (fedora-repos pkg), not
+# /etc/yum.repos.d. They cannot be edited in place (rpm-owned), so for those we drop an
+# override fragment; dnf5 merges /etc/dnf/repos.override.d over any repo of that id.
+OVERRIDE=/etc/dnf/repos.override.d/50-pkgcache.repo
 BAK=.pkgcache-bak
 
 # The distro's own repos we take over: "<file>:<repo id to flip inside it>".
@@ -79,9 +83,12 @@ clear_config_manager_override() {
     dnf config-manager unsetopt fedora.enabled updates.enabled >/dev/null 2>&1 || true
 }
 
+# Repo ids dnf says are enabled right now (effective state, overrides included).
+enabled_ids() { dnf repolist --enabled 2>/dev/null | awk 'NR>1 {print $1}'; }
+
 if [ "$MODE" = revert ]; then
-    rm -f "$CACHE_REPO"
-    echo "  removed $CACHE_REPO"
+    rm -f "$CACHE_REPO" "$OVERRIDE"
+    echo "  removed $CACHE_REPO and $OVERRIDE (if present)"
     for entry in "${STOCK[@]}"; do
         f="${REPO_DIR}/${entry%%:*}"; id="${entry##*:}"
         if [ -f "${f}${BAK}" ]; then
@@ -94,10 +101,9 @@ if [ "$MODE" = revert ]; then
     done
     clear_config_manager_override
     for entry in "${STOCK[@]}"; do
-        f="${REPO_DIR}/${entry%%:*}"; id="${entry##*:}"
-        [ -f "$f" ] || continue
-        if [ "$(section_enabled "$f" "$id")" != 1 ]; then
-            echo "error: [$id] is still not enabled in $f after revert" >&2
+        id="${entry##*:}"
+        if ! enabled_ids | grep -qx "$id"; then
+            echo "error: [$id] is still not enabled after revert" >&2
             exit 1
         fi
     done
@@ -133,10 +139,14 @@ echo "  wrote $CACHE_REPO"
 # Disable the stock metalink repos so dnf pulls through the cache instead.
 # Back up before editing, once -- a second run must not overwrite the pristine
 # copy with the already-disabled one.
+rm -f "$OVERRIDE"
 for entry in "${STOCK[@]}"; do
     f="${REPO_DIR}/${entry%%:*}"; id="${entry##*:}"
     if [ ! -f "$f" ]; then
-        echo "  note: $f absent, nothing to disable"
+        # Fedora 45+: vendor repo, not under /etc. Disable it via the override fragment.
+        mkdir -p "$(dirname "$OVERRIDE")"
+        printf '[%s]\nenabled=0\n\n' "$id" >>"$OVERRIDE"
+        echo "  disabled stock [$id] via $OVERRIDE (no $f)"
         continue
     fi
     [ -f "${f}${BAK}" ] || { cp -a "$f" "${f}${BAK}"; echo "  backed up $f -> $(basename "$f")${BAK}"; }
@@ -148,6 +158,16 @@ for entry in "${STOCK[@]}"; do
     echo "  disabled stock [$id] (metalink) in $f"
 done
 clear_config_manager_override
+
+# Verify what dnf will actually use, not what we wrote -- the absent-file case once
+# passed silently and left the stock metalink repos on.
+for entry in "${STOCK[@]}"; do
+    id="${entry##*:}"
+    if enabled_ids | grep -qx "$id"; then
+        echo "error: stock [$id] is still enabled after disabling it" >&2
+        exit 1
+    fi
+done
 
 if [ "$MODE" = makecache ]; then
     echo ">> dnf makecache"

@@ -43,5 +43,14 @@ echo ">> [$CE] pushing ${IMAGE}:latest and any other ${IMAGE}:<tag>"
     | sort -u \
     | while read -r tag; do
         echo "   push ${IMAGE}:${tag}"
-        "$CE" push "${IMAGE}:${tag}"
+        # Short names are ambiguous under podman: ${IMAGE}:${tag} resolves to a stale
+        # docker.io/ copy ahead of the fresh localhost/ build (and consumers' FROM does
+        # the same). So push the localhost/ image explicitly, then move the local
+        # docker.io/ tag onto it so the short name means what ./build just made.
+        if "$CE" image inspect "localhost/${IMAGE}:${tag}" >/dev/null 2>&1; then
+            "$CE" push "localhost/${IMAGE}:${tag}" "docker://docker.io/${IMAGE}:${tag}"
+            "$CE" tag "localhost/${IMAGE}:${tag}" "docker.io/${IMAGE}:${tag}"
+        else
+            "$CE" push "${IMAGE}:${tag}"
+        fi
     done

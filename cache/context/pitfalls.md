@@ -586,3 +586,34 @@ perfectly correct. The bug was in the check, not the change it was checking.
 
 ## Sources
 - pkgcache: `containers/ubuntu/pkgcache-setup` (`apt_source_files`, `grep_apt_sources`)
+
+---
+
+# Fedora 45 stock repos live in `/usr/share/dnf5/repos.d`; and podman short names pick a stale `docker.io/` copy  [OBSERVED 2026-11-08]
+
+## Problem
+
+Two stacked failures, found chasing "not all repos are cached" in a child build.
+
+1. From Fedora 45 the stock `fedora`/`updates` repos are shipped by `fedora-repos` in
+   `/usr/share/dnf5/repos.d/`, not `/etc/yum.repos.d/`. `pkgcache-setup` only edited
+   `/etc/yum.repos.d`, printed `note: ... absent, nothing to disable`, and exited 0 -- the
+   image had the cache repos AND the stock metalink repos enabled (uncached downloads).
+2. Every "verification" ran `iphands/pkgcache-fedora:<tag>` by short name. Under podman
+   that resolved to an older `docker.io/iphands/...` local copy, not the fresh
+   `localhost/` build -- so checks read the wrong image, and `./publish` (also short
+   names) would have pushed the stale one. Child `FROM iphands/pkgcache-fedora:45-arm64`
+   hit the same copy.
+
+## Fix / How to avoid
+
+- Disable rpm-owned repos with a `/etc/dnf/repos.override.d/50-pkgcache.repo` fragment
+  (`[id]\nenabled=0`); `--revert` deletes it. Never edit `/usr/share`.
+- After disabling, assert on **effective** state (`dnf repolist --enabled`), never on "the
+  file wasn't there". A skipped branch that exits 0 is a silent failure.
+- Qualify names: `localhost/...` to verify/push local builds; `publish` now pushes
+  `localhost/X` -> `docker://docker.io/X` and retags the local `docker.io/` name.
+- Check `podman image inspect <name> --format '{{.ID}}'` when a result contradicts the build.
+
+## Sources
+- cache: containers/fedora/pkgcache-setup, containers/fedora/publish
