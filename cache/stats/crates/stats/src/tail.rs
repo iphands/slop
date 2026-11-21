@@ -404,7 +404,10 @@ mod tests {
     fn a_partial_trailing_line_is_not_consumed_until_it_is_complete() {
         let d = tempfile::tempdir().unwrap();
         let full = line("/debian/pool/a/x_1_all.deb", 100, "HIT");
-        let partial = "1784418424.0\t192.168.10.10\tGET\t200\t50\t-\tHIT\t0.1\t/deb";
+        let partial = format!(
+            "{:.3}\t192.168.10.10\tGET\t200\t50\t-\tHIT\t0.1\t/deb",
+            now()
+        );
         let p = write_log(
             d.path(),
             "access-2026-07-18.log",
@@ -414,6 +417,7 @@ mod tests {
         let mut c = db_conn();
         let r = tick(&mut c, d.path()).unwrap();
         assert_eq!(r.lines, 1, "the partial line must not be parsed");
+        assert_eq!(r.parse_errors, 0, "the complete line must parse");
         let cp = db::checkpoint_by_name(&c, "access-2026-07-18.log")
             .unwrap()
             .unwrap();
@@ -427,7 +431,12 @@ mod tests {
         let mut f = File::options().append(true).open(&p).unwrap();
         f.write_all(b"ian/pool/a/z_1_all.deb\n").unwrap();
         let r = tick(&mut c, d.path()).unwrap();
-        assert_eq!(r.lines, 1);
+        assert_eq!(r.lines, 1, "the completed line must ingest exactly once");
+        assert_eq!(
+            r.parse_errors, 0,
+            "a stale msec would land here, not as lines=0"
+        );
+        assert_eq!(db::total(&c, "bytes_saved").unwrap(), 150);
     }
 
     #[test]
