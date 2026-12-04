@@ -201,7 +201,8 @@ Checked 2026-12-04 by reading the cited lines unless marked otherwise.
   item has `HEALTH_IGNORE_MAX` (`g_items.c:842-848`). `EntityClass` has one `ItemHealth` variant
   (`perception.rs:48-59`), so stimpacks and mega cannot be told apart from medkits today.
 - **`bot_task` already tracks `was_active`** (anchor "let mut was_active = false"; consumed at the two "let kind = if was_active" sites) and uses it to pick the
-  error kind for a rejected or timed-out *re*-handshake (`:1171-1175`, `:1235-1239`). It does not
+  error kind for a rejected or timed-out *re*-handshake — the two "let kind = if was_active" sites
+  named in the line above. It does not
   reach the supervisor.
 - **`nav.update(pos, None)`**: `cm` gates exactly one branch in `update`, the flat-wall replan
   (`nav.rs:642`). `main`, `q3` and `xon` pass `None` (`brains/main.rs:461`, `brains/q3/mod.rs:287,
@@ -353,7 +354,7 @@ touch those functions and does not resume it.
 
 **File**: `crates/q2proto/src/frame.rs`
 
-**What to do**: in both carry-through loops (`:102-108`, `:128-134`) set `e.event = 0`. The
+**What to do**: in both carry-through loops (anchor: "e.event = 0") set `e.event = 0`. The
 server omitted the entity, so it has no event this frame (`cl_parse.c:272-279`). Latent today —
 nothing reads `event` — but T1 makes item-respawn events reachable.
 
@@ -480,7 +481,8 @@ health 60 → the health pack; `best_item_goal` and `best_item_goal_weighted` ne
 
 ### T4: Confirm baselines on a live server; correct the two notes (live)
 
-**Files**: `context/pitfalls.md`, `crates/qbots/src/main.rs` (comment at `:1543-1548`),
+**Files**: `context/pitfalls.md`, `crates/qbots/src/main.rs` (the `QBOTS_OBSERVE_MOVERS`
+diagnostic comment — anchor: "QBOTS_OBSERVE_MOVERS set, log MOVING"),
 `context/brain_notes.md`
 
 **What to do**: needs the human's go-ahead. With the post-T1 binary run
@@ -563,8 +565,8 @@ survives `register` being called again.
 >    `cargo test -p qbots has_joined` **must print `3 passed`** — the *count* is the assertion,
 >    never the exit code, and the test names carry the filter token on purpose.
 >    **This is the third occurrence in this plan** (T2's `carried` matched 0, T3's `health`
->    matched 8 unrelated tests including a tautology). T20's `health_event` (`:1080`) and T24's
->    `low_power` (`:1187`) **also match zero today** — both verified, both must be fixed by their
+>    matched 8 unrelated tests including a tautology). T20's `health_event` Verify line and T24's
+>    `low_power` Verify line **also match zero today** — both verified, both must be fixed by their
 >    own tasks, and T27 should harvest the pattern into `pitfalls.md`.
 > 2. **"A flag on the per-bot entry" is ambiguous and the literal reading is wrong.** A `joined`
 >    field on `BotTally` would force `totals()` to invent a fleet-wide meaning for a bool (any?
@@ -1452,7 +1454,7 @@ Real, lower value, or needing a decision. Each was checked in the review.
 | T3-e | `best_item_goal`'s hunger bump is gated on `view.is_low_health()` = `health < 25` (`perception.rs:618-620`), so a bot at 25–99 gets **no** health hunger at all while `best_item_goal_weighted` ramps at 50/80. Two pickers, two unrelated thresholds, and the un-weighted one has a dead zone | Pre-existing; orthogonal to the refusal gate (which is a *filter*, not a multiplier). Do not conflate the two when fixing. Reviewer: neckbeard |
 | T3-f | `brains/main.rs` (anchor "let weapon_in_reach = matches!(") computes `weapon_in_reach` as `matches!(best_item_goal_weighted(…), Some((_, EntityClass::ItemWeapon)))` — it reads **which item won** `max_by`, not whether a weapon exists. T3's filter removes health candidates, so at full health the winner can shift and flip that bool from false to true (it feeds `flee_hard`). Probably an improvement, but it means the guard is **not confined to goal choice** | A consequence of T3 worth knowing before T10–T12 change combat gating. Reviewer: hoodie |
 | T3-g | **A `cargo test <filter>` that matches unrelated tests is a silent false green.** Plan 75 T3's own Verify line (`cargo test -p brain health`) matched 8 pre-existing tests, none testing N6, and printed `8 passed`. T2's was worse in the other direction: `cargo test -p q2proto carried` matched **zero**, and a 0-test run also exits 0. Neither form is caught by the exit code. T27 should harvest both into `pitfalls.md`: a Verify step must name the tests it expects, and the run must list them | Generalizable verification gotcha, same shape as T1-f/T1-c. T27's scope. Reviewers: both |
-| T3-g2 | **The inventory, measured at T5 — three more Verify lines in this plan carry the same trap.** `cargo test -p qbots health_event` (T20, plan `:1080`) → **0 passed**. `cargo test -p qbots low_power` (T24, plan `:1187`) → **0 passed**. (`cargo test -p brain recorder`, the other half of T24's line, → 10 passed and is fine.) So of the plan's five filter-based Verify steps, **four matched zero** (`carried`, `session_end`, `health_event`, `low_power`) and one matched 8 unrelated (`health`). T20's and T24's must be fixed by their own tasks; this row is the evidence for T27's `pitfalls.md` entry | Measured, not assumed — run all five before closing T27. Reviewer: hoodie |
+| T3-g2 | **The inventory, measured at T5 — three more Verify lines in this plan carry the same trap.** `cargo test -p qbots health_event` (T20's Verify line) → **0 passed**. `cargo test -p qbots low_power` (T24's Verify line) → **0 passed**. (`cargo test -p brain recorder`, the other half of T24's line, → 10 passed and is fine.) So of the plan's five filter-based Verify steps, **four matched zero** (`carried`, `session_end`, `health_event`, `low_power`) and one matched 8 unrelated (`health`). T20's and T24's must be fixed by their own tasks; this row is the evidence for T27's `pitfalls.md` entry | Measured, not assumed — run all five before closing T27. Reviewer: hoodie |
 | T5-a | **Alternative storage for the session mark: a per-attempt `Arc<AtomicBool>` created in the supervisor and passed into `bot_task`**, with `had_session` OR'd with `joined.load()` after the task ends. Zero mutex, exact lifetime, no fleet-wide key space, and no `FleetStats` growth. Rejected for T5 because it adds a 17th parameter to a fn that already needs `#[allow(clippy::too_many_arguments)]` and deviates from the plan's letter — but it is the more principled shape if session state ever needs to be per-attempt rather than per-bot-lifetime | Needs a plan amendment, so it is the human's call. Reviewer: neckbeard |
 | T5-b | **`context/pitfalls.md` entries T5 earned.** (i) The `res?` → ECONNREFUSED-after-Active path: `bot_task`'s recv arm (`let n = res?;`) propagates raw socket errors from a *connected* UDP socket, which on Linux yields `ECONNREFUSED` after an ICMP port-unreachable (server restart, NAT/session churn) — a genuine session ending in the exact error Plan 53 reserves for "never joined". (ii) The rule it implies: **`had_session` must be derived from lifetime state (`FleetStats`), not from `Ok`**. (iii) `was_active` is per-*task* and `has_joined` is per-*bot-lifetime*; they diverge in exactly one useful combination (`false`/`true`), which is why T5 is not redundant with Plan 64 | `pitfalls.md` is T4's and T27's file and T4 is blocked, so writing it now would collide. T27 harvests. Reviewer: hoodie |
 | T5-c | **`joined_count()` is logged but not displayed.** It goes into the fleet heartbeat (`bots=N joined=K`), which is enough to detect the guard stopping. It is *not* in `log_competition_scoreboard`, because that is a per-group aggregate (`ModeScore`, grouped by the `qbots_N` name prefix) and adding a session column there is a report-format change. If per-bot session state ever belongs in a report, the right shape is `FleetStats::joined_names() -> Vec<String>` (one lock, sorted), not a `BotTally` field | Report-format change, outside T5. Reviewer: hoodie |

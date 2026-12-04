@@ -180,6 +180,22 @@ NOTE: All unit tests must pass before each commit!
 - Absolute paths preferred in doc sections; relative paths acceptable inside task code blocks.
 - Code blocks always carry a language specifier (` ```rust `, ` ```bash `, etc.).
 - Cross-reference other plans as "Plan N" or "Plan N T2".
+- **A plan never cites its own line numbers.** A plan's own edits move its own line numbers, so
+  every intra-plan line citation is invalidated by the act of maintaining the plan — and no tier
+  helps, because Tier 2's anchor cannot be verbatim *source* text when the target is prose. Cite the
+  label instead: "T20's Verify line", "the T5 Revised block", "`decide_verdict`'s doc comment".
+  Commit SHAs and dates are immutable and remain fine.
+- **Never a bare `` `:NNN` `` continuation.** A citation is `path:line (anchor)`, `path` plus a
+  symbol, or Tier 1b — it always names its file. A bare `` `:1171-1175` `` left to inherit a
+  filename from the preceding clause is how four stale citations survived a sweep that looked
+  clean: the sweep pattern `\.rs:[0-9]` cannot see them.
+- **Name who checks, and how.** A citation rule with no detection method is a rule that fails
+  silently. At the start of each task that touches cited files, run both:
+  ```bash
+  rg -n '[a-z_]+\.rs:[0-9]' context/plans/NN_name*.md      # qualified line numbers
+  rg -n '(:[0-9]{2,}|\.rs:[0-9])' context/plans/NN_name*.md # + bare continuations
+  ```
+  The second is a superset of the first; run it alone if you only run one.
 - **Qualify a path when two files share a basename.** `qbots/src/main.rs` and
   `brain/src/brains/main.rs` are both "main.rs". Plan 75 T3-b/T3-f cited bare `main.rs:378,416,437`
   and meant `brains/main.rs`; read against `qbots/src/main.rs` those lines are CLI arg declarations.

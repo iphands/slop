@@ -264,16 +264,16 @@ Numbers and live checks. Predictions go in **before** the run.
   Verified: `ConnState::Active` is set at `client/src/conn.rs:277` **inside** `on_recv`'s
   `SvcEvent::ServerData` arm, while `main.rs`'s recv arm reads `prev_state` *before* `on_recv` —
   so the packet that **promotes** us marks nothing. The two existing sites are also in different
-  arms of the *same* `tokio::select!` (`sock.recv` at `:1108`, `ticker.tick()` at `:1218`), so
-  the recv arm can be selected repeatedly and the 100 ms ticker may never fire between. Sequence:
+  arms of the *same* `tokio::select!` (anchors "res = sock.recv(&mut buf)" and "_ = ticker.tick()"),
+  so the recv arm can be selected repeatedly and the 100 ms ticker may never fire between. Sequence:
   promoted by packet N → next event is `sock.recv` → `let n = res?;` → `Err(ConnectionRefused)`
   (ICMP port-unreachable, i.e. a server restart) → `has_joined` still false → strict mode fires
   `shutdown.fire()`. **T5 as written would have shipped the bug it exists to close.** Shipped:
   three sites, all through one `note_active` helper that owns the `!was_active` guard
   *internally*, so a caller cannot reorder it below a `was_active` write and silently disable it —
   hoodie flagged that guard as the only fragile line in the change, and one place to break beats
-  three. The same helper also fixes `bot_task`'s own retry-vs-fatal choice at `:1167`/`:1228`,
-  which reads the same stale `was_active`.
+  three. The same helper also fixes `bot_task`'s own retry-vs-fatal choice at its two
+  "let kind = if was_active" sites, which read the same stale `was_active`.
 - **The guard is a correctness-and-cost requirement, not a micro-optimisation.** Every writer in
   `stats.rs` does `entry(name.to_string())`, so an unguarded per-tick mark would be ~480 lock
   acquisitions *and* String allocations per second across 24 bots on one shared mutex — undoing
