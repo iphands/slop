@@ -79,7 +79,7 @@ fn initial_snapshot(conn: &rusqlite::Connection, cfg: &config::Config) -> api::R
 
 /// The tick loop: ingest every `tick_seconds`, prune hourly, exit cleanly.
 #[tokio::main(flavor = "current_thread")]
-async fn run_loop(mut conn: rusqlite::Connection, cfg: config::Config) -> Result<()> {
+async fn run_loop(conn: rusqlite::Connection, cfg: config::Config) -> Result<()> {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(cfg.tick_seconds));
     // House convention (qctrl sets this on every interval): after a slow tick,
     // delay rather than firing a burst to "catch up".
@@ -111,70 +111,112 @@ async fn run_loop(mut conn: rusqlite::Connection, cfg: config::Config) -> Result
     let mut last_prune = 0i64;
     let mut shutdown = std::pin::pin!(shutdown_signal());
 
+    // The writer connection is shared with the blocking task below. Poison
+    // recovery (`into_inner`) is safe BECAUSE of the transaction invariant:
+    // commit_batch commits aggregates + checkpoints in ONE transaction, and
+    // prune::run's non-transactional steps (file removal, checkpoint deletes)
+    // are one-sided cleanup whose interruption is repaired by the next pass's
+    // orphan sweep. A panic anywhere in the closure leaves offsets and
+    // aggregates never disagreeing, and the next tick retries from a
+    // consistent state.
+    let conn = std::sync::Arc::new(std::sync::Mutex::new(conn));
+
     loop {
         tokio::select! {
             _ = tick.tick() => {}
             _ = &mut shutdown => {
-                // The in-flight transaction, if any, has already committed --
-                // select! only cancels at an await point, and tick::run holds
-                // no await. Nothing to drain.
+                // select! only cancels at an await point. A shutdown arriving
+                // DURING the blocking phase below is not observed until that
+                // phase completes and the loop returns here — deliberately:
+                // we wait for the in-flight tick rather than exit while a
+                // writer is mid-flight. Its transaction commits or rolls back
+                // atomically either way, and dropping a JoinHandle does NOT
+                // cancel a spawn_blocking task, so an explicit return here
+                // cannot orphan a half-finished write.
                 tracing::info!("shutdown signal received; exiting cleanly");
                 return Ok(());
             }
         }
 
-        match tail::tick(&mut conn, &cfg.logs_dir) {
-            Ok(r) => {
-                last_readable = r.logs_readable;
-                if r.lines > 0 || r.parse_errors > 0 {
-                    tracing::info!(
-                        lines = r.lines,
-                        parse_errors = r.parse_errors,
-                        files = r.files_advanced,
-                        bytes = r.bytes_read,
-                        "ingested"
-                    );
+        // All ingest I/O — bounded reads + synchronous=FULL fsyncs, the
+        // snapshot's table scans, the cache-dir walk, and the hourly prune —
+        // runs on the blocking pool, NOT on this current_thread runtime:
+        // inline, a slow tick starved the HTTP task and could push
+        // last_tick_at past healthz's staleness window (false 503 from a
+        // healthy ingest). Only ONE such task exists at a time: each iteration
+        // awaits its handle before spawning the next (MissedTickBehavior::Delay
+        // keeps the interval from piling up, and the writer lock must never be
+        // contended anyway).
+        let work = conn.clone();
+        let cfg2 = cfg.clone();
+        let snap2 = snap.clone();
+        let handle = tokio::task::spawn_blocking(move || {
+            let mut guard = work.lock().unwrap_or_else(|e| e.into_inner());
+            let (mut readable, mut prune_at) = (last_readable, last_prune);
+            match tail::tick(&mut guard, &cfg2.logs_dir) {
+                Ok(r) => {
+                    readable = r.logs_readable;
+                    if r.lines > 0 || r.parse_errors > 0 {
+                        tracing::info!(
+                            lines = r.lines,
+                            parse_errors = r.parse_errors,
+                            files = r.files_advanced,
+                            bytes = r.bytes_read,
+                            "ingested"
+                        );
+                    }
+                }
+                // A failed tick must not kill the loop: the next one retries
+                // from the same offsets, because nothing was committed.
+                Err(e) => tracing::error!("ingest tick failed: {e:#}"),
+            }
+
+            // Rebuild UNCONDITIONALLY, even when nothing was ingested: otherwise
+            // an idle cache freezes the rolling 24h window where traffic stopped.
+            let ing = snapshot::Ingest {
+                last_tick_at: now_secs(),
+                lag_seconds: 0,
+                files_tracked: db::tracked_filenames(&guard).map(|v| v.len()).unwrap_or(0),
+                lines_ingested: db::total(&guard, "lines_ingested").unwrap_or(0),
+                parse_errors: db::total(&guard, "parse_errors").unwrap_or(0),
+                logs_readable: readable,
+                db_bytes: db::db_bytes(&cfg2.db_path()),
+            };
+            match snapshot::build(&guard, now_secs(), ing, cfg2.cache_dir.as_deref()) {
+                Ok(p) => snap2.store(api::Rendered::build(&p)),
+                Err(e) => tracing::error!("snapshot rebuild failed: {e:#}"),
+            }
+
+            let now = now_secs();
+            if now - prune_at >= 3600 {
+                prune_at = now;
+                match prune::run(
+                    &mut guard,
+                    &cfg2.logs_dir,
+                    now,
+                    cfg2.log_retention_days,
+                    cfg2.db_retention_days,
+                ) {
+                    Ok(r)
+                        if r.logs_deleted > 0 || r.hour_rows_deleted > 0 || r.path_rows_deleted > 0 =>
+                    {
+                        tracing::info!(?r, "retention pass");
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::error!("prune failed: {e:#}"),
                 }
             }
-            // A failed tick must not kill the loop: the next one retries from
-            // the same offsets, because nothing was committed.
-            Err(e) => tracing::error!("ingest tick failed: {e:#}"),
-        }
+            (readable, prune_at)
+        });
 
-        // Rebuild UNCONDITIONALLY, even when nothing was ingested: otherwise an
-        // idle cache freezes the rolling 24h window where traffic stopped.
-        let ing = snapshot::Ingest {
-            last_tick_at: now_secs(),
-            lag_seconds: 0,
-            files_tracked: db::tracked_filenames(&conn).map(|v| v.len()).unwrap_or(0),
-            lines_ingested: db::total(&conn, "lines_ingested").unwrap_or(0),
-            parse_errors: db::total(&conn, "parse_errors").unwrap_or(0),
-            logs_readable: last_readable,
-            db_bytes: db::db_bytes(&cfg.db_path()),
-        };
-        match snapshot::build(&conn, now_secs(), ing, cfg.cache_dir.as_deref()) {
-            Ok(p) => snap.store(api::Rendered::build(&p)),
-            Err(e) => tracing::error!("snapshot rebuild failed: {e:#}"),
-        }
-
-        let now = now_secs();
-        if now - last_prune >= 3600 {
-            last_prune = now;
-            match prune::run(
-                &mut conn,
-                &cfg.logs_dir,
-                now,
-                cfg.log_retention_days,
-                cfg.db_retention_days,
-            ) {
-                Ok(r)
-                    if r.logs_deleted > 0 || r.hour_rows_deleted > 0 || r.path_rows_deleted > 0 =>
-                {
-                    tracing::info!(?r, "retention pass");
-                }
-                Ok(_) => {}
-                Err(e) => tracing::error!("prune failed: {e:#}"),
+        match handle.await {
+            Ok((r, p)) => {
+                last_readable = r;
+                last_prune = p;
             }
+            // A panicking closure is reported here; the poison recovery above
+            // makes the next tick safe to run.
+            Err(e) => tracing::error!("ingest task died: {e}"),
         }
     }
 }
