@@ -1483,6 +1483,17 @@ usage error and a non-zero code; then `just all`.
 
 **Commit**: `task(T25): generate-map-cache rejects jobs 0 / bad spacing and reports worker panics`
 
+**Landed 2026-12-04** — `67524be01`. Deviations from the prescription above: the spacing guard
+is a shared `world::validate_spacing` (three-way: NaN / infinite / below-min — `!(v >= MIN)`
+alone lets +inf through) behind parsers on all FIVE spacing fields + Err guards at
+`generate_map_nav`/`cached_map_nav` + an early return in `generate_map_cache` + an assert in
+`NavGraph::generate` (MIN_SPACING = 4.0, neckbeard's cell-count math). Worker-panic accounting is
+join-level with payload extraction, poison-resistant locks, and a pure `cache_exit_code` whose
+`worker_panicked` leg forces FAILURE regardless of `--allow-failures` (the plan's test line is
+only literally satisfiable that way). The spawn-to-* commands cannot hang (`cached_map_nav` is
+load-only — neckbeard verified) — T25-a goes to the tools binaries instead. All recorded in the
+tracker's Deviations. Gate 819/0; live verify exit 2/2/0.
+
 ### T26: Tool binaries do not panic on ordinary input (F45)
 
 **Files**: `crates/tools/src/bin/{bsp_verify,acceptance,navinspect}.rs`
@@ -1802,7 +1813,7 @@ Real, lower value, or needing a decision. Each was checked in the review.
 - [x] T22: ride latch cleared on death and map change; item memory fresh per map; arrival is 3D
 - [x] T23: the life record at a level change carries the ended map's slug
 - [x] T24: scenario qport cannot overflow; LOW POWER at fewer than two thirds; `R` appears in a scenario log — wired + unit-proven (`8d90f78aa`); first REAL-log appearance pending, tracker T24-c
-- [ ] T25: `--jobs 0` and `--spacing 0` are usage errors; a worker panic is a non-zero exit
+- [x] T25: `--jobs 0` and `--spacing 0` are usage errors; a worker panic is a non-zero exit — live: exit 2 each (RED: panic 101 / timeout 124); panic→FAILURE unit-proven (exit-code matrix + scoped-join pin), no live injection seam
 - [ ] T26: each tool exits non-zero with a message on the listed bad inputs
 - [ ] T27: pitfalls and brain notes on disk; `CLAUDE.md` change proposed, not made silently
 - [ ] `just all` green before every commit (Rule A); one commit per task, none batched (Rule B)
