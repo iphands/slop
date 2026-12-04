@@ -46,7 +46,7 @@
 | 6 | T6: Jump edges need a real drop (N1) | `world/src/{navgraph,mapcache}.rs` | **done** | cache **v27**; water skipped as launch only → **T6-x**, **T6-y** filed |
 | 7 | T7: `MASK_PLAYERSOLID` for movement (F15) | `world/src/collision.rs` + movement trace sites | **done** | cache **v28**; LOS/shot/bed probes stay `MASK_SOLID`; 5 commits (4 + 1 review follow-up); census in Evidence |
 | 8 | T8: Regenerate 8 maps, record counts | Evidence | **done** | **8/8 ok, 0 err, `in_largest == total_spawns` on every map** — the plan's stop condition never triggered. Plus a real pre-T6 A/B from a throwaway worktree: nodes −3.3%, edges −8.8%, spawn connectivity identical on all 8. |
-| 9 | T9: Band after world fixes | Evidence | pending | **live**, q2dm1 parked; prediction first |
+| 9 | T9: Band after world fixes | Evidence | **measured — one decision left for the human** | **live**, run 2026-12-04, server restored. 8 clean batches (0 deferred): HEAD 12.60 ± 4.22 vs on-disk baseline 13.57 → **−0.97 ± 1.89 SE, indistinguishable**. The "<13" gate fired on 3/5 batches but **fires ~45% of the time on a process sitting AT the baseline** at σ=4.22. Prescribed T6-vs-T7 bisect shown **underpowered and not run** (it would split a 0.46-SE sum). The world-fix band is already measured by the T8-gate arm (**+0.76 ± 1.67**). `A`-frame clause **UNTESTED** — no pre-T6 log on disk. **Proposed, not made:** re-form the single-batch gate in AGENTS.md (root file — needs the human). See Evidence T9 + Deviations. |
 | 10 | T10: Real fire pitch; GL lob up (N3, F21) | `brain/src/aim.rs`, `brains/q3/aim.rs` | **done** | `MAX_VIEW_PITCH_DEG=89` (server limit, `pmove.c:1260-1266`); lob subtracted; **only 2 of 5 tests asserted the bug**, 3 were vacuous — see Evidence |
 | 11 | T11: Dodge yields to traversal (F25) | `brain/src/brains/main.rs` | **done** | predicate `apply().is_some()`, not `gates.any()`; **main.rs only** — zb2 has no projectile dodge, xon is **already gated** (`:544`), q3 filed as T11-b |
 | 12 | T12: Only rockets trigger the dodge jump (F26) | `brain/src/danger.rs` | **done** | rule is `rocket_in_play`, **not** the plan's "winning threat" (the argmax compares across different maxima, 300 vs 256); `DodgeAction` carries `rocket_in_play` so the log can name the threat |
@@ -89,7 +89,7 @@ Numbers and live checks. Predictions go in **before** the run.
 | T7 | `MASK_SOLID` uses switched / kept, per file | — | |
 | T7 | constants pinned, clip-wall fixture, and a census proving the fix reaches real geometry | — (deterministic) plus an out-of-tree BSP census | **Tests**: `vendor_constants_pinned` EXTENDED (not duplicated) to pin `CONTENTS_PLAYERCLIP == 0x10000`, `CONTENTS_MONSTER == 0x0200_0000`, both composites, and the property F15 turns on — playerclip is in the player mask and **not** in the sight mask. `playerclip_blocks_hull_but_not_sight` on a new `clip_wall_world` fixture, **MUTATION-PROVEN**: zeroing the *leaf* contents (brush stays PLAYERCLIP) makes it fail with `fraction 1` — the trace passes straight through. That is the leaf gate in `trace_to_leaf` (`collision.rs:434`, faithful to `collision.c:809`) returning before it scans any brush, and it is why the fixture sets leaf **and** brush contents. **CENSUS** (the only evidence T7 does anything on a real map; method below): **28** unique baseq2 BSPs parsed out-of-tree with the repo's own lump layouts (leaf 28 B, brush 12 B, `LUMP_LEAFS=8`, `LUMP_BRUSHES=14`, table at offset 8 × 8 B). **18** maps carry `CONTENTS_PLAYERCLIP` brushes, **10** carry none, **240** target brushes in total (playerclip AND NOT already `MASK_SOLID` — i.e. F15's actual population). Of those 240, **239 sit in a leaf the new mask matches**; the single exception is one brush on `chaosctf_fury`. `clip+solid = 0` on **every** map, so every clip brush is clip-only and F15 is real everywhere it exists. Largest populations: `ztn2dm3` 37, `ztn2dm4` 29, `ztn2dm2` 28, `q2ctf1` 27, `ztn2dm5` 34, `chaosdm7` 21. **Conclusion: the leaf-gate concern both reviewers raised is real but rare (1/240), the fix is not a no-op, and the observable diff is map-dependent — a null diff on a map with no clip geometry is not a failed fix.** Gate: `just all` exit **0**, **754 passed / 0 failed** on rustc/clippy 1.100.1, zero code lints, on all five commits. |
 | T8 | per map: ok, nodes, edges, jump edges, warnings, spawns connected (pre-T6 → v28) | 8/8 ok, 0 warnings; q2dm1 jump edges ≈ 48,250 → ≈ 13,000; node counts fall slightly on q2dm1/q2dm3/q2dm4 | **8/8 ok, 0 err** and **`in_largest == total_spawns` on every map** — the stop condition never triggered. **Both predicted numbers are wrong.** q2dm1 measures **3424** jump edges, not ≈13,000, and the plan retracted its own estimate mid-task ("T6 disproved one of them … do not reconcile against 48,250/13,000 unless the measurement says so"). Node counts fell on **all eight** maps, not three, and q2dm3 fell the **least** (−1.0%) of any. Full A/B in Deviations. Gate `just all` exit **0**, **763 passed / 0 failed**. |
-| T9 | 24-bot `spawn-to-spawn`, parked q2dm1: `effective R/C`, deferred, `A` frames/run | effective 13–16/24, 0 deferred; fewer `A` frames than a pre-T6 log. **Addendum committed BEFORE the run.** (i) This is not the pure world-fix band the plan intended: T9 is the Wave 3 gate, but T10–T14 landed while it was blocked, so this measures **HEAD after T14** — world fixes *and* brain fixes T10–T14. If the band is bad I cannot attribute it from this run alone; bisect by building each commit, the method T8's A/B already proved works. (ii) **T14's expected delta on q2dm1 is ~zero**, and that is a falsifiable claim, not a comfort: `smooth_with_cm` commits only when the smoothed path is **strictly** shorter (`nav.rs:854`), so T14 can never lengthen a path — worst case the bot follows the raw A\* path. q2dm1 has essentially no trains or teleporters, so the new guard should almost never fire. **If `effective R/C` moves on q2dm1, T14 is wrong** (an off-by-one in the scan, or a `break` that became a `continue`) — not "legitimately longer". (iii) Conditions verified live before the run: `map=q2dm1`, `players=0`, `timelimit=0`, qctrl rotation `enabled=false`; `timelimit` 900→0 and rotation on→off via the qctrl API, to be restored after. | |
+| T9 | 24-bot `spawn-to-spawn`, parked q2dm1: `effective R/C`, deferred, `A` frames/run | effective 13–16/24, 0 deferred; fewer `A` frames than a pre-T6 log. **Addendum committed BEFORE the run.** (i) This is not the pure world-fix band the plan intended: T9 is the Wave 3 gate, but T10–T14 landed while it was blocked, so this measures **HEAD after T14** — world fixes *and* brain fixes T10–T14. If the band is bad I cannot attribute it from this run alone; bisect by building each commit, the method T8's A/B already proved works. (ii) **T14's expected delta on q2dm1 is ~zero**, and that is a falsifiable claim, not a comfort: `smooth_with_cm` commits only when the smoothed path is **strictly** shorter (`nav.rs:854`), so T14 can never lengthen a path — worst case the bot follows the raw A\* path. q2dm1 has essentially no trains or teleporters, so the new guard should almost never fire. **If `effective R/C` moves on q2dm1, T14 is wrong** (an off-by-one in the scan, or a `break` that became a `continue`) — not "legitimately longer". (iii) Conditions verified live before the run: `map=q2dm1`, `players=0`, `timelimit=0`, qctrl rotation `enabled=false`; `timelimit` 900→0 and rotation on→off via the qctrl API, to be restored after. | **Measured 2026-12-04 — 8 clean batches, 0 deferred / 0 contamination / 0 `servercount` change throughout, denominator 24 every time (not LOW POWER).** HEAD `34083a5e8` (T1–T14): 10, 19, 8, 14, 12 → mean 12.60, sd 4.22. T8 gate `3eaea745d` (world fixes T6/T7/T8 only, no T10–T14; throwaway worktree): 16, 11, 16 → mean 14.33, sd 2.89. Interleaved to control for drift. **(i) The gate fired by its own letter** — 3 of 5 HEAD batches below 13 with 0 deferred. **(ii) But HEAD is statistically indistinguishable from baseline:** −0.97 ± 1.89 SE = **0.51 SE**, 95% CI [−6.2, +4.3]. **(iii) The baseline was reconstructed from its own artifacts**, not from AGENTS.md's prose: seven usable n=24 batches on 2026-09-12 = 13, 14, 15, 13, 12, 14, 14 (mean 13.57, sd 0.98), plus two all-`distance=0` **VOID** batches (05:41Z, 05:44Z) and two partials (n=2, n=14). AGENTS.md's prose says "13, 14, 15, 13 … then 13, 14"; the artifacts give 13, 14, 15, 13 … then **12**, 14, 14 — minor, and the 12–15 band is confirmed. **(iv) The T8-gate arm IS the pure world-fix band the plan originally wanted** (T8 = after T6/T7/T8, before T10–T14): **+0.76 vs baseline at SE 1.67** — the world-fix wave measures neutral-to-slightly-up. **(v) The prescribed "bisect T6 against T7" cannot answer its own question** — it would split a 0.46-SE sum into two halves, each less resolved than the sum. Not run; recorded instead of performed. **(vi) The `A`-frame clause is UNTESTED, not met**: A/run is 32.0 (HEAD) vs 33.0 (T8 gate) — identical, as expected, because T6/T7 are in *both* arms; the clause compares against a **pre-T6** log and none exists on disk (June/July/Sept logs predate Plans 11–46). **(vii) Server restored after the batch** — `timelimit` 0→900, rotation off→on — verified from the qctrl status cache **and** the server's own RCON (`"timelimit" is "900"`). Full reasoning, the retracted claim, and the discriminator's logical error are in Deviations. |
 | T17 | same batch + 5-min 8-bot `run` | band ≥ T9 − 2; 0 panics, 0 fleet shutdowns; ≥ 1 wall-replan line from a non-runtester brain | |
 | T25, T26 | exit codes on the listed bad inputs | all non-zero with a message | |
 
@@ -780,7 +780,65 @@ not the edge delta.
   is "revert to the unsmoothed path", which A\* already certified reachable. **T9 on q2dm1 should therefore
   show ~zero delta; if the band moves there, the fix is wrong, not "legitimately longer".** That is the
   discriminator to use before bisecting anything.
+  **[CORRECTED 2026-12-04 after T9 — see the Deviations entry "T9 — the discriminator was wrong in its
+  logic, not merely under-powered". "Certified reachable" is not "certified fast". Reverting to the
+  unsmoothed path is a *speed* risk, so both "structurally nil" and "not legitimately longer" above are
+  wrong: T14 has a legitimate mechanism to lower the band. The code property itself survives — it was the
+  inference from it that failed.]**
 - **2026-12-04, T14 — T13's Progress row pointed at an Evidence row that does not exist.** Fixed to "see
   Deviations". The Evidence table only carries rows for tasks the plan gives a prediction (T1–T9, T17,
   T25/T26); deterministic code tasks record their Red/Green/mutation evidence in the Progress row and here.
   Worth knowing before adding rows, or the table's shape looks arbitrary.
+- **2026-12-04, T9 — the discriminator was wrong in its *logic*, not merely under-powered.** The addendum
+  (`ee3d8c39a`, committed before any run) said: if `effective R/C` moves on q2dm1, T14 is wrong — "not
+  'legitimately longer'". Two faults. **(a) Its premise was factually wrong:** "q2dm1 has essentially no
+  trains or teleporters, so the new guard should almost never fire" — T8 measured **3424 jump edges** on
+  q2dm1, and T14's check covers `Jump` as well as Swim/Ride/Teleport, so the guard fires there constantly.
+  **(b) Its inference was wrong, and this is the part worth keeping:** the T14 entry argued the worst case is
+  "revert to the unsmoothed path, which A\* already certified **reachable**". Reachable ≠ fast. T14 makes
+  `smooth_path`'s forward scan `break` earlier when a candidate's *entering* edge is non-`Walk`, so
+  `furthest` lands nearer, so there are **more, shorter commits** and `smoothed.len()` can only grow or
+  hold; a larger `smoothed` makes the strictly-shorter gate at `nav.rs:854` fire **less** often, so the bot
+  follows the **raw A\* path** more often — tracking every waypoint instead of cutting corners. That is a
+  *legitimate* mechanism for a lower band, and it is the intended price of not destroying special edges. The
+  addendum pre-dismissed the exact outcome the code property predicts. **Lesson: a code property bounds what
+  a change can do to a data structure; it does not bound what it does to a wall-clock outcome.** "T14 cannot
+  lengthen the committed path in node count" is true and unit-testable. "T14 cannot lower the band" does not
+  follow from it, and routing a unit-testable invariant through a 24-bot live instrument was the actual
+  mistake — not the instrument's noise.
+- **2026-12-04, T9 — RETRACTED: "the world fixes widened movement variance."** I claimed September's sd 0.82
+  against today's 4.22 showed T6/T7 made movement variable. The premise is **impossible**: `effective R/C` is
+  a count of 24 binary outcomes, whose irreducible sampling sd is √(24·p·(1−p)) ≈ **2.44** at p=0.55 (2.40 at
+  p=0.60 — the floor is flat across the plausible range). The on-disk baseline's sd is **0.98, i.e. 40% of
+  the floor**; six or seven independent batches cannot reliably produce that. AGENTS.md timestamps four of
+  them at 14:07–15:43 UTC, and the artifacts put **all seven usable batches inside 14:07Z–17:55Z — one
+  3 h 48 m afternoon window**. So 0.98 is a **within-window spread**, not a population sd, and comparing it
+  to today's across-window spread is apples-to-oranges. Against the correct floor HEAD's variance ratio is
+  3.00 at n=5 — not significant at p<0.10. The claim is withdrawn. The band is **not** being retired.
+- **2026-12-04, T9 — the single-batch "<13/24 → investigate" gate is unsound at the observed σ, proposed
+  not changed.** With HEAD's own σ=4.22 and the baseline mean 13.57, **P(a single batch < 13) ≈ 45%** on a
+  process sitting exactly *at* the baseline; three of five HEAD batches tripped it. No single-batch threshold
+  holds a false-fire rate under ~5% without a mean ≥ 19.9. Separately, the 24-bot batch is **structurally
+  incapable** of resolving the effect anyone would want to measure: the binomial floor is ~2.4 points, and
+  resolving a 1.7-point arm gap needs ~77 batches/arm (~2 h of batch time). Buying more power cannot work.
+  The leverage is dropping σ, not raising n — a continuous per-run statistic (time-to-reach, distance-at-cap)
+  carries far more information per run than a right-censored count. **AGENTS.md § Movement Testing is a root
+  file and the band did not demonstrably move, so this is recorded as a proposal for the human, not made.**
+  Two cheaper determinate instruments exist and should be preferred for graph/brain changes: a **T14
+  guard-fire census** over q2dm1 (zero fires ⇒ T14 cannot affect the q2dm1 band by construction), and a
+  **`planned_cost()` smoothed-vs-raw diff on a pinned graph** (`nav.rs:826`, already consumed at
+  `race.rs:106`). Both are offline, sub-second, and free of the 30 s cap. Note `crates/tools/src/bin/
+  acceptance.rs` already exists for exactly this class of problem — built after the Plan 30 incident where a
+  control group's K/D swung 1.00 → 0.86 → 2.60 on identical code — and `context/pitfalls.md` already carries
+  the lesson ("we nearly reverted a principled change based on one run"). **It should have been read before
+  the runs, not after.**
+- **2026-12-04, T9 — three proxy reads in one analysis; the field itself is the assertion.** Reconstructing
+  the baseline from `logs/spawn-to-spawn/` produced three wrong claims in a row, all from reading a *proxy*
+  instead of the data: (1) clustering batches at a 180 s gap **merged adjacent 24-bot batches** into n=26
+  and n=38, producing a false "the band's denominator isn't 24"; (2) matching the verdict tag
+  `verdict=(\w+)` read the **pre-verdict archives** as "100% deferred / void", when those batches carry real
+  runs — only `reached=` is reliable across both schema generations, exactly as AGENTS.md warns; (3) a
+  quote-requiring `distance="(\d+)"` regex matched **nothing** on September's bare `distance=3553` lines, so
+  every batch read as zero-distance VOID. All three were caught only by printing the underlying lines. This
+  is the same family as this session's earlier partial-read errors: **before a number goes into a record,
+  print the raw line it came from.** A 0-match or None-result parse is not a finding.
