@@ -1289,6 +1289,9 @@ Real, lower value, or needing a decision. Each was checked in the review.
 | T1-d | No runtime signal that a level loaded its baselines. One `tracing::info!` at level load with the count separates "table empty" from "entity genuinely has no model" in a future bug report — the cheapest lever for the seven tasks downstream of T1 | Not in T1's file list, and the home is `qbots`, not `q2proto` (whose only dependency is `bytes`). Reviewers: both |
 | T1-e | Two pre-existing merge-loop divergences from the vendor, found while checking T1's parity: (i) the vendor `Com_Error`s on `newnum > MAX_CL_ENTNUM` with an **unsigned** compare, so negatives drop too, where we `DecodeError` on negatives only — same outcome, different mechanism; (ii) the vendor's `U_REMOVE` arm does `oldindex++` **unconditionally**, even when `oldnum != newnum` (it prints a complaint), ours consumes only on a match — ours is the more defensible reading, do NOT "fix" it to match | Not T1's job; a `pitfalls.md` note at T27. Reviewer: neckbeard |
 | T1-f | Toolchain drift is systemic, not a one-off: `rust-toolchain.toml` pins `channel = "stable"`, so any stable bump that adds or promotes a lint reddens the gate for everyone with zero code change. It has already done so twice — `8acd93bf4` before Plan 72's T6 (clippy 0.1.98), `a3ca74417` before T1 (clippy 1.100.1). Suggest minor-pinning `channel = "1.100"` and/or a `just` recipe that stamps `rustc -V; cargo -V; cargo clippy -V` before every gate run | Repo-wide, outside Plan 75 — the human decides. Reviewer: hoodie |
+| T2-a | One `carry_through(e: &EntityState) -> EntityState` helper for both merge loops in `frame.rs::parse_packet_entities` (clone, stamp `old_origin`, clear `old_origin_explicit`, zero `event`, return). Both reviewers raised the duplication; both said **not inside T2** | The plan's After snippet adds one line to each loop; folding the refactor in makes the commit two logical changes. Hoodie's argument favours it — the vendor has *one* carry-through concept (`CL_DeltaEntity(…, 0)`) we express twice purely because of how the merge terminates — so it is *closer* to the vendor, not further. Reviewer: hoodie |
+| T2-b | `EntityState`'s undocumented fields. `event` is now semantically load-bearing ("non-zero means the wire flagged it *this* frame; carry-through zeroes it, `cl_parse.c:272-279`") but so are `number`, `origin`, `angles`, `modelindex`…`sound` — none carry a `///`. Doc them together, with the vendor struct as the citation | Reviewer suggested singling out `event`; that is wrong (see Deviations). T27 harvests |
+| T2-c | The vendor consumes `event` **inside** `CL_DeltaEntity` too (`cl_parse.c:311-345`): a teleport event forces `serverframe = -99` (no lerp) and `EV_OTHER_TELEPORT` picks `prev`/`lerp_origin` from `state->origin` instead of `old_origin`. We model no `centity_t` bookkeeping, so T2 loses nothing today — but any future lerp/trail work must read `event` at the **delta** site, not the carry-through site | A note for whoever builds on `old_origin`/lerping next. Reviewer: neckbeard |
 
 ---
 
@@ -1299,7 +1302,9 @@ Real, lower value, or needing a decision. Each was checked in the review.
 - [x] T1: a level reset and a new `ServerData` both empty the baseline table
       — `serverdata_empties_the_baseline_table` + the `changing` assertion inside
       `baselines_are_stored_and_used_as_the_delta_source` (client 35 passed). Tracker Evidence.
-- [ ] T2: a carried-through entity has `event == 0`
+- [x] T2: a carried-through entity has `event == 0`
+      — RED captured **per line** (inner: `left: 1, right: 0`; trailing: `left: 2, right: 0`), GREEN
+      after. One fixture hits both loops + the delta path. Tracker Evidence.
 - [ ] T3: no picker returns `ItemHealth` at health 100
 - [ ] T4: live log shows movers with `mi > 0`; `pitfalls.md` and the `main.rs` comment corrected — or `blocked` with the notes untouched
 - [ ] T5: `TimedOut` after a joined session retries; before any join it is still fleet-fatal in strict mode

@@ -194,9 +194,15 @@ pub fn parse_packet_entities(
         // stamp `old_origin = origin` so the carry-through reads as stationary
         // instead of replaying whatever stale delta the clone happened to carry.
         while old_idx < old_ents.len() && old_ents[old_idx].number < newnum {
+            // The vendor's carry-through is `CL_DeltaEntity(newframe, oldnum, oldstate,
+            // /*bits=*/0)` (`cl_parse.c:427`, and `:528` for the trailing loop), and
+            // `CL_ParseDelta` with `bits = 0` always takes `else { to->event = 0; }`
+            // (`cl_parse.c:272-279`) — it has no early-out, so every carry-through
+            // zeroes the event. Cloning instead would replay the previous frame's.
             let mut e = old_ents[old_idx].clone();
             e.old_origin = e.origin;
             e.old_origin_explicit = false; // client-filled, and a zero delta anyway
+            e.event = 0;
             out.push(e);
             old_idx += 1;
         }
@@ -221,11 +227,13 @@ pub fn parse_packet_entities(
         out.push(EntityState::read_delta(r, &from, newnum, bits)?);
     }
 
-    // Any trailing old entities are unchanged: same stationary carry-through as above.
+    // Any trailing old entities are unchanged: same stationary carry-through as above,
+    // event included (`cl_parse.c:528` → `:272-279`).
     while old_idx < old_ents.len() {
         let mut e = old_ents[old_idx].clone();
         e.old_origin = e.origin;
         e.old_origin_explicit = false;
+        e.event = 0;
         out.push(e);
         old_idx += 1;
     }
@@ -498,6 +506,104 @@ mod tests {
         b.clear();
         assert!(b.is_empty());
         assert!(b.get(5).is_none());
+    }
+
+    /// N12 (Plan 75 T2): the server omitted a carried-through entity because NOTHING
+    /// changed, so it has no event this frame. The vendor gets this for free — its
+    /// carry-through is `CL_DeltaEntity(newframe, oldnum, oldstate, /*bits=*/0)` at
+    /// `cl_parse.c:427` (inner) and `:528` (trailing), and `CL_ParseDelta` with
+    /// `bits = 0` always reaches `else { to->event = 0; }` at `:272-279` because
+    /// `CL_DeltaEntity` has no early-out. Cloning the old state instead replays the
+    /// previous frame's event, which would make any future `EV_ITEM_RESPAWN` reader
+    /// double-fire an event from many frames ago on an entity the server has not
+    /// mentioned since.
+    ///
+    /// One fixture exercises BOTH loops, which are disjoint: old entities 2 and 7, wire
+    /// entity 5. The inner loop (`number < newnum`) carries 2, entity 5 decodes from the
+    /// wire, the trailing loop carries 7 — and asserting the number sequence pins that
+    /// each loop stops at the right place. The distinct event values localise a failure
+    /// to one loop.
+    #[test]
+    fn carried_through_entities_do_not_keep_an_event() {
+        use crate::ops::{U_EVENT, U_MODEL};
+        // `entity_event_t` (`shared.h:1218-1228`): EV_NONE 0, EV_ITEM_RESPAWN 1,
+        // EV_FOOTSTEP 2, EV_FALLSHORT 3. q2proto has no enum for it; the literals below
+        // carry the names so the numbers mean something.
+        const EV_ITEM_RESPAWN: i32 = 1;
+        const EV_FOOTSTEP: i32 = 2;
+        const EV_FALLSHORT: i32 = 3;
+
+        let old = [
+            EntityState {
+                number: 2,
+                event: EV_ITEM_RESPAWN,
+                modelindex: 7,
+                origin: [10.0, 20.0, 30.0],
+                ..Default::default()
+            },
+            EntityState {
+                number: 7,
+                event: EV_FOOTSTEP,
+                modelindex: 8,
+                origin: [70.0, 80.0, 90.0],
+                ..Default::default()
+            },
+        ];
+
+        // The wire: entity 5 carrying `U_MODEL | U_EVENT` — modelindex 11, event
+        // EV_FALLSHORT. A delta'd entity MUST keep its event; only carry-through zeroes
+        // it, and without this positive assertion a blanket zeroing would pass.
+        let mut w = Writer::new();
+        write_entity_delta(&mut w, U_MODEL | U_EVENT, 5, |w| {
+            w.write_u8(11); // U_MODEL → modelindex
+            w.write_u8(EV_FALLSHORT as u8); // U_EVENT → event
+        });
+        w.write_u8(0); // end sentinel: MSG_WriteShort(0)
+        w.write_u8(0);
+        let b = w.freeze();
+
+        let mut r = Reader::new(&b);
+        let out = parse_packet_entities(&mut r, Some(&old), &Baselines::new()).unwrap();
+
+        // Inner carry, wire delta, trailing carry — both loops fired, in order.
+        let nums: Vec<i32> = out.iter().map(|e| e.number).collect();
+        assert_eq!(nums, vec![2, 5, 7]);
+
+        assert_eq!(
+            out[0].event, 0,
+            "the INNER carry-through must zero the event (was {EV_ITEM_RESPAWN})"
+        );
+        assert_eq!(
+            out[2].event, 0,
+            "the TRAILING carry-through must zero the event (was {EV_FOOTSTEP})"
+        );
+        assert_eq!(
+            out[1].event, EV_FALLSHORT,
+            "a wire U_EVENT must survive the delta path"
+        );
+        assert_eq!(out[1].modelindex, 11);
+
+        // Carry-through changes ONLY `old_origin` / `old_origin_explicit` / `event`:
+        // everything else is the clone, field for field (`EntityState` derives PartialEq).
+        // This is the guard a future third reset field would trip.
+        assert_eq!(
+            out[0],
+            EntityState {
+                event: 0,
+                old_origin: [10.0, 20.0, 30.0],
+                ..old[0].clone()
+            },
+            "inner carry-through must touch only old_origin / old_origin_explicit / event"
+        );
+        assert_eq!(
+            out[2],
+            EntityState {
+                event: 0,
+                old_origin: [70.0, 80.0, 90.0],
+                ..old[1].clone()
+            },
+            "trailing carry-through must touch only old_origin / old_origin_explicit / event"
+        );
     }
 
     /// `U_OLDORIGIN` on the wire marks `old_origin` as the server's one-tick value;

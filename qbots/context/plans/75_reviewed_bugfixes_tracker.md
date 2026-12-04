@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 4% complete (1/27 tasks)
+- Status: 7% complete (2/27 tasks)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -39,7 +39,7 @@
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
 | 1 | T1: Keep spawn baselines; delta new entities from them (F13) | `q2proto/src/frame.rs`, `client/src/{parse,conn}.rs` | done | red captured twice (see Evidence); `Baselines` capped at `MAX_EDICTS`; accessor is `#[cfg(test)]`; 7 new tests |
-| 2 | T2: Zero `event` on carried-through entities (N12) | `q2proto/src/frame.rs` | pending | both carry-through loops |
+| 2 | T2: Zero `event` on carried-through entities (N12) | `q2proto/src/frame.rs` | done | both carry-through loops; exact vendor parity; 1 test covering **both** loops + the delta path |
 | 3 | T3: No health goal at full health (N6) | `brain/src/{fsm,items}.rs` | pending | three pickers; stimpack/mega loss accepted |
 | 4 | T4: Live — movers carry their modelindex; correct the notes | `context/pitfalls.md`, `qbots/src/main.rs` comment, `brain_notes.md` | pending | **live**; notes untouched if the observation fails |
 | 5 | T5: Reached-Active bots are never "never joined" (N2, F2) | `qbots/src/{stats,main,supervisor}.rs` | pending | pure `classify_session_end` + tests |
@@ -81,6 +81,7 @@ Numbers and live checks. Predictions go in **before** the run.
 | Task | What | Prediction (written first) | Result |
 |---|---|---|---|
 | T1 | red→green captures, offline, no server | — (deterministic; the plan marks only test 1 "fails today") | **RED** q2proto `new_entity_decodes_from_baseline`: `modelindex left: 0, right: 7`, 46 passed / 1 failed (delta source temporarily reverted to `EntityState::default()` with the final-API test in place — a 2-arg red could only pin the bug, not the fix). **RED** client, store arm disabled: `baselines_are_stored_and_used_as_the_delta_source` + `serverdata_empties_the_baseline_table`, `left: None, right: Some(7)`, 33 passed / 2 failed. **GREEN** after: q2proto 47 passed, client 35 passed; `just all` exit **0**, **729 passed / 0 failed** on rustc/clippy 1.100.1. |
+| T2 | red→green captures, offline, no server | — (deterministic) | **RED ×2**, one per line, so neither is dead code: inner loop only removed → `the INNER carry-through must zero the event (was 1)`, `left: 1, right: 0`; trailing only removed → `the TRAILING carry-through must zero the event (was 2)`, `left: 2, right: 0`. **GREEN** after both: `just all` exit **0**, **730 passed / 0 failed**. The plan's `cargo test -p q2proto carried` matched **zero** tests before this commit (a 0-test run exits 0 — false green); it now matches 1, so that Verify step is meaningful. |
 | T4 | `QBOTS_OBSERVE_MOVERS=1 connect-one`, ~1 min | movers log `mi > 0` and `*N`, not `mi=0` / `*?(brush)` | |
 | T7 | `MASK_SOLID` uses switched / kept, per file | — | |
 | T8 | per map: ok, nodes, edges, jump edges, warnings, spawns connected (v26 → v28) | 8/8 ok, 0 warnings; q2dm1 jump edges ≈ 48,250 → ≈ 13,000 | |
@@ -142,3 +143,37 @@ Numbers and live checks. Predictions go in **before** the run.
   fact ("Brush models … arrive with modelindex=0 (our delta-decode drops it)"), so it becomes a
   lie the moment T1 lands. Also note its filter (`moved && nonzero`) means a *static* mover never
   logs — a quiet log is not evidence that `mi` is still 0.
+- **2026-12-04, T2 — the plan's vendor citation understates it, and two review claims were wrong.**
+  The mechanism is stronger than "the server omitted the entity": the carry-through *is*
+  `CL_DeltaEntity(newframe, oldnum, oldstate, /*bits=*/0)` at `cl_parse.c:427` (inner) and `:528`
+  (trailing), `CL_DeltaEntity` has **no early-out** (`:292-355` calls `CL_ParseDelta`
+  unconditionally at `:308`), and `CL_ParseDelta` with `bits = 0` always takes
+  `else { to->event = 0; }` at `:272-279`. So the vendor zeroes `event` on **every** carry-through
+  and no path leaves a non-zero one — T2 is exact parity, not a behaviour change, and cannot
+  over-zero. Two reviewer claims corrected rather than copied: `entity_event_t` (`shared.h:1218-1228`)
+  makes EV_ITEM_RESPAWN **1** and EV_FOOTSTEP **2** (3 is EV_FALLSHORT), and `event` is **not** the
+  only undocumented field on `EntityState` — `number`, `origin`, `angles`, `modelindex`…`sound` are
+  undocumented too, so documenting it goes to a Follow-up rather than singling out `event`.
+- **T2 is parity hygiene, not load-bearing for T3+.** No production code in the workspace reads
+  `EntityState::event` (grep: only the decode path, the test-only `encode()`, and my own
+  `client/src/parse.rs` assertion). Item respawn is modelled from pad presence + per-class timers
+  (`brain/src/items.rs`), damage/death from health deltas (`perception.rs:471`), and T20's
+  `health_event` is playerstate-derived — same word, unrelated. If a future plan wants
+  `EV_ITEM_RESPAWN` as a respawn signal, T2 is a **prerequisite for trusting that reader** (a
+  carry-through replaying a stale event would double-fire), not for today's tasks. Also note
+  neckbeard's forward-looking find: the vendor consumes `event` *inside* `CL_DeltaEntity` too
+  (`:311-345`) — a teleport event forces `serverframe = -99` (no lerp) — logic in `centity_t`
+  bookkeeping we do not model, so any later lerp/trail work must read `event` at the **delta** site.
+- **Both reviewers independently said: do not refactor the two carry-through loops into a helper
+  inside T2.** The duplication is a sync obligation (T1 already had to add a line to both) but there
+  are exactly two sites, 25 lines apart, with matching comments — folding it into the fix commit
+  makes T2 two logical changes and muddies the red-first story. → Follow-up T2-a. Hoodie's
+  counter-argument is on record and I did not adopt it here: the vendor has **one** carry-through
+  concept that we express twice purely because of how the merge terminates, so a
+  `carry_through(e: &EntityState) -> EntityState` helper is *closer* to the vendor, not further.
+  Worth doing, just not here.
+- **T2 slightly mitigates Follow-up T1-e rather than interacting with it**, and the two stay
+  separate. A `U_REMOVE` whose old slot does not match leaves `old_idx` pointing at the entity, so
+  a later carry-through loop emits it; before T2 that clone could carry the previous frame's
+  `event`, after T2 it is zeroed. When T1-e lands its test must be a `U_REMOVE` with
+  `oldnum != newnum` — the vendor only prints a complaint there (`cl_parse.c:452-455`).

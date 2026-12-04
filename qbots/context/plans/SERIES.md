@@ -195,7 +195,7 @@ starts, or completes.** Status values: `pending` | `in-progress` | `done` | `blo
 > verification-checklist item in each brain plan — not optional.
 
 > **Currently active**:
-> - **Plan 75** — Reviewed bug fixes (spawn baselines, fleet shutdown, nav-graph truth, aim pitch, edge kinds, obituaries): in progress, 1/27 tasks done; next T2 (Zero `event` on carried-through entities). Plans 72–74 closed 2026-11-07; Plan 71 is **deferred** (see its row). The arena server is still parked on q2dm3 (`timelimit 0`; restore 900) — T4/T9/T17 need **q2dm1** parked with no other players, and T4 needs the human's go-ahead.
+> - **Plan 75** — Reviewed bug fixes (spawn baselines, fleet shutdown, nav-graph truth, aim pitch, edge kinds, obituaries): in progress, 2/27 tasks done; next T3 (No health goal at full health). Plans 72–74 closed 2026-11-07; Plan 71 is **deferred** (see its row). The arena server is still parked on q2dm3 (`timelimit 0`; restore 900) — T4/T9/T17 need **q2dm1** parked with no other players, and T4 needs the human's go-ahead.
 > **Next free plan number: 76.**
 
 > Active plans live alongside this file as `NN_name.md` + `NN_name_tracker.md`.
