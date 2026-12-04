@@ -401,6 +401,8 @@ impl Brain for Zb2Brain {
         }
         self.nav_graph = Some(nav_graph);
         self.route = None;
+        // N15 (T22): per-map traversal state (the committed route is voided above).
+        self.traverse.reset();
     }
 
     fn tick(&mut self, ctx: BrainContext) -> BrainOutput {
@@ -771,6 +773,8 @@ impl Brain for Zb2Brain {
         self.hard_replans = 0;
         self.goal_block = None;
         self.progress.reset();
+        // N15 (T22): the traversal latch must not outlive the death.
+        self.traverse.reset();
     }
 
     fn status(&self) -> &str {
@@ -785,6 +789,38 @@ mod tests {
     /// A straight 8-node path along +x at z=0, 100u apart.
     fn straight_pos(j: usize) -> Vec3 {
         Vec3::new(100.0 * j as f32, 0.0, 0.0)
+    }
+
+    #[test]
+    fn on_death_resets_traversal() {
+        // N15 (T22): a latched ride zeroes a respawned bot's movement forever.
+        use crate::nav_mode::StubNav;
+        let mut b = Zb2Brain::new(BotSkill::default(), false);
+        let nav = StubNav::default();
+        b.traverse.latch_ride_for_test();
+        assert!(
+            b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "latch observable"
+        );
+        b.on_death();
+        assert!(
+            !b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "on_death reset the ride latch"
+        );
+    }
+
+    #[test]
+    fn set_map_resets_traversal() {
+        use crate::brains::core::tiny_map;
+        use crate::nav_mode::StubNav;
+        let mut b = Zb2Brain::new(BotSkill::default(), false);
+        let nav = StubNav::default();
+        b.traverse.latch_ride_for_test();
+        b.set_map(tiny_map());
+        assert!(
+            !b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "set_map reset the ride latch"
+        );
     }
 
     #[test]

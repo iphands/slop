@@ -351,6 +351,13 @@ impl Brain for XonBrain {
         self.roam_as_position = roam_as_position;
         // The static item table feeds the rating sessions (values × ItemMemory availability).
         self.map_items = items;
+        // N15/N16 (T22): per-map state — the traversal latch and old-map "taken" marks.
+        // set_map can be skipped on a nav-build failure; on_death is the load-bearing
+        // hook — keep both. Fresh table ⇒ no timestamps to misjudge; `self.time` stays
+        // monotonic since connect. Mirrors the constructor's `ItemMemory::new()` — if
+        // that ever takes a custom trust range, this must too.
+        self.traverse.reset();
+        self.item_memory = ItemMemory::new();
     }
 
     fn status(&self) -> &str {
@@ -626,6 +633,8 @@ impl Brain for XonBrain {
         self.enemy.reset();
         self.weapon.reset();
         self.fired_at = None;
+        // N15 (T22): the traversal latch must not outlive the death.
+        self.traverse.reset();
     }
 }
 
@@ -639,6 +648,75 @@ mod tests {
 
     fn view0() -> Worldview {
         Worldview::from_frame(&Frame::default(), &ConfigStrings::default(), 0)
+    }
+
+    #[test]
+    fn set_map_resets_item_memory() {
+        // N16 (T22): old-map "taken" marks would hide new-map items at the same indices —
+        // xon's rating sessions read ItemMemory availability. Guard sequence as main's:
+        // unseen pad within the 500 u 3-D trust range → taken; now=5.0 is under the
+        // smallest respawn timer (items.rs `respawn_time`: armor 20 s — a future class
+        // timer under 5 s would stale the guard) or the mark expires vacuously.
+        let nodes: Vec<[f32; 3]> = (0..4).map(|i| [i as f32 * 256.0, 0.0, 0.0]).collect();
+        let graph = || Arc::new(NavGraph::from_raw(nodes.clone(), vec![Vec::new(); 4]));
+        let armor = |x: f32| MapItem {
+            class: EntityClass::ItemArmor,
+            weapon: None,
+            origin: Vec3::new(x, 0.0, 0.0),
+            nav_node: Some(0),
+        };
+        let mut b = XonBrain::new(XonSkill::default(), BrainConfig::default());
+        b.set_map(BrainMap {
+            roam_nodes: vec![3],
+            nav_graph: graph(),
+            roam_as_position: false,
+            items: vec![armor(100.0)],
+        });
+        b.item_memory.observe(&b.map_items, &view0(), 0.0);
+        assert!(
+            !b.item_memory.available(0, EntityClass::ItemArmor, 5.0),
+            "fixture guard: the unseen pad within trust range is marked taken"
+        );
+        b.set_map(BrainMap {
+            roam_nodes: vec![3],
+            nav_graph: graph(),
+            roam_as_position: false,
+            items: vec![armor(900.0)],
+        });
+        assert!(
+            b.item_memory.available(0, EntityClass::ItemArmor, 5.0),
+            "set_map must replace the item memory, not inherit old-map marks"
+        );
+    }
+
+    #[test]
+    fn on_death_resets_traversal() {
+        // N15 (T22): a latched ride zeroes a respawned bot's movement forever.
+        let mut b = XonBrain::new(XonSkill::default(), BrainConfig::default());
+        let nav = StubNav::default();
+        b.traverse.latch_ride_for_test();
+        assert!(
+            b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "latch observable"
+        );
+        b.on_death();
+        assert!(
+            !b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "on_death reset the ride latch"
+        );
+    }
+
+    #[test]
+    fn set_map_resets_traversal() {
+        use crate::brains::core::tiny_map;
+        let mut b = XonBrain::new(XonSkill::default(), BrainConfig::default());
+        let nav = StubNav::default();
+        b.traverse.latch_ride_for_test();
+        b.set_map(tiny_map());
+        assert!(
+            !b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "set_map reset the ride latch"
+        );
     }
 
     #[test]

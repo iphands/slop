@@ -907,7 +907,10 @@ mod tests {
     /// launcher on node 3 (x=768 — the second). Both stay `available` for the fixtures
     /// below: neither pad is ever within ItemMemory's 128 u trust range at pick time, and
     /// [`roam_view`] pushes the rocket pad's (stocked) entity once x>0.
-    fn two_pad_map() -> BrainMap {
+    ///
+    /// `gz` raises the grenade pad's origin — T22's vertical-arrival fixture. T21's tests
+    /// pin `z=0` goals: they go through [`two_pad_answered_brain`], never this directly.
+    fn two_pad_map_with_grenade_z(gz: f32) -> BrainMap {
         let nodes = (0..5).map(|i| [i as f32 * 256.0, 0.0, 0.0]).collect();
         let adj = (0..5usize)
             .map(|i| {
@@ -918,10 +921,10 @@ mod tests {
                     .collect()
             })
             .collect();
-        let pad = |weapon, node: usize| MapItem {
+        let pad = |weapon, node: usize, z: f32| MapItem {
             class: EntityClass::ItemWeapon,
             weapon,
-            origin: Vec3::new(node as f32 * 256.0, 0.0, 0.0),
+            origin: Vec3::new(node as f32 * 256.0, 0.0, z),
             nav_node: Some(node),
         };
         BrainMap {
@@ -929,19 +932,24 @@ mod tests {
             nav_graph: Arc::new(NavGraph::from_raw(nodes, adj)),
             roam_as_position: false,
             items: vec![
-                pad(Some(crate::weapons::Weapon::GrenadeLauncher), 2),
-                pad(Some(crate::weapons::Weapon::RocketLauncher), 3),
+                pad(Some(crate::weapons::Weapon::GrenadeLauncher), 2, gz),
+                pad(Some(crate::weapons::Weapon::RocketLauncher), 3, 0.0),
             ],
         }
     }
 
-    /// [`asked_and_answered`] on [`two_pad_map`], settled at `x0` with carry_on so no
+    /// [`asked_and_answered`] on the two-pad fixture, settled at `x0` with carry_on so no
     /// objective competes with patrol. The stub is dropped: these tests never answer a
     /// second ask, and a re-ask left pending cannot override the patrol goal.
     fn two_pad_answered_brain(x0: f32) -> JevBrain {
+        two_pad_answered_brain_with(x0, 0.0)
+    }
+
+    /// [`two_pad_answered_brain`] on [`two_pad_map_with_grenade_z`].
+    fn two_pad_answered_brain_with(x0: f32, gz: f32) -> JevBrain {
         let stub = Arc::new(StubDecider::default());
         let mut b = JevBrain::new(Q3Character::default(), stub.clone());
-        b.set_map(two_pad_map());
+        b.set_map(two_pad_map_with_grenade_z(gz));
         b.on_map_change("q2dm1");
         roam(&mut b, &roam_view(x0, false), 25); // > RESPAWN_SETTLE_S
         let (ticket, _) = *stub.submitted().last().expect("an objective ask");
@@ -1020,6 +1028,77 @@ mod tests {
         // x reaches 448 at i=73 (d=64 ≤ ARRIVE_RADIUS): arrived marks the pad, and the
         // same tick's repick picks the rocket pad.
         assert_eq!(goal, far, "arrival moved on to the other pad");
+    }
+
+    #[test]
+    fn jev_patrol_pad_above_is_not_arrived() {
+        // T22/N15 item 3: `arrived` is XY-only today, so a pad on another floor at the
+        // same XY counts as arrived. The grenade pad sits 200 u up; the bot walks under
+        // it at z=0. Trust is 3-D (items.rs:127, PAD_TRUST_RANGE=128): the closest
+        // approach is 200 u, so the pad is never marked taken and the pick stays stable.
+        // NOTE: this is jev's ARRIVE_RADIUS (64.0), NOT steer.rs's 80.0 nav throttle.
+        let mut b = two_pad_answered_brain_with(300.0, 200.0);
+        let raised = Some(NavGoal::Position(Vec3::new(512.0, 0.0, 200.0)));
+        assert_eq!(
+            roam(&mut b, &roam_view(300.0, false), 1),
+            raised,
+            "first pick"
+        );
+        // Walk to x=520 over 110 ticks (20 u/s — above the stuck deadband, T21's pattern;
+        // 13.6 s total < the 20 s give-up). TODAY: at x≥448 the XY-only check arrives,
+        // marks the pad and repicks the rocket pad. AFTER: dz=200 > ARRIVE_Z_TOL — not
+        // arrived — the raised pad stays the goal the whole walk.
+        let mut goal = None;
+        for i in 0..110 {
+            let x = 300.0 + (i + 1) as f32 * 2.0;
+            goal = roam(&mut b, &roam_view(x, false), 1);
+        }
+        assert_eq!(goal, raised, "a pad 200 u above is not arrived");
+    }
+
+    #[test]
+    fn jev_patrol_death_clears_target_without_marking() {
+        // T22/N15: death RELOCATES the bot — it is not a failure from the current
+        // position, so a surviving patrol target must be cleared WITHOUT T21's mark.
+        // Otherwise the first post-respawn tick ages past PATROL_GIVE_UP_S and burns the
+        // pad for 30 s.
+        //
+        // The walk is the integration proof, with coupled constants: settle=25 ticks,
+        // loop=190 ticks, dt=0.1, PATROL_GIVE_UP_S=20 → first pick t≈0.1; TODAY the
+        // give-up fires at t≥20.1 (marks 512, repicks 768 → RED); AFTER, on_death
+        // clears at t≈2.6, the repick is the same pad, and a second give-up would need
+        // t≈22.6 vs the walk ending t≈21.6 — ~1.0 s of margin (f32 drift ~2.4e-4 s,
+        // and `time - since` cancels the common accumulation). Change any of the four
+        // constants and this test can flip green-for-the-wrong-reason.
+        //
+        // Trust margin: the walk tops out at x=380 → closest approach to the 512 pad is
+        // 132 u, 4 u outside the 128 u trust range, so the pad is never marked taken.
+        // It fails LOUDLY if that ever changes (the repick would return 768), never
+        // silently passes.
+        let mut b = two_pad_answered_brain(0.0);
+        let near = Some(NavGoal::Position(Vec3::new(512.0, 0.0, 0.0)));
+        assert_eq!(roam(&mut b, &roam_view(0.0, false), 1), near, "first pick");
+        b.on_death(); // JevBrain::on_death → q3 inner + policy
+                      // Direct state pins (hoodie's T22 verify): cleared-and-unmarked as of THIS
+                      // tick — the walk below proves it through the goal, these prove the state.
+        assert_eq!(
+            b.policy().patrol_target_item_for_test(),
+            None,
+            "death cleared the target"
+        );
+        assert!(
+            !b.policy().pad_marked_for_test(0),
+            "death did not burn the pad — no T21 mark on a relocation"
+        );
+        let mut goal = None;
+        for i in 0..190 {
+            let x = (i + 1) as f32 * 2.0;
+            goal = roam(&mut b, &roam_view(x, false), 1);
+        }
+        assert_eq!(
+            goal, near,
+            "death did not burn the pad — same pick after respawn"
+        );
     }
 
     #[test]

@@ -123,6 +123,29 @@ impl TraversalExecutor {
         Self::default()
     }
 
+    /// Drop every piece of traversal state (N15, Plan 75 T22). Call from `on_death` and
+    /// `set_map`: a bot respawned elsewhere is not on the platform/ladder/water it was
+    /// mid-traversal on, and a latched `ride_boarded` suspends stuck-recovery AND zeroes
+    /// movement forever (`gates` clears the latch only when no ride edge is active — a
+    /// boarded latch is a fixed point by construction). Deliberately a full `Default`,
+    /// not a field list: a hand-written reset rots the first time a field is added.
+    /// Clearing `last_flag` is the honest choice — the EVT counter proves *completed*
+    /// legs, and a leg that ended in death did not complete.
+    pub fn reset(&mut self) {
+        tracing::debug!("EVT traverse reset");
+        *self = Self::default();
+    }
+
+    /// Latch a boarded ride for tests in other modules (N15, Plan 75 T22): `gates()`
+    /// reports `ride_active` from this flag alone when the navigator reports no ride
+    /// edge — how the per-brain death/map reset tests observe the latch without a full
+    /// boarding fixture. (Private fields are module-private — the same reason as
+    /// `set_rim` in the jev policy.)
+    #[cfg(test)]
+    pub(crate) fn latch_ride_for_test(&mut self) {
+        self.ride_boarded = true;
+    }
+
     /// Compute this frame's swim/ride gates. Call **once, before stuck-recovery**, and skip
     /// recovery + jump-edge activation whenever [`TraversalGates::any`] holds. Also resets the
     /// boarded-ride lock when no ride edge is active (defensive — matches runtester's else-branch:
@@ -802,6 +825,62 @@ mod tests {
         let nav_off = StubNav::default();
         let gates3 = ex.gates(&nav_off, Some(&cm), Vec3::new(100.0, 0.0, 50.0), 0.1);
         assert!(gates3.ride_active, "boarded → ride stays locked active");
+    }
+
+    /// N15 (T22): the exact negation of the mirror above — a boarded latch must not
+    /// survive `reset()`, or a respawned bot's movement stays zeroed forever (gates
+    /// clears the latch only `if !ride_active`, and `ride_active` includes the latch).
+    #[test]
+    fn traversal_reset_clears_all_lifecycle_state() {
+        let mut ex = TraversalExecutor::new();
+        let nav_off = StubNav::default();
+        let pos = Vec3::new(100.0, 0.0, 50.0);
+        let ride = RideInfo {
+            board: [0.0, 0.0, 0.0],
+            far: [256.0, 0.0, 0.0],
+            dismount: [256.0, 0.0, 0.0],
+            model_index: 5,
+            vertical: false,
+            board_ent: [0.0, 0.0, 0.0],
+            far_ent: [256.0, 0.0, 0.0],
+            ladder: false,
+            stand_offset: [0.0; 3],
+        };
+        ex.ride_boarded = true;
+        ex.active_ride = Some(ride);
+        ex.exit_ticks = 3;
+        ex.last_flag = Some('S');
+        ex.lift_phase = LiftPhase::Enter;
+        ex.lift_timer = 1.5;
+        ex.air.on_unexplained_damage();
+        // Order matters: gates() ticks the air clock with eyes_under=false (cm=None ⇒
+        // level 0), which RESETS the clamp — so the air assertions come first.
+        assert!(ex.air.must_surface(0.0), "air clock engaged pre-reset");
+        // Precondition: the latch is observable, and gates() does NOT clear it (the
+        // clear runs only `if !ride_active`).
+        assert!(
+            ex.gates(&nav_off, None, pos, 0.1).ride_active,
+            "latch observable pre-reset"
+        );
+
+        ex.reset();
+
+        assert!(!ex.ride_boarded, "ride latch cleared");
+        assert!(ex.active_ride.is_none(), "active ride cleared");
+        assert_eq!(ex.exit_ticks, 0, "exit ticks cleared");
+        assert!(
+            ex.last_flag.is_none(),
+            "EVT flag cleared — a death-ended leg did not complete"
+        );
+        assert_eq!(ex.lift_phase, LiftPhase::default(), "lift phase cleared");
+        assert_eq!(ex.lift_timer, 0.0, "lift timer cleared");
+        assert!(!ex.air.must_surface(0.0), "air clock cleared");
+        // This gates() asserts the observable path only — its air tick (eyes_under=false)
+        // would mask the asserts above, so nothing air-related may follow it.
+        assert!(
+            !ex.gates(&nav_off, None, pos, 0.1).ride_active,
+            "no ride after reset"
+        );
     }
 
     /// Plan 31: at a vertical lift, an occupied shaft holds the bot at a standoff OUTSIDE the

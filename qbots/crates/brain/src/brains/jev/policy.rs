@@ -62,6 +62,13 @@ pub const RING: usize = 4;
 pub const OBJECTIVE_MAX_S: f32 = 30.0;
 /// Within this horizontal distance of the pad, the objective has arrived.
 pub const ARRIVE_RADIUS: f32 = 64.0;
+/// Vertical arrival tolerance (N15, Plan 75 T22): a pad on another floor at the same XY
+/// is not arrived. Deliberately separate from [`ARRIVE_RADIUS`] — a 3-D length check
+/// would also tighten the horizontal test (64 u out + 10 u up would stop counting).
+/// Same-floor pads sit ~0-24 u above the feet origin; 64 has headroom for sloped floors
+/// while excluding a 70 u catwalk the bot could not pickup from below anyway. NOTE: not
+/// `steer.rs`'s `ARRIVE_RADIUS` (80.0, the nav throttle) — same name, different constant.
+pub const ARRIVE_Z_TOL: f32 = 64.0;
 /// No objective ask until the bot has been alive this long (brain time, seconds).
 pub const RESPAWN_SETTLE_S: f32 = 2.0;
 /// jev trusts a missing pad entity as "taken" only this close. Plan 74 B2: the shared 500 u
@@ -76,6 +83,16 @@ const RETREAT_REFRESH_S: f32 = 1.0;
 /// After an objective ask attempt (sent, paced, or nothing to offer), wait this long before the
 /// next — each attempt floods the nav graph once.
 const OBJECTIVE_RETRY_S: f32 = 1.0;
+
+/// Is `pos` at `target`'s pad? XY within [`ARRIVE_RADIUS`], plus a vertical tolerance so a
+/// pad on another floor at the same XY does not count (N15, Plan 75 T22). One predicate,
+/// three callers: `check_release`, `patrol_goal`, and the journalled `arrived` in
+/// `track_obj_window` — converting one site and not the others leaves the journal lying
+/// about exactly what this fixes.
+fn within_arrive_radius(target: glam::Vec3, pos: glam::Vec3) -> bool {
+    let d = target - pos;
+    d.truncate().length() <= ARRIVE_RADIUS && d.z.abs() <= ARRIVE_Z_TOL
+}
 
 /// What one ask offered, in offered order — the only list its answer may resolve against.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -318,10 +335,7 @@ impl JevPolicy {
         };
         w.damage += hit;
         let here = view.self_state().origin;
-        if w.arrived_at.is_none()
-            && w.target
-                .is_some_and(|t| (t - here).truncate().length() <= ARRIVE_RADIUS)
-        {
+        if w.arrived_at.is_none() && w.target.is_some_and(|t| within_arrive_radius(t, here)) {
             w.arrived_at = Some(self.time);
         }
         if self.time - w.opened >= OBJECTIVE_WINDOW_S {
@@ -443,7 +457,7 @@ impl JevPolicy {
             return;
         };
         let here = view.self_state().origin;
-        let arrived = (pad.origin - here).truncate().length() <= ARRIVE_RADIUS;
+        let arrived = within_arrive_radius(pad.origin, here);
         let empty = self
             .items
             .get(pad.item)
@@ -488,6 +502,21 @@ impl JevPolicy {
         self.rim = rim;
     }
 
+    /// Test-only state peek (Plan 75 T22): the item index of the current patrol target,
+    /// or `None` when there is none. Pins "death cleared the target" as STATE, not
+    /// through a timing margin. (`set_rim` / `latch_ride_for_test` precedent.)
+    #[cfg(test)]
+    pub(crate) fn patrol_target_item_for_test(&self) -> Option<usize> {
+        self.patrol_target.map(|(p, _)| p.item)
+    }
+
+    /// Test-only state peek (Plan 75 T22): is pad `item` in the visited/cooldown list?
+    /// Pins "cleared WITHOUT marking" — the T21 mark must not fire on a relocation.
+    #[cfg(test)]
+    pub(crate) fn pad_marked_for_test(&self, item: usize) -> bool {
+        self.visited.iter().any(|&(v, _)| v == item)
+    }
+
     /// Patrol high-value pads when idle (Plan 74 B10; on by default for jev and jvr).
     pub fn set_patrol(&mut self, on: bool) {
         self.patrol = on;
@@ -499,7 +528,7 @@ impl JevPolicy {
     /// pad; otherwise pick the next pad — one graph flood.
     fn patrol_goal(&mut self, view: &Worldview, pos: glam::Vec3) -> Option<NavGoal> {
         if let Some((p, since)) = self.patrol_target {
-            let arrived = (p.origin - pos).truncate().length() <= ARRIVE_RADIUS;
+            let arrived = within_arrive_radius(p.origin, pos);
             let gave_up = self.time - since >= PATROL_GIVE_UP_S;
             // A pad we could not reach is as "done" as one we reached — otherwise the
             // next pick is the same pad and the bot never patrols anywhere else.
@@ -769,6 +798,11 @@ impl JevPolicy {
         self.current = None;
         self.objective = None;
         self.alive_since = None;
+        // T22/N15: death RELOCATES the bot — a surviving patrol target is not a failure
+        // from the new position. Clear WITHOUT the T21 mark: left standing, it ages past
+        // PATROL_GIVE_UP_S on the first post-respawn tick and burns the pad for 30 s.
+        // `visited` stays — clearing it per death makes a dying bot re-pick the same pads.
+        self.patrol_target = None;
         self.pending_trigger = Some(Trigger::Respawn);
     }
 
@@ -877,5 +911,39 @@ impl GoalPolicy for JevPolicy {
             }
         }
         Posture { disengage }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrived_requires_vertical_tolerance() {
+        // T22/N15: both axes are `<=` — the boundary pins the constant (someone WILL
+        // "tune" 64.0 later). NOTE: jev's ARRIVE_RADIUS is 64.0, NOT steer.rs's 80.0
+        // (the nav throttle) — same name, different constant.
+        let at = glam::Vec3::new(512.0, 0.0, 0.0);
+        assert!(within_arrive_radius(at, at), "same spot");
+        assert!(
+            within_arrive_radius(at, glam::Vec3::new(560.0, 36.0, 0.0)),
+            "XY inside (60 u)"
+        );
+        assert!(
+            within_arrive_radius(at, glam::Vec3::new(512.0, 0.0, 64.0)),
+            "dz AT the tolerance"
+        );
+        assert!(
+            !within_arrive_radius(at, glam::Vec3::new(512.0, 0.0, 65.0)),
+            "dz one past"
+        );
+        assert!(
+            !within_arrive_radius(at, glam::Vec3::new(512.0, 0.0, 200.0)),
+            "another floor"
+        );
+        assert!(
+            !within_arrive_radius(at, glam::Vec3::new(812.0, 0.0, 0.0)),
+            "XY outside"
+        );
     }
 }

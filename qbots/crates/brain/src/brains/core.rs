@@ -136,6 +136,21 @@ pub trait Brain: Send {
     }
 }
 
+/// A minimal `BrainMap` for tests (Plan 75 T22): a 4-node corridor, no items. The
+/// per-brain traversal-reset wiring tests need one without hand-rolling a graph.
+#[cfg(test)]
+pub(crate) fn tiny_map() -> BrainMap {
+    BrainMap {
+        roam_nodes: vec![3],
+        nav_graph: Arc::new(NavGraph::from_raw(
+            (0..4).map(|i| [i as f32 * 256.0, 0.0, 0.0]).collect(),
+            vec![Vec::new(); 4],
+        )),
+        roam_as_position: false,
+        items: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

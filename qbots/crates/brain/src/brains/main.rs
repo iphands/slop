@@ -242,6 +242,18 @@ impl crate::brains::core::Brain for MainBrain {
         self.nav_graph = Some(nav_graph);
         self.roam_as_position = roam_as_position;
         self.map_items = items;
+        // N15/N16 (T22): per-map state must not outlive a map change. Belt-and-braces
+        // with on_death: main.rs calls set_map inside `if let Some(map_nav)` — a
+        // nav-build failure skips it — while the level-change branch fires on_death
+        // unconditionally. Do not delete either as "redundant". (Combat/FSM state is
+        // deliberately NOT reset here: the level-change path always issues on_death.)
+        self.traverse.reset();
+        // N16 (T22): old-map "taken" marks would hide new-map items at the same
+        // indices. Fresh table ⇒ no timestamps to misjudge; `self.time` stays
+        // monotonic since connect (available() only compares elapsed times).
+        // Mirrors the constructor's `ItemMemory::new()` — if that ever takes a custom
+        // trust range, this must too (a silent revert would resurrect N16 per-range).
+        self.item_memory = items::ItemMemory::new();
     }
 
     /// The danger/popularity heatmap cost weights for this bot — the caller feeds these into the
@@ -281,6 +293,9 @@ impl crate::brains::core::Brain for MainBrain {
     fn on_death(&mut self) {
         self.combat.on_respawn();
         self.skill.on_death();
+        // N15 (T22): a bot killed on a train/lift/in water respawns elsewhere — the
+        // traversal latch must not follow it (a boarded latch zeroes movement forever).
+        self.traverse.reset();
     }
 
     /// Decide one frame. `ctx.nav` is the injected navigator (None before the map loads).
@@ -928,6 +943,53 @@ mod tests {
     }
 
     #[test]
+    fn set_map_resets_item_memory() {
+        // N16 (T22): old-map "taken" marks would hide new-map items at the same indices.
+        // Guard sequence: bot at the origin, item0 within the 500 u 3-D trust range and
+        // unseen → observe marks it taken; available() must stay false while the respawn
+        // timer has not elapsed — now=5.0 is under the SMALLEST timer (items.rs
+        // `respawn_time`: armor 20 s; if a future class timer lands under 5 s this
+        // guard goes stale and the test passes vacuously); after set_map the memory is
+        // fresh and everything is available again.
+        use crate::brains::core::Brain as _;
+        use crate::perception::Worldview;
+        use client::parse::ConfigStrings;
+        use q2proto::Frame;
+
+        let nodes: Vec<[f32; 3]> = (0..4).map(|i| [i as f32 * 256.0, 0.0, 0.0]).collect();
+        let graph = || Arc::new(NavGraph::from_raw(nodes.clone(), vec![Vec::new(); 4]));
+        let armor = |x: f32| MapItem {
+            class: EntityClass::ItemArmor,
+            weapon: None,
+            origin: Vec3::new(x, 0.0, 0.0),
+            nav_node: Some(0),
+        };
+        let mut b = MainBrain::new(BotSkill::default(), BrainConfig::default());
+        b.set_map(BrainMap {
+            roam_nodes: vec![3],
+            nav_graph: graph(),
+            roam_as_position: false,
+            items: vec![armor(100.0)],
+        });
+        let view = Worldview::from_frame(&Frame::default(), &ConfigStrings::default(), 0);
+        b.item_memory.observe(&b.map_items, &view, 0.0);
+        assert!(
+            !b.item_memory.available(0, EntityClass::ItemArmor, 5.0),
+            "fixture guard: the unseen pad within trust range is marked taken"
+        );
+        b.set_map(BrainMap {
+            roam_nodes: vec![3],
+            nav_graph: graph(),
+            roam_as_position: false,
+            items: vec![armor(900.0)],
+        });
+        assert!(
+            b.item_memory.available(0, EntityClass::ItemArmor, 5.0),
+            "set_map must replace the item memory, not inherit old-map marks"
+        );
+    }
+
+    #[test]
     fn goal_override_drives_the_navigator() {
         use crate::brains::core::Brain as _;
         use crate::nav_mode::StubNav;
@@ -955,6 +1017,39 @@ mod tests {
             goal_override: Some(goal.clone()),
         });
         assert_eq!(nav.last_goal, Some(goal));
+    }
+
+    #[test]
+    fn on_death_resets_traversal() {
+        // N15 (T22): a latched ride zeroes a respawned bot's movement forever.
+        use crate::brains::core::Brain as _;
+        use crate::nav_mode::StubNav;
+        let mut b = MainBrain::new(BotSkill::default(), BrainConfig::default());
+        let nav = StubNav::default();
+        b.traverse.latch_ride_for_test();
+        assert!(
+            b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "latch observable"
+        );
+        b.on_death();
+        assert!(
+            !b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "on_death reset the ride latch"
+        );
+    }
+
+    #[test]
+    fn set_map_resets_traversal() {
+        use crate::brains::core::{tiny_map, Brain as _};
+        use crate::nav_mode::StubNav;
+        let mut b = MainBrain::new(BotSkill::default(), BrainConfig::default());
+        let nav = StubNav::default();
+        b.traverse.latch_ride_for_test();
+        b.set_map(tiny_map());
+        assert!(
+            !b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "set_map reset the ride latch"
+        );
     }
 
     #[test]

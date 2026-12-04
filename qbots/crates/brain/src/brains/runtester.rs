@@ -56,8 +56,18 @@ impl Default for RunTesterBrain {
 }
 
 impl Brain for RunTesterBrain {
-    /// No-op: the runtester drives the injected navigator, not its own roam set.
-    fn set_map(&mut self, _map: BrainMap) {}
+    /// No roam set to drive: the runtester follows the injected navigator. N15 (T22):
+    /// still drop per-map traversal state — a latched ride zeroes movement on the new map.
+    fn set_map(&mut self, _map: BrainMap) {
+        self.traverse.reset();
+    }
+
+    /// N15 (T22): a bot killed on a train/lift/in water respawns elsewhere — the
+    /// traversal latch must not follow it. (The scenario harness does not call this
+    /// today — filed as T22-e; the fleet path does, main.rs's Died arm.)
+    fn on_death(&mut self) {
+        self.traverse.reset();
+    }
 
     fn tick(&mut self, ctx: BrainContext) -> BrainOutput {
         let BrainContext {
@@ -260,6 +270,36 @@ mod tests {
             ticks: 1,
             goal_override: goal,
         }
+    }
+
+    #[test]
+    fn on_death_resets_traversal() {
+        // N15 (T22): a latched ride zeroes a respawned bot's movement forever.
+        let mut b = RunTesterBrain::new();
+        let nav = StubNav::default();
+        b.traverse.latch_ride_for_test();
+        assert!(
+            b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "latch observable"
+        );
+        b.on_death();
+        assert!(
+            !b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "on_death reset the ride latch"
+        );
+    }
+
+    #[test]
+    fn set_map_resets_traversal() {
+        use crate::brains::core::tiny_map;
+        let mut b = RunTesterBrain::new();
+        let nav = StubNav::default();
+        b.traverse.latch_ride_for_test();
+        b.set_map(tiny_map());
+        assert!(
+            !b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "set_map reset the ride latch"
+        );
     }
 
     #[test]

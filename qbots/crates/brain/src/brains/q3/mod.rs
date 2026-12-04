@@ -900,6 +900,10 @@ impl<P: GoalPolicy + Send> Brain for Q3Brain<P> {
         self.roam_idx = 0;
         self.nav_graph = Some(nav_graph);
         self.roam_as_position = roam_as_position;
+        // N15 (T22): per-map traversal state. set_map can be skipped on a nav-build
+        // failure (main.rs gates it on `if let Some(map_nav)`) — on_death is the
+        // load-bearing hook; keep both.
+        self.traverse.reset();
     }
 
     fn status(&self) -> &str {
@@ -920,6 +924,8 @@ impl<P: GoalPolicy + Send> Brain for Q3Brain<P> {
         self.enemy_first_seen = None;
         self.node = Q3Node::SeekLtg;
         self.return_node = Q3Node::SeekLtg;
+        // N15 (T22): the traversal latch must not outlive the death.
+        self.traverse.reset();
     }
 
     fn tick(&mut self, ctx: BrainContext) -> BrainOutput {
@@ -1113,6 +1119,18 @@ mod tests {
         let view = empty_view();
         let _ = b.roam_goal(&view, 1, Vec3::ZERO); // must not panic
         assert!(b.roam_idx < b.roam_nodes.len());
+        // N15 (T22): set_map also drops a latched traversal state.
+        b.traverse.latch_ride_for_test();
+        let nav = StubNav::default();
+        assert!(
+            b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "latch observable"
+        );
+        b.set_map(map(2));
+        assert!(
+            !b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "set_map reset the ride latch"
+        );
     }
 
     #[test]
@@ -1156,9 +1174,20 @@ mod tests {
         let mut b = Q3Brain::new(Q3Character::sarge());
         b.node = Q3Node::BattleFight;
         b.enemy = Some(7);
+        // N15 (T22): the traversal latch must not outlive the death either.
+        b.traverse.latch_ride_for_test();
+        let nav = StubNav::default();
+        assert!(
+            b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "latch observable"
+        );
         b.on_death();
         assert_eq!(b.status(), "seek-ltg");
         assert!(b.enemy.is_none());
+        assert!(
+            !b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
+            "on_death reset the ride latch"
+        );
     }
 
     /// A view with one visible enemy in the open + a held weapon/health that the caller chooses,
