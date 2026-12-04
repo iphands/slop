@@ -8,16 +8,36 @@
 //! Reference: `context/distilled/eraser.md` §5. Plugin-only parts (`gi.trace`
 //! ground-aim, exact enemy velocity/health) are replaced: enemy velocity is
 //! derived from origin deltas (possibly noisy → low-pass upstream), and the
-//! pitch clamp / GL lob / per-weapon lead port verbatim.
+//! GL lob / per-weapon lead port verbatim. The pitch clamp does NOT: Eraser's ±15°
+//! clamped the bot model, not the shot, so we clamp at the server's ±89 instead
+//! (see [`MAX_VIEW_PITCH_DEG`]).
 
 use crate::weapons::Weapon;
 use glam::Vec3;
 use world::{CollisionModel, MASK_SOLID};
 
-/// Bots never aim steeply up/down — Eraser clamps pitch to ±15° (`bot_wpns.c:368`).
-/// Notable GL/RL-lob limit. We clamp the *aim* pitch; the bot can still look
-/// around freely for navigation.
-pub const PITCH_CLAMP_DEG: f32 = 15.0;
+/// The server's view-pitch ceiling, in signed degrees (negative = up).
+///
+/// `pmove.c:1260-1266`: `>89 && <180 → 89`, `<271 && >=180 → 271` (== −89), so the
+/// window is symmetric ±89 with both ends inclusive.
+///
+/// **This is the only limit on where a shot goes, and that is the whole reason it
+/// exists.** The server fires along `client->v_angle`, which `client.c:2229` copies
+/// from `pm.viewangles` — the *clamped* value — and every fire path in `weapon.c`
+/// derives its `forward` from that same vector (`:790, 990, 1051, 1108, 1538, 1602,
+/// 1674, 1792, 1858`). An external client therefore has no unclamped aim vector
+/// hiding behind the clamp the way a gamecode bot does.
+///
+/// Eraser's ±15° was NOT this. It clamped `self->s.angles[PITCH]` — the bot *model's*
+/// cosmetic tilt (`bot_wpns.c:366-368`) — and then fired along the **unclamped**
+/// `forward` computed from `target − start` (`:364, :378`). Porting that number as an
+/// aim clamp capped every real shot at 15°, so a bot could not shoot anything on a
+/// balcony or in a pit. Port the fire vector, not the model's cosmetics.
+///
+/// Note this binds only within 1° of vertical: `vec3_to_angles` can reach ±90, so
+/// the clamp is a parity guard, not a behaviour shaper. The behaviour change T10
+/// makes is deleting the ±15, not adding the 89.
+pub const MAX_VIEW_PITCH_DEG: f32 = 89.0;
 
 /// Eraser's per-weapon lead point (`bot_wpns.c` lead table): the world-space point
 /// the shot should be aimed *at*, i.e. the target origin advanced by the projectile's
@@ -77,29 +97,34 @@ pub fn lead_point(
 fn angles_from(shooter_origin: Vec3, aim_point: Vec3, weapon: Weapon, range: f32) -> (f32, f32) {
     let (yaw, pitch) = vec3_to_angles(aim_point - shooter_origin);
 
-    // GL lob (`bot_wpns.c:1042-1048`): pitch up piecewise — +15° at/above 384u,
-    // ramping down to −15° at dist=0. Only the GL reaches this branch; `combat.rs`
-    // routes every other non-hitscan weapon through its own arc code.
+    // GL lob (`bot_wpns.c:1042-1048`): `angles[PITCH] -= 15 * ((dist < 384) ?
+    // ((dist / 384) * 2) - 1 : 1)`. Q2 pitch is negative-up (`vec3_to_angles`), so
+    // SUBTRACTING raises the aim: +15° up at/above 384u, ramping through level at
+    // 192u to 15° DOWN at dist=0 — point-blank grenades are thrown at the floor so
+    // they bounce forward. The old `pitch + lob` inverted every one of those, so the
+    // GL lobbed DOWN at range and UP point-blank. Only the GL reaches this branch;
+    // `combat.rs` routes every other non-hitscan weapon through its own arc code.
     let pitch = if matches!(weapon, Weapon::GrenadeLauncher) {
         let lob = if range >= 384.0 {
             15.0
         } else {
             15.0 * (2.0 * range / 384.0 - 1.0)
         };
-        pitch + lob
+        pitch - lob
     } else {
         pitch
     };
 
-    // Eraser clamps aim pitch to ±15° (`:368`). Apply after the GL lob so a
-    // maximum lob still respects the cap.
-    (yaw, pitch.clamp(-PITCH_CLAMP_DEG, PITCH_CLAMP_DEG))
+    // Clamp at the SERVER's limit, after the lob: the lob can now push past it, and
+    // the server would clip the result anyway, so clamping here just means we send
+    // what it will accept instead of what it will discard.
+    (yaw, pitch.clamp(-MAX_VIEW_PITCH_DEG, MAX_VIEW_PITCH_DEG))
 }
 
 /// Compute the aim direction toward a target for the given weapon, applying
 /// Eraser's exact per-weapon lead factor and, for the grenade launcher, the
-/// piecewise pitch-lob. Returns `(yaw_deg, pitch_deg)` with pitch clamped to
-/// ±[`PITCH_CLAMP_DEG`] (Eraser `bot_wpns.c:368`).
+/// piecewise pitch-lob. Returns `(yaw_deg, pitch_deg)` with pitch clamped to the
+/// server's ±[`MAX_VIEW_PITCH_DEG`] (`pmove.c:1260-1266`).
 pub fn aim_direction(
     shooter_origin: Vec3,
     target_origin: Vec3,
@@ -123,13 +148,18 @@ pub fn aim_direction(
 /// `accuracy` is 1..5. `tf` is a **world-unit offset added to the aim point** — the
 /// reference perturbs `target` then re-aims, so `zscale` is a height scale and the
 /// error shrinks with range as real inaccuracy does. Returns `(yaw, pitch)` clamped
-/// to ±[`PITCH_CLAMP_DEG`].
+/// to ±[`MAX_VIEW_PITCH_DEG`].
 ///
-/// The angular error is bounded at ANY range, which is the guarantee the turn
-/// controller relies on: worst case (acc1, target straight ahead, the x-draw pulling
-/// back against range while the y-draw saturates) the aim point lands 0.8·dist to one
-/// side of a 0.2·dist forward component, so `atan(0.8/0.2) ≈ 76°` — the aim may spray,
-/// but can never spin or reverse. acc4 ≤ 13.5°, acc3 ≤ 22.6°.
+/// The angular error is bounded at ANY range: worst case (acc1, target straight
+/// ahead, the x-draw pulling back against range while the y-draw saturates) the aim
+/// point lands 0.8·dist to one side of a 0.2·dist forward component, so
+/// `atan(0.8/0.2) ≈ 76°` — the aim may spray, but can never spin or reverse.
+/// acc4 ≤ 13.5°, acc3 ≤ 22.6°.
+///
+/// This is a property of the arithmetic, **not** a gate anything reads: `combat.rs`
+/// gates `should_fire` on timing and LOS only (`:269`), and `look_at` assigns
+/// yaw/pitch with no rate limit (`move_ctrl.rs:45`). So nothing waits for the aim to
+/// converge — a low-skill bot fires whenever its other gates say so, accurate or not.
 pub fn aim_hitscan(
     shooter_origin: Vec3,
     target_origin: Vec3,
@@ -305,24 +335,87 @@ mod tests {
         assert!(yaw > 0.0, "blaster should lead a +y mover");
     }
 
+    /// Replaces `pitch_clamped_to_15_deg`, which was a **tautology**: its target
+    /// `(100,0,400)` gives pitch −75.96 and it asserted `pitch <= 15.001` — an UPPER
+    /// bound, while the bug lived on the LOWER. It passed with the clamp deleted
+    /// entirely. These cases reach the limit instead, and every one fails on the old
+    /// ±15 clamp.
     #[test]
-    fn pitch_clamped_to_15_deg() {
-        let shooter = Vec3::new(0.0, 0.0, 0.0);
-        let target = Vec3::new(100.0, 0.0, 400.0); // very steep upward
-        let (_, pitch) = aim_direction(shooter, target, None, Weapon::Blaster);
+    fn pitch_clamps_at_the_server_limit_not_fifteen_deg() {
+        // The case the ±15 destroyed: 45° above horizontal is a legal shot, and on a
+        // multi-level map the difference between this and −15° is "can shoot the
+        // balcony" vs "cannot".
+        let oblique = aim_direction(
+            Vec3::ZERO,
+            Vec3::new(100.0, 0.0, 100.0),
+            None,
+            Weapon::Blaster,
+        )
+        .1;
         assert!(
-            pitch <= PITCH_CLAMP_DEG + 0.001,
-            "pitch clamped, got {pitch}"
+            (oblique + 45.0).abs() < 1e-3,
+            "45° up must survive unclamped, got {oblique}"
+        );
+        // Straight up/down: `vec3_to_angles` tops out at ±90, so this is the only
+        // place the new bound actually binds — and it pins 89, not 90.
+        let up = aim_direction(
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, 1000.0),
+            None,
+            Weapon::Blaster,
+        )
+        .1;
+        let down = aim_direction(
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, -1000.0),
+            None,
+            Weapon::Blaster,
+        )
+        .1;
+        assert!(
+            (up + 89.0).abs() < 1e-3,
+            "straight up clamps to −89 (pmove.c:1260-1266), got {up}"
+        );
+        assert!(
+            (down - 89.0).abs() < 1e-3,
+            "straight down clamps to +89, got {down}"
         );
     }
 
+    /// Replaces `grenade_lob_raises_pitch_near_and_far`, which asserted the bug under
+    /// a name that described the opposite: `pitch_far > 10.0` means "GL aims DOWN at
+    /// range" in this codebase's negative-up pitch, while the test name and message
+    /// both said "lobs up". It also claimed "near_and_far" but only tested far.
+    /// Both ends now, with explicit signs.
     #[test]
-    fn grenade_lob_raises_pitch_near_and_far() {
-        let shooter = Vec3::new(0.0, 0.0, 0.0);
-        let far = Vec3::new(500.0, 0.0, 0.0);
-        let (_, pitch_far) = aim_direction(shooter, far, None, Weapon::GrenadeLauncher);
-        // At 500u the +15° lob dominates; base pitch ~0 so result ≈ +15° (clamped).
-        assert!(pitch_far > 10.0, "GL lobs up at range, got {pitch_far}");
+    fn grenade_lob_aims_up_at_range_and_dips_at_point_blank() {
+        // 500u level: full +15 lob, SUBTRACTED → 15° UP. Old code: 0 + 15 = +15, i.e.
+        // 15° DOWN — the grenade was thrown into the floor at long range.
+        let far = aim_direction(
+            Vec3::ZERO,
+            Vec3::new(500.0, 0.0, 0.0),
+            None,
+            Weapon::GrenadeLauncher,
+        )
+        .1;
+        assert!(
+            (far + 15.0).abs() < 0.05,
+            "GL must lob UP at 500u (bot_wpns.c:1045 subtracts), got {far}"
+        );
+        // 100u: the factor (2·100/384 − 1) = −0.479 is NEGATIVE, so subtracting it
+        // aims DOWN — lob = −7.19°, pitch = +7.19. Old code gave −7.19, i.e. it aimed
+        // UP point-blank, the exact inversion.
+        let near = aim_direction(
+            Vec3::ZERO,
+            Vec3::new(100.0, 0.0, 0.0),
+            None,
+            Weapon::GrenadeLauncher,
+        )
+        .1;
+        assert!(
+            near > 6.0,
+            "GL must dip DOWN point-blank (expected ≈ +7.19), got {near}"
+        );
     }
 
     #[test]
@@ -359,8 +452,15 @@ mod tests {
                     let (yaw, pitch) =
                         aim_hitscan(shooter, target, None, Weapon::Shotgun, acc, &mut rng);
                     let err = yaw - 0.0;
+                    // A literal, NOT `MAX_VIEW_PITCH_DEG`: this is a slack guard on the
+                    // radians-vs-world-units bug (which produced 733° here), and pointing
+                    // it at the clamp constant would silently weaken it as that constant
+                    // grows. The geometric ceiling at these ranges is 10.98° — worst draw
+                    // is acc1 at 64u, where the x-draw pulls back to 12.8u while z sits at
+                    // −10.24u, giving atan(10.24/52.77). 12.0 leaves ~1° of margin and is
+                    // deterministic (ConstRng), so it cannot flake.
                     assert!(
-                        err.abs() <= 90.0 && pitch.abs() <= PITCH_CLAMP_DEG + 0.001,
+                        err.abs() <= 90.0 && pitch.abs() <= 12.0,
                         "dist={dist} acc={acc} sign={sign}: jitter must stay bounded, got yaw={yaw} pitch={pitch}"
                     );
                 }
@@ -416,7 +516,8 @@ mod tests {
     /// Pins the one place the split could silently change `aim_direction`'s behaviour:
     /// the GL lob must key on the PHYSICAL range, never the leaded aim-point distance.
     /// Target 200u out, strafing at 400 u/s -> lead displaces the aim point to 247u.
-    /// Lob on true range 200 = +0.625 deg; on leaded range 247 it would be +4.3 deg.
+    /// Lob on true range 200 = −0.625 deg (UP); on leaded range 247 it would be −4.3.
+    /// Sign is negative because T10 inverted `pitch + lob` to `pitch - lob`.
     #[test]
     fn grenade_lob_uses_true_range_not_leaded_distance() {
         let pitch = aim_direction(
@@ -427,9 +528,9 @@ mod tests {
         )
         .1;
         assert!(
-            (pitch - 0.625).abs() < 0.05,
-            "GL lob must key on true range 200 (+0.625 deg); leaded range 247 would give \
-             +4.3 deg, got {pitch}"
+            (pitch + 0.625).abs() < 0.05,
+            "GL lob must key on true range 200 (−0.625 deg, i.e. up); leaded range 247 \
+             would give −4.3 deg, got {pitch}"
         );
     }
 

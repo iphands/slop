@@ -205,8 +205,22 @@ abort if teammate in line).
 
 ### Aim-point construction (every weapon)
 `start = origin + forward*8`, `start[2] += viewheight−8` (~22 standing). Build `target`. **Apply skill jitter**
-(§below). `forward = normalize(target−start)` → angles. **Clamp pitch ±15°** (`:368` etc.) — bots never aim
-steeply up/down (a noted GL/RL-lob limit). Call real `fire_*`/`monster_fire_*`.
+(§below). `forward = normalize(target−start)` → angles. **Do NOT port the ±15° pitch clamp as an aim clamp** —
+see the warning below; clamp at the server's ±89 instead. Call real `fire_*`/`monster_fire_*`.
+
+> **⚠️ The ±15° is a MODEL clamp, not an aim clamp** (`bot_wpns.c:364-368`, verified in
+> `vendor/Quake2BotArchive/bin/Quake2BotArchive/extracted/Eraser101_SRC_b/Eraser/src/`).
+> Eraser does `vectoangles(forward, self->s.angles)` then clamps **`self->s.angles[PITCH]`**
+> — the bot model's cosmetic tilt — and fires along the **unclamped** `forward` it computed
+> from `target − start` (`:378`, `monster_fire_blaster(self, start, forward, …)`). The two
+> vectors diverge only past 15°, which is exactly why the mistake is invisible in Eraser and
+> catastrophic in a port: an *external* client has no unclamped vector behind its clamp,
+> because the server fires along `client->v_angle`, copied from the clamped `pm.viewangles`
+> (`client.c:2229`) and used by every `weapon.c` fire path (`:790, 990, 1051, 1108, 1538,
+> 1602, 1674, 1792, 1858`). Porting ±15 as an aim clamp therefore caps every real shot at
+> 15° — no balcony, no pit. qbots clamps at ±89 (`pmove.c:1260-1266`), the server's own
+> limit. Same trap for the GL lob: Eraser applies it to a fresh angles vector built from the
+> unclamped forward (`:1062-1068`), so it is **never subject to the ±15** there either.
 
 ### Lead prediction — EXACT factors
 | Weapon | Projectile speed | Lead time | Notes |
@@ -222,8 +236,14 @@ steeply up/down (a noted GL/RL-lob limit). Call real `fire_*`/`monster_fire_*`.
 - **RL ignores upward velocity** (`if vel[2]>0: vel[2]=0`) so it doesn't lead jumpers into the sky.
 - **RL ground-aim** (`combat>3`, `:872-896`): trace 64 u down from target; if floor + clear eye→floor trace →
   **aim at the floor for splash** (classic RL-vs-dodger).
-- **GL lob** (`:1042-1048`): no ballistic solve — takes direct-aim forward, **pitches up** piecewise:
-  `dist≥384` → +15°; `dist<384` → `15*(2*dist/384 − 1)` (ranges −15° downward at dist=0 to +15° at 384).
+- **GL lob** (`:1042-1048`): no ballistic solve — takes direct-aim forward, then
+  `angles[PITCH] -= 15 * ((dist < 384) ? ((dist/384)*2) - 1 : 1)` (`:1045`, verified).
+  Q2 pitch is **negative-up**, so SUBTRACTING raises the aim: **+15° UP at dist ≥ 384**,
+  level at 192, and **15° DOWN at dist 0** (point-blank grenades hit the floor and bounce
+  forward). The factor is negative below 192, which is what produces the dip.
+  **An earlier revision of this note glossed the signs the other way ("+15° up", "−15°
+  downward"), which is what put `pitch + lob` into `aim.rs` and made the GL lob DOWN at
+  range and UP point-blank. Fixed by Plan 75 T10.**
 - **BFG ground-aim** (`dist>200 && grounded`): `target[2] −= 4*combat` (high-combat aims lower for splash).
 - **BFG costs 60 cells/shot**, `damage_radius 1000`.
 
@@ -523,8 +543,9 @@ combat/nav/danger/skill algorithms with the exact numbers; **Plan 08** builds so
 The **exact per-weapon lead factors** (`dist/speed` with the documented quirks: RL ignores upward-V, GL over-leads
 to `dist/550` + piecewise pitch lob, BFG misuses `dist/550`), the **jitter formula** (`(5−acc)/5*2` scale, 256-u base,
 human-vs-bot asymmetry, z-scale 0.1/0.2), **fire intervals**, **reaction delay** (`0.8*(5−combat*0.5)/5`), and
-**±15° pitch clamp** — all pure arithmetic over state we have. The biggest single quality lever for "make our bots
-hit like Eraser."
+the **GL lob** — all pure arithmetic over state we have. The biggest single quality lever for "make our bots
+hit like Eraser." **The ±15° pitch clamp is NOT on this list**: it clamps Eraser's bot model, not its shot,
+and porting it as an aim clamp caps every shot at 15° (see §Aim-point construction). Clamp at the server's ±89.
 
 ### ★ B — Projectile danger avoidance (→ Plan 07)
 The `avoid_ent` system: detect rockets/grenades in our PVS (subset of Eraser's), perpendicular dodge-jump or

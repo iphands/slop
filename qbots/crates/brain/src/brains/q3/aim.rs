@@ -14,7 +14,7 @@
 use glam::Vec3;
 use world::{CollisionModel, MASK_SOLID};
 
-use crate::aim::{aim_direction, AimRng, PITCH_CLAMP_DEG};
+use crate::aim::{aim_direction, AimRng, MAX_VIEW_PITCH_DEG};
 use crate::q3char::Q3Character;
 use crate::weapons::Weapon;
 
@@ -163,7 +163,15 @@ pub fn aim_at_enemy(state: &mut AimState, input: &AimInput, rng: &mut impl AimRn
 
     AimResult {
         yaw,
-        pitch: pitch.clamp(-PITCH_CLAMP_DEG, PITCH_CLAMP_DEG),
+        // Plan 75 T10 — this is a SECOND clamp, applied after the degree-space jitter
+        // above can push pitch past where `aim_direction` left it. It uses the same
+        // constant deliberately: the jitter is in degrees and has no wire limit of its
+        // own, so the only honest ceiling is the server's ±89 (`pmove.c:1260-1266`).
+        // It used to be ±15 via the shared `PITCH_CLAMP_DEG`, which meant the q3 brain
+        // flattened any aim more than 15° off level — including the radial ground-aim
+        // traces below an elevated enemy, which were clipped before they could reach
+        // the floor.
+        pitch: pitch.clamp(-MAX_VIEW_PITCH_DEG, MAX_VIEW_PITCH_DEG),
         ready,
     }
 }
@@ -212,8 +220,43 @@ mod tests {
         let r = aim_at_enemy(&mut st, &input, &mut rng);
         // Major has high per-weapon accuracy → near-zero jitter → aim ~straight ahead (+x, yaw 0).
         assert!(r.yaw.abs() < 5.0, "precise aim near 0° yaw, got {}", r.yaw);
-        assert!(r.pitch.abs() <= PITCH_CLAMP_DEG + 0.01);
+        // Eye (0,0,22) at an enemy on the ground 500u out is 2.5° below level, so pitch
+        // ≈ +2.52. The old assertion here was `pitch <= PITCH_CLAMP_DEG`, which was
+        // VACUOUS: 2.52 is inside ±15 whether or not any clamp runs, so it could not
+        // fail on a clamp regression. Assert the value the geometry actually produces.
+        assert!(
+            (r.pitch - 2.52).abs() < 1.0,
+            "22u of eye height at 500u is ≈ +2.5° pitch, got {}",
+            r.pitch
+        );
         assert!(r.ready, "long-sighted precise bot is ready to fire");
+    }
+
+    /// Plan 75 T10 — the case the shared ±15 clamp destroyed in THIS file. An enemy 45°
+    /// above the eye used to be flattened to −15°, so the bot could not shoot up at
+    /// all; the radial ground-aim traces that look for the floor under an elevated
+    /// enemy were clipped the same way.
+    #[test]
+    fn elevated_enemy_is_aimable_up_to_the_server_limit() {
+        let (mut st, mut input) = precise_input(Weapon::Railgun);
+        // 100u out, 100u up → −45° pitch (negative = up).
+        input.enemy_origin = Vec3::new(100.0, 0.0, 122.0);
+        let mut rng = JitterRng::new(1);
+        let r = aim_at_enemy(&mut st, &input, &mut rng);
+        assert!(
+            (r.pitch + 45.0).abs() < 1.0,
+            "45° above the eye must be aimable, got {}",
+            r.pitch
+        );
+        // And the ceiling itself, in this file's clamp rather than `aim.rs`'s.
+        input.enemy_origin = Vec3::new(1.0, 0.0, 5000.0);
+        let mut rng = JitterRng::new(1);
+        let r = aim_at_enemy(&mut st, &input, &mut rng);
+        assert!(
+            (r.pitch + 89.0).abs() < 1.0,
+            "straight up clamps at the server's −89, got {}",
+            r.pitch
+        );
     }
 
     #[test]

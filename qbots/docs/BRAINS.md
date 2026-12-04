@@ -223,7 +223,7 @@ These constants are shared by `main`/`q3`/`sentry` and live in the source (edit 
 | `steer.rs` | `YAW_SPEED_BASE=720°/s` `+ (combat−1)·120`; `ARRIVE_RADIUS=80`, `ARRIVE_MIN=0.25`; `STRAFE_PERIOD_SECS=3` |
 | `recover.rs` | `DEADBAND=16 u`, `SAMPLE_EVERY_SECS=1`, `JUMP_AFTER_SECS=1`, `HARD_REPATH_SECS=3.5` |
 | `weapons.rs` | per-weapon `power`, `power_tier`, `effective_range`, `min_safe_distance`, `fire_interval_secs`, `projectile_speed` |
-| `aim.rs` | `PITCH_CLAMP_DEG=15`; per-weapon lead factors |
+| `aim.rs` | `MAX_VIEW_PITCH_DEG=89` (the server's limit, **not** Eraser's model clamp); per-weapon lead factors |
 
 **Known deferral:** `MovementIntent.crouch` is a controller no-op today (the wire/pmove duck path
 isn't wired), so the q3 `croucher` characteristic is best-effort — jump is the real dodge.
