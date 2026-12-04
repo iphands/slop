@@ -23,8 +23,24 @@ build:
 # Regenerate every nav-graph map cache at the default grid spacing (24u, GRID_SPACING).
 # Override spacing: `just mapcache 12`. Narrow the map set: `just mapcache 24 'q2dm*'`.
 # Release build — nav-graph generation is CPU-bound and far faster optimized.
-# `--allow-failures`: cache every good map and report the rest (e.g. q2dm3 is a known-broken
-# exception, tracked in context/plans/35_*) instead of letting one map sink the whole batch.
+# `--allow-failures`: cache every good map and report the rest instead of letting one
+# map sink the whole batch. (An older revision of this comment claimed q2dm3 was a
+# known-broken exception. It is not: that was about CORRUPT .bsp files in the 3zb2
+# archive extraction under vendor/, whose magic is not `IBSP`. q2dm3 generates clean
+# from pak1 — measured 7/7 spawns connected, Plan 75 T8.)
+#
+# WHERE THE MAPS COME FROM. `paths.baseq2` in config.yaml must contain the game's
+# `pak*.pak`; both `enumerate_maps` and `Bsp::load` are pak-aware, so loose .bsp files
+# are NOT required — the stock deathmatch maps live in `pak1.pak` (the expansion pak),
+# and a fresh clone with no baseq2 at all needs a Quake II install's `baseq2/pak*.pak`
+# copied in. "no maps matched the glob pattern" means the configured baseq2 has neither
+# loose `maps/*.bsp` nor a pak containing them.
+#
+# The "cached" line carries the whole measurement table (nodes, edges, jump_edges,
+# added_jumps, in_largest, total_spawns, spacing), so:
+#     just mapcache 2>&1 | grep ' cached'
+# is the per-map report. Note `edges` counts DIRECTED adjacency entries while
+# `jump_edges` counts UNDIRECTED pairs from three passes — they are not comparable.
 mapcache spacing="24" map="q2dm*":
     cargo run -p qbots --release -- generate-map-cache --map '{{map}}' --spacing {{spacing}} --allow-failures
 
