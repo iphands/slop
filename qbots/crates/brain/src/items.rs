@@ -11,7 +11,7 @@
 //! doubles the Quad rating.
 
 use crate::brains::core::MapItem;
-use crate::perception::{classify_item_classname, EntityClass, Worldview};
+use crate::perception::{classify_item_classname, health_wanted, EntityClass, Worldview};
 use crate::skill::BotSkill;
 use crate::weapons::Weapon;
 use glam::Vec3;
@@ -186,7 +186,17 @@ pub fn item_value(class: EntityClass, skill: &BotSkill) -> f32 {
 pub fn best_item_goal(view: &Worldview, skill: &BotSkill) -> Option<(Vec3, EntityClass)> {
     let origin = view.self_state().origin;
     let low_health = view.is_low_health();
+    let wants_health = health_wanted(view.self_state().health);
     view.items()
+        // N6 (Plan 75 T3): the server refuses a health pickup at full health
+        // (`vendor/yquake2/src/game/g_items.c:842-848`), so a full-health bot routed to a pad
+        // stands on it. **Filter — do not re-weight**: zeroing `val` would still win `max_by`
+        // when every candidate is zero, so a health-pad-only scene would return
+        // `Some((_, ItemHealth))` and its test would pass while the bug shipped.
+        //
+        // Armor is deliberately NOT guarded: `Pickup_Armor` has no max check at all
+        // (`g_items.c:908+`) — it always takes the item and salvages the worse one.
+        .filter(|e| e.class != EntityClass::ItemHealth || wants_health)
         .map(|e| {
             let dist = (e.origin - origin).length().max(1.0);
             let mut val = item_value(e.class, skill);
@@ -208,8 +218,18 @@ pub fn best_item_goal(view: &Worldview, skill: &BotSkill) -> Option<(Vec3, Entit
 ///   upgrade against a precise opponent.
 /// - **Health/armor hunger** that ramps as our health/armor drops.
 ///
-/// `q3`'s [`best_item_goal`] is intentionally left as the neutral baseline so the
-/// competing brain is untouched. Returns the best item's origin + class, or `None`.
+/// It also **filters out** `ItemHealth` when `health_wanted(health)` is false — the server
+/// refuses that pickup (Plan 75 T3). That is the one behaviour here driven by the vendor rather
+/// than by the Eraser-derived value model.
+///
+/// `health` and `armor` are **parameters, not read from `view`**, and the refusal filter uses the
+/// argument: `health_mult` does too, so an override at a call site moves both together instead of
+/// letting the picker rate by one health and filter by another.
+///
+/// [`best_item_goal`] is the neutral baseline, shared by the `q3` **and** `xon` brains (its doc
+/// here once implied `q3` only). Plan 75 T3's refusal filter lands in *both* pickers, so it
+/// reaches `main`, `q3` and `xon` — not `main` alone. Returns the best item's origin + class, or
+/// `None`.
 pub fn best_item_goal_weighted(
     view: &Worldview,
     skill: &BotSkill,
@@ -242,6 +262,13 @@ pub fn best_item_goal_weighted(
     };
 
     view.items()
+        // N6 (Plan 75 T3), same filter as `best_item_goal` — and note it reads the **`health`
+        // parameter**, not `view.self_state().health`. This function derives `health_mult` from
+        // the parameter, so reading the view here too would give it two sources of truth for the
+        // same quantity; they agree at every current call site (`main.rs:160`, `:351`, `:480`) but
+        // the signature exists to allow an override, and a silent disagreement is the kind of bug
+        // that survives review. Armor is not guarded — see `best_item_goal`.
+        .filter(|e| e.class != EntityClass::ItemHealth || health_wanted(health))
         .map(|e| {
             let dist = (e.origin - origin).length().max(1.0);
             let mut val = item_value(e.class, skill);
@@ -307,18 +334,137 @@ mod tests {
         );
     }
 
+    // ── N6: do not walk to health the server will refuse (Plan 75 T3) ───────────────────────
+    //
+    // `Pickup_Health` refuses at `health >= max_health` unless the item sets `HEALTH_IGNORE_MAX`
+    // (`vendor/yquake2/src/game/g_items.c:842-848`), so a full-health bot routed to a pad stands
+    // on it. Both value pickers must FILTER `ItemHealth` out, not re-weight it: zeroing `val`
+    // still wins `max_by` when every candidate is zero, which is precisely what
+    // `health_pack_only_at_full_health_is_not_a_goal` catches.
+    //
+    // Every positive case uses a **health-only** fixture on purpose. The plan asked for "health 60
+    // → the health pack" against a scene that also held an armor shard; that test cannot pass —
+    // `items.rs`'s low-health ×2 applies to `ItemHealth | ItemArmor` *equally* over base values
+    // Armor 4.0 vs Health 2.0, so armor wins at every health value.
+    // `armor_outranks_health_at_every_health_value` pins that pre-existing ranking, so nobody
+    // "repairs" the impossible test by tuning distances until it goes green.
+
+    #[test]
+    fn health_pack_only_at_full_health_is_not_a_goal() {
+        let skill = BotSkill::default();
+        let items = [([100.0, 0.0, 0.0], HEALTH_MODEL)];
+
+        let view = view_at_health(100, 100, [0.0, 0.0, 0.0], &items);
+        assert_eq!(
+            best_item_goal(&view, &skill).map(|(_, c)| c),
+            None,
+            "full health: the server refuses the pickup (g_items.c:842-848)"
+        );
+        assert_eq!(
+            best_item_goal_weighted(&view, &skill, Some(Weapon::Blaster), 100, 100).map(|(_, c)| c),
+            None,
+            "full health: same refusal, weighted picker"
+        );
+    }
+
+    #[test]
+    fn hurt_bot_still_targets_a_health_pack() {
+        let skill = BotSkill::default();
+        let items = [([100.0, 0.0, 0.0], HEALTH_MODEL)];
+
+        // 60 is below `DEFAULT_MAX_HEALTH` and above `is_low_health`'s 25, so this isolates the
+        // refusal guard from the value multiplier. Without it, a blanket `ItemHealth` skip would
+        // pass every negative assertion above and fail nothing.
+        let view = view_at_health(60, 100, [0.0, 0.0, 0.0], &items);
+        assert_eq!(
+            best_item_goal(&view, &skill).map(|(_, c)| c),
+            Some(EntityClass::ItemHealth),
+            "a guard, not a blanket filter"
+        );
+        assert_eq!(
+            best_item_goal_weighted(&view, &skill, Some(Weapon::Blaster), 60, 100).map(|(_, c)| c),
+            Some(EntityClass::ItemHealth),
+            "a guard, not a blanket filter (weighted)"
+        );
+    }
+
+    #[test]
+    fn armor_is_never_refused_at_full_health() {
+        let skill = BotSkill::default();
+        let items = [([100.0, 0.0, 0.0], ARMOR_MODEL)];
+
+        // `Pickup_Armor` has no max check at all (`g_items.c:908+`) — it always takes the item,
+        // upgrading or replacing and salvaging the worse one. This pins that against someone
+        // copying jev's `FULL_ARMOR` pad policy (`brains/jev/pads.rs`) into the picker as though
+        // it were a server rule.
+        let view = view_at_health(100, 100, [0.0, 0.0, 0.0], &items);
+        assert_eq!(
+            best_item_goal(&view, &skill).map(|(_, c)| c),
+            Some(EntityClass::ItemArmor),
+            "armor at full health is still a valid goal"
+        );
+        assert_eq!(
+            best_item_goal_weighted(&view, &skill, Some(Weapon::Blaster), 100, 100).map(|(_, c)| c),
+            Some(EntityClass::ItemArmor),
+            "armor at full health is still a valid goal (weighted)"
+        );
+    }
+
+    /// Pins the pre-existing value ranking that made the plan's "health 60 → the health pack" test
+    /// impossible: equidistant armor (base 4.0) outranks health (base 2.0) at EVERY health value,
+    /// because the low-health ×2 bump applies to both classes equally.
+    #[test]
+    fn armor_outranks_health_at_every_health_value() {
+        let skill = BotSkill::default();
+        let items = [
+            ([100.0, 0.0, 0.0], HEALTH_MODEL),
+            ([100.0, 0.0, 0.0], ARMOR_MODEL),
+        ];
+
+        for health in [100i16, 60, 30, 10] {
+            let view = view_at_health(health, 100, [0.0, 0.0, 0.0], &items);
+            assert_eq!(
+                best_item_goal(&view, &skill).map(|(_, c)| c),
+                Some(EntityClass::ItemArmor),
+                "health {health}: equidistant armor still outranks the pack (4.0 > 2.0)"
+            );
+        }
+    }
+
     // ── ItemMemory (Plan 30 T2) ────────────────────────────────────────────────────────────
     use client::parse::ConfigStrings;
     use q2proto::{EntityState, Frame};
 
     use client::CS_MODELS;
 
+    // Model strings that `classify_model` (`perception.rs:706-720`) resolves to the class we mean:
+    // `items/healing/` and `items/mega_h` → `ItemHealth`, `armor` → `ItemArmor`. These are the
+    // vendor's real paths (`game/g_items.c:2615`, `:2685`).
+    const HEALTH_MODEL: &str = "models/items/healing/medium/tris.md2";
+    const ARMOR_MODEL: &str = "models/items/armor/body/tris.md2";
+
     /// Worldview with the bot at `self_origin` and the given item entities (each a `(origin,
     /// model_string)`; the model string is classified by the perception layer — use one containing
-    /// "health" for an `ItemHealth`).
+    /// "health" for an `ItemHealth`). Health is 0, i.e. `Frame::default()`'s, which is all the
+    /// `ItemMemory` tests below need; the picker tests use [`view_at_health`].
     fn view_with(self_origin: [f32; 3], items: &[([f32; 3], &str)]) -> Worldview {
+        view_at_health(0, 0, self_origin, items)
+    }
+
+    /// Like [`view_with`] but with an explicit health, for the N6 refusal tests (Plan 75 T3).
+    /// `health` is written to `playerstate.stats[STAT_HEALTH]` (`perception.rs:32` = 1) and
+    /// `armor` to `stats[STAT_ARMOR]` (= 5), the way `brains/jev/pads.rs`'s own fixture does
+    /// (`stats[1]`, `stats[5]`). `i16` so no truncating cast is needed — the wire carries i16.
+    fn view_at_health(
+        health: i16,
+        armor: i16,
+        self_origin: [f32; 3],
+        items: &[([f32; 3], &str)],
+    ) -> Worldview {
         let mut cs = ConfigStrings::default();
         let mut frame = Frame::default();
+        frame.playerstate.stats[1] = health;
+        frame.playerstate.stats[5] = armor;
         frame.playerstate.pmove.origin = [
             (self_origin[0] * 8.0) as i16,
             (self_origin[1] * 8.0) as i16,

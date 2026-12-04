@@ -27,9 +27,15 @@ use crate::jev::state::{DistBand, PadFacts};
 use crate::perception::{EntityClass, Worldview};
 use crate::weapons::Weapon;
 
-/// Health below this is worth topping up.
-pub const FULL_HEALTH: i32 = 100;
-/// Armor below this is worth topping up.
+// Plan 75 T3: the policy-flavoured name is kept for jev's pad shortlist, but the *number* now
+// comes from the shared module so there is one `100` in shared code. The re-export keeps
+// `crate::brains::jev::pads::FULL_HEALTH` — and the `[`FULL_HEALTH`]` link in this module's doc —
+// resolving for any other reader.
+pub use crate::perception::DEFAULT_MAX_HEALTH as FULL_HEALTH;
+/// Armor below this is worth topping up. **jev policy, not a server rule**, which is why unlike
+/// [`FULL_HEALTH`] this one is *not* shared: `Pickup_Armor` has no max check at all
+/// (`vendor/yquake2/src/game/g_items.c:908+`) — it always takes the item, upgrading or replacing
+/// and salvaging the worse one. Do not promote it; that would launder policy as wire truth.
 pub const FULL_ARMOR: i32 = 100;
 
 /// A pad the bot could walk to.

@@ -376,11 +376,42 @@ added after the `old_origin_explicit` line, and the same line in the trailing lo
 
 **Files**: `crates/brain/src/fsm.rs`, `crates/brain/src/items.rs`
 
+> **Revised at T3** — two more files, because the shared predicate needs a neutral home:
+> `crates/brain/src/perception.rs` (gains `DEFAULT_MAX_HEALTH` + `health_wanted`, beside
+> `is_low_health`) and `crates/brain/src/brains/jev/pads.rs` (its local `FULL_HEALTH` becomes
+> `pub use crate::perception::DEFAULT_MAX_HEALTH as FULL_HEALTH`, so the number exists once;
+> `FULL_ARMOR` **stays**, labelled jev policy rather than a server rule). Verified safe to alias:
+> `FULL_HEALTH` has zero occurrences outside `pads.rs`.
+
 **What to do**: once T1 lands, health packs are visible. `fsm.rs:147-158` sends a roaming bot to
 the nearest `ItemHealth` with no need check, and `items.rs:186-201,213-258` rate health at full
-health. The server refuses the pickup (`g_items.c:842-848`), so the bot stands on the pad. Skip
-`ItemHealth` when `health >= 100` in all three pickers. Stimpacks and mega are takeable at full
-health but share the class; losing them at full health is accepted here and listed as a follow-up.
+health. The server refuses the pickup (`game/g_items.c:842-848` — **not** `server/`, which has no
+`g_items.c`), so the bot stands on the pad. Skip `ItemHealth` when `health >= 100` in all three
+pickers. Stimpacks and mega are takeable at full health but share the class; losing them at full
+health is accepted here and listed as a follow-up.
+
+> **Revised at T3 (2026-12-04)** — the premise held; four details did not, and all four are
+> corrected in the code and the tracker rather than left for a later pass to rediscover:
+> 1. **The path** is `vendor/yquake2/src/game/g_items.c`, not `server/`.
+> 2. **The threshold is `other->max_health`, not 100** (`g_items.c:844`). It defaults to 100
+>    (`game/player/client.c:888`) and is *not* wire-visible; `Pickup_AncientHead` raises it by 2
+>    with no deathmatch guard (`:269-276`). So 100 is a documented **proxy**, shipped as
+>    `perception::DEFAULT_MAX_HEALTH` + `health_wanted(health)`.
+> 3. **It is four guard sites, not three.** `fsm.rs` has three `ItemHealth` sites, and `flee()`
+>    (`:184`) *is* reachable at full health: `transition`'s final match is
+>    `Self::Flee | Self::Pickup { .. } => {}` with no fallthrough, so `Flee` has no exit rule and
+>    persists across ticks. `fsm.rs:74` (transition→Pickup) needs nothing — `BehaviorIntent::
+>    should_pickup` is write-only, zero readers.
+> 4. **Filter, do not re-weight.** Zeroing `val` still wins `max_by` when every candidate is zero,
+>    so a health-pad-only scene would return `Some((_, ItemHealth))` and its test would pass while
+>    the bug shipped. `health_pack_only_at_full_health_is_not_a_goal` is the test that catches it.
+>
+> The accepted loss is real and now precisely sourced: two of the four health items set
+> `HEALTH_IGNORE_MAX` — the Stimpack (`item_health_small`, `:2641`) and mega health
+> (`item_health_mega`, `:2689`) — and all four classify to the single `EntityClass::ItemHealth`.
+> A model-aware skip would need a model string on `PerceivedEntity`, which it does not carry.
+> `jev/pads.rs:139` already ships the same conservative miss, so T3 aligns `main` with behaviour
+> the repo already has rather than regressing it.
 
 **Before** (`fsm.rs:147-153`):
 ```rust
@@ -409,7 +440,36 @@ health but share the class; losing them at full health is accepted here and list
 health 60 → the health pack; `best_item_goal` and `best_item_goal_weighted` never return
 `ItemHealth` at health 100.
 
+> **Revised at T3** — the first two hold for `roam` only, and the third needs a different fixture.
+> `roam` is **lexicographic** (`nearest_item(ItemHealth)` first, then armor) with no value model,
+> so both orderings hold regardless of distance. The **value pickers cannot express "health 60 →
+> the health pack"** against a scene that also holds a shard: `items.rs:194` applies the low-health
+> ×2 to `ItemHealth | ItemArmor` *equally* over base values Armor 4.0 vs Health 2.0, so armor wins
+> at **every** health value. Asserting it would fail; tuning distances until it passed would write a
+> brittle test that proves nothing. Shipped instead — health-only fixtures for the positive cases,
+> plus `armor_outranks_health_at_every_health_value` pinning the pre-existing ranking so nobody
+> "repairs" the impossible test, and `armor_is_never_refused_at_full_health` pinning that
+> `Pickup_Armor` has no max check (`g_items.c:908+`) against someone copying jev's `FULL_ARMOR` pad
+> policy in as a server rule.
+
 **Verify**: `cargo test -p brain health`, then `just all`.
+
+> **Revised at T3 — this Verify line is a false green; do not use it.** It is not zero tests (the
+> T2 case): `health` matches **8 pre-existing tests, none of which test N6** —
+> `powerup_outranks_health`, `low_health_triggers_flee`, `health_armor_value_pins`,
+> `hurt_bot_prefers_close_health`, `jev_pads_railgun_holder_gets_no_weaker_weapon_and_full_bot_no_health`,
+> `railgun_full_health_presses`, `shotgun_healthy_is_boundary_50`,
+> `healthy_blaster_engages_q2_deviation`. It prints `8 passed`, looks like coverage, and T3 could
+> ship with zero N6 tests. The worst match, `fsm.rs`'s `low_health_triggers_flee`, was a **tautology**
+> — `assert_eq!(BehaviorState::Flee, BehaviorState::Flee)` under *"For now, just verify the state
+> exists"* — counted as evidence. Naming tests so they happen to contain "health" is a contract that
+> breaks on the first rename, so **run the crate and assert the new tests appear by name**:
+> `cargo test -p brain` and check the run lists `health_pack_only_at_full_health_is_not_a_goal`,
+> `hurt_bot_still_targets_a_health_pack`, `armor_is_never_refused_at_full_health`,
+> `armor_outranks_health_at_every_health_value`,
+> `roam_targets_health_only_when_the_server_will_take_it`,
+> `flee_stops_pointing_at_health_once_the_server_refuses_it` and
+> `armor_is_still_a_roam_goal_at_full_health`. Then `just all`.
 
 **Commit**: `task(T3): full-health bots do not target health packs`
 
@@ -1292,6 +1352,13 @@ Real, lower value, or needing a decision. Each was checked in the review.
 | T2-a | One `carry_through(e: &EntityState) -> EntityState` helper for both merge loops in `frame.rs::parse_packet_entities` (clone, stamp `old_origin`, clear `old_origin_explicit`, zero `event`, return). Both reviewers raised the duplication; both said **not inside T2** | The plan's After snippet adds one line to each loop; folding the refactor in makes the commit two logical changes. Hoodie's argument favours it — the vendor has *one* carry-through concept (`CL_DeltaEntity(…, 0)`) we express twice purely because of how the merge terminates — so it is *closer* to the vendor, not further. Reviewer: hoodie |
 | T2-b | `EntityState`'s undocumented fields. `event` is now semantically load-bearing ("non-zero means the wire flagged it *this* frame; carry-through zeroes it, `cl_parse.c:272-279`") but so are `number`, `origin`, `angles`, `modelindex`…`sound` — none carry a `///`. Doc them together, with the vendor struct as the citation | Reviewer suggested singling out `event`; that is wrong (see Deviations). T27 harvests |
 | T2-c | The vendor consumes `event` **inside** `CL_DeltaEntity` too (`cl_parse.c:311-345`): a teleport event forces `serverframe = -99` (no lerp) and `EV_OTHER_TELEPORT` picks `prev`/`lerp_origin` from `state->origin` instead of `old_origin`. We model no `centity_t` bookkeeping, so T2 loses nothing today — but any future lerp/trail work must read `event` at the **delta** site, not the carry-through site | A note for whoever builds on `old_origin`/lerping next. Reviewer: neckbeard |
+| T3-a | `transition`'s final `match self` in `fsm.rs` is `Self::Flee \| Self::Pickup { .. } => {}` — **neither state has an exit rule**. `Flee` therefore persists across ticks unless one of the three priority checks fires, so a bot that flees at 20 and heals on the way stays in `Flee` at any health (T3's guard stops it walking to a refused pad, but the state is still a lie). Write the arm as `Self::Flee => *self = Self::Roam,` — **no** `if !view.is_low_health_with_threshold(30)` guard: `transition` already returned early at `< 30`, so the condition is an established invariant and the guard would be dead code that tells the next reader Flee can be observed here at low health. Placement is right in that final match (Engage and Pickup both preempt it). **When it lands, say in the tracker whether the `flee()` health guard is kept as defense-in-depth or deleted** — it becomes unreachable at ≥ 100. Deferred out of T3 so a behaviour shift stays attributable: it changes what `brain.status()` logs and the `status_trail` records, which is how every log-based measurement here reads the FSM | Behaviour change to a measured state machine, not part of "the server refuses this pickup". Reviewer: neckbeard |
+| T3-b | `BehaviorIntent::should_pickup` is **write-only** — `grep -rn '\.should_pickup' crates/` returns zero reads; every occurrence is a construction (`fsm.rs` ×5, `main.rs:378,416,437` all `None`). So the `Pickup` state's only observable effects are `nav_goal: None` and suppressing the Roam→Engage enemy check by returning early at `fsm.rs:88` — while any health/armor pad is within 64 u the bot never looks for an enemy. Delete the field and the `Pickup` payload, or wire it up | Two defects in one (dead field + combat suppression); neither is N6. Reviewers: both |
+| T3-c | jev's `retreat_pad()` (`brains/jev/pads.rs:249-276`) has **no health check**: `EntityClass::ItemHealth => 0`, `ItemArmor => 1`, and it ends `best[0].or(best[1])` — preferring the health slot. A full-health jev bot that retreats walks to a pad it cannot pick up, ~110 lines below the `slot()` guard at `:139` that gets it right. One `hp < FULL_HEALTH` arm is the cheapest fix now that T3 established the predicate | Outside T3's Files list; jev is a learned-policy brain and its retreat path was not in scope. Reviewer: hoodie |
+| T3-d | **xon diverges from the server's refusal.** `brains/xon/goals.rs:314` rates `ItemHealth` through `health_armor_value(HEALTH_ARMOR_BASE=5000.0, HA_AMOUNT_EST=25.0, 1, ctx.health, ctx.armor, false)` (`xoncore/rating.rs:67-82`) = `5000 × (25/health).min(2.0)` → **1250 at health 100**, positive, so the `if value <= 0.0 { continue }` at `goals.rs:324` does not fire and xon routes full-health bots to refused pads. Left alone deliberately: xon is a documented port of Quake III Arena's `roles.qc` goal-rating model, and compensating for a class-coarseness *we* introduced would break the port's fidelity. Record it as a known divergence | Changing a ported external algorithm to paper over our own `EntityClass` coarseness is the wrong trade. Reviewer: neckbeard |
+| T3-e | `best_item_goal`'s hunger bump is gated on `view.is_low_health()` = `health < 25` (`perception.rs:618-620`), so a bot at 25–99 gets **no** health hunger at all while `best_item_goal_weighted` ramps at 50/80. Two pickers, two unrelated thresholds, and the un-weighted one has a dead zone | Pre-existing; orthogonal to the refusal gate (which is a *filter*, not a multiplier). Do not conflate the two when fixing. Reviewer: neckbeard |
+| T3-f | `main.rs:349-352` computes `weapon_in_reach` as `matches!(best_item_goal_weighted(…), Some((_, EntityClass::ItemWeapon)))` — it reads **which item won** `max_by`, not whether a weapon exists. T3's filter removes health candidates, so at full health the winner can shift and flip that bool from false to true (it feeds `flee_hard`). Probably an improvement, but it means the guard is **not confined to goal choice** | A consequence of T3 worth knowing before T10–T12 change combat gating. Reviewer: hoodie |
+| T3-g | **A `cargo test <filter>` that matches unrelated tests is a silent false green.** Plan 75 T3's own Verify line (`cargo test -p brain health`) matched 8 pre-existing tests, none testing N6, and printed `8 passed`. T2's was worse in the other direction: `cargo test -p q2proto carried` matched **zero**, and a 0-test run also exits 0. Neither form is caught by the exit code. T27 should harvest both into `pitfalls.md`: a Verify step must name the tests it expects, and the run must list them | Generalizable verification gotcha, same shape as T1-f/T1-c. T27's scope. Reviewers: both |
 
 ---
 
@@ -1305,7 +1372,14 @@ Real, lower value, or needing a decision. Each was checked in the review.
 - [x] T2: a carried-through entity has `event == 0`
       — RED captured **per line** (inner: `left: 1, right: 0`; trailing: `left: 2, right: 0`), GREEN
       after. One fixture hits both loops + the delta path. Tracker Evidence.
-- [ ] T3: no picker returns `ItemHealth` at health 100
+- [x] T3: no picker returns `ItemHealth` at health 100
+      — RED captured with all four guards disabled: `health_pack_only_at_full_health_is_not_a_goal`
+      → `left: Some(ItemHealth), right: None`; `roam_targets_health_only_when_the_server_will_take_it`
+      → `left: Vec3(200,0,0), right: Vec3(500,0,0)`; `flee_stops_pointing_at_health_once_the_server_refuses_it`
+      → `left: Some(Position(Vec3(300,0,0))), right: None`. The three control tests passed both ways,
+      which is what makes the set discriminating. GREEN after: `just all` exit 0, **737 passed / 0 failed**.
+      Tracker Evidence. Verified by test **name**, not by the plan's `health` filter (see the Verify
+      revision above — that filter matches 8 unrelated tests).
 - [ ] T4: live log shows movers with `mi > 0`; `pitfalls.md` and the `main.rs` comment corrected — or `blocked` with the notes untouched
 - [ ] T5: `TimedOut` after a joined session retries; before any join it is still fleet-fatal in strict mode
 - [ ] T6: flat floor → zero jump edges; a real ledge still gets one; `VERSION == 27`

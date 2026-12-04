@@ -675,6 +675,38 @@ impl SelfState {
     }
 }
 
+/// The server's **default** `max_health` (`vendor/yquake2/src/game/player/client.c:888`:
+/// `client->pers.max_health = 100`). A proxy, not a truth: `max_health` is not wire-visible to
+/// us and can exceed 100 — `Pickup_AncientHead` does `other->max_health += 2` with no deathmatch
+/// guard (`game/g_items.c:269-276`), while `Pickup_Adrenaline`'s `+= 1` is `!deathmatch` only
+/// (`:250-253`). So a bot holding 102 that sits at 100 *would* be accepted by a medikit and
+/// [`health_wanted`] declines it. Conservative miss; do not try to infer `max_health` from the
+/// wire — there is no `STAT_*` for it, and a successful pickup clamps to it (`g_items.c:852-858`),
+/// observable only as "health stopped moving".
+pub const DEFAULT_MAX_HEALTH: i32 = 100;
+
+/// Will the server accept a health pickup right now?
+///
+/// `Pickup_Health` refuses at `health >= max_health` unless the item sets
+/// `HEALTH_IGNORE_MAX` (`vendor/yquake2/src/game/g_items.c:842-848`), so a full-health bot sent
+/// to a health pad **stands on it** rather than collecting it. Two of the four health items do
+/// set that flag — the Stimpack (`item_health_small`, `:2641`) and mega health
+/// (`item_health_mega`, `:2689`) — but all four classify to the single
+/// [`EntityClass::ItemHealth`], so at full health we skip the class and lose those two. That loss
+/// is accepted (Plan 75 T3 / Risk 8); a model-aware skip would need a model string on
+/// [`PerceivedEntity`], which it does not carry.
+///
+/// Deliberately a free function of `health`, not a [`Worldview`] method:
+/// [`crate::items::best_item_goal_weighted`] takes `health` as an *argument* and derives its
+/// `health_mult` from it, so a method reading `self_state().health` would give that one function
+/// two sources of truth for the same quantity. Each caller names its own source.
+///
+/// Not to be confused with [`Worldview::is_low_health`] (`health < 25`), which is a *value
+/// multiplier* in the item rating, not a refusal gate.
+pub fn health_wanted(health: i32) -> bool {
+    health < DEFAULT_MAX_HEALTH
+}
+
 /// A player's display name from their `CS_PLAYERSKINS` infostring. `entity_number`
 /// is 1-based (the player's slot + 1, as carried in `svc_packetentities`). Used
 /// by the heatmap observer to attribute obituary deaths to a victim's name.

@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 7% complete (2/27 tasks)
+- Status: 11% complete (3/27 tasks)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -40,7 +40,7 @@
 |---|------|---------------|--------|-------|
 | 1 | T1: Keep spawn baselines; delta new entities from them (F13) | `q2proto/src/frame.rs`, `client/src/{parse,conn}.rs` | done | red captured twice (see Evidence); `Baselines` capped at `MAX_EDICTS`; accessor is `#[cfg(test)]`; 7 new tests |
 | 2 | T2: Zero `event` on carried-through entities (N12) | `q2proto/src/frame.rs` | done | both carry-through loops; exact vendor parity; 1 test covering **both** loops + the delta path |
-| 3 | T3: No health goal at full health (N6) | `brain/src/{fsm,items}.rs` | pending | three pickers; stimpack/mega loss accepted |
+| 3 | T3: No health goal at full health (N6) | `brain/src/{fsm,items,perception}.rs`, `brains/jev/pads.rs` | done | **four** guard sites, not three; `health_wanted()` + `DEFAULT_MAX_HEALTH` in `perception.rs`; jev re-exports; stimpack/mega loss accepted |
 | 4 | T4: Live — movers carry their modelindex; correct the notes | `context/pitfalls.md`, `qbots/src/main.rs` comment, `brain_notes.md` | pending | **live**; notes untouched if the observation fails |
 | 5 | T5: Reached-Active bots are never "never joined" (N2, F2) | `qbots/src/{stats,main,supervisor}.rs` | pending | pure `classify_session_end` + tests |
 | 6 | T6: Jump edges need a real drop (N1) | `world/src/{navgraph,mapcache}.rs` | pending | cache **v27**; check non-floor node kinds first |
@@ -82,6 +82,7 @@ Numbers and live checks. Predictions go in **before** the run.
 |---|---|---|---|
 | T1 | red→green captures, offline, no server | — (deterministic; the plan marks only test 1 "fails today") | **RED** q2proto `new_entity_decodes_from_baseline`: `modelindex left: 0, right: 7`, 46 passed / 1 failed (delta source temporarily reverted to `EntityState::default()` with the final-API test in place — a 2-arg red could only pin the bug, not the fix). **RED** client, store arm disabled: `baselines_are_stored_and_used_as_the_delta_source` + `serverdata_empties_the_baseline_table`, `left: None, right: Some(7)`, 33 passed / 2 failed. **GREEN** after: q2proto 47 passed, client 35 passed; `just all` exit **0**, **729 passed / 0 failed** on rustc/clippy 1.100.1. |
 | T2 | red→green captures, offline, no server | — (deterministic) | **RED ×2**, one per line, so neither is dead code: inner loop only removed → `the INNER carry-through must zero the event (was 1)`, `left: 1, right: 0`; trailing only removed → `the TRAILING carry-through must zero the event (was 2)`, `left: 2, right: 0`. **GREEN** after both: `just all` exit **0**, **730 passed / 0 failed**. The plan's `cargo test -p q2proto carried` matched **zero** tests before this commit (a 0-test run exits 0 — false green); it now matches 1, so that Verify step is meaningful. |
+| T3 | red→green captures, offline, no server | — (deterministic) | **RED**, all four guards disabled at once (two `let wants_health = true;` in `fsm.rs`, two `.filter(\|_e\| true)` in `items.rs`), 361 passed / 3 failed: `health_pack_only_at_full_health_is_not_a_goal` → `left: Some(ItemHealth), right: None` (**the assertion that catches a "zero the val instead of filter" implementation**); `roam_targets_health_only_when_the_server_will_take_it` → `left: Vec3(200,0,0), right: Vec3(500,0,0)`; `flee_stops_pointing_at_health_once_the_server_refuses_it` → `left: Some(Position(Vec3(300,0,0))), right: None`. The three control tests (`hurt_bot_still_targets_a_health_pack`, `armor_is_never_refused_at_full_health`, `low_health_triggers_flee`) passed **with the guards off**, which is what makes the set discriminating rather than a blanket-filter detector. **GREEN** after restore: `just all` exit **0**, **737 passed / 0 failed** on rustc/clippy 1.100.1. Verified by test **name**, not by the plan's `health` filter — see Deviations. |
 | T4 | `QBOTS_OBSERVE_MOVERS=1 connect-one`, ~1 min | movers log `mi > 0` and `*N`, not `mi=0` / `*?(brush)` | |
 | T7 | `MASK_SOLID` uses switched / kept, per file | — | |
 | T8 | per map: ok, nodes, edges, jump edges, warnings, spawns connected (v26 → v28) | 8/8 ok, 0 warnings; q2dm1 jump edges ≈ 48,250 → ≈ 13,000 | |
@@ -177,3 +178,82 @@ Numbers and live checks. Predictions go in **before** the run.
   a later carry-through loop emits it; before T2 that clone could carry the previous frame's
   `event`, after T2 it is zeroed. When T1-e lands its test must be a `U_REMOVE` with
   `oldnum != newnum` — the vendor only prints a complaint there (`cl_parse.c:452-455`).
+- **2026-12-04, T3 — four guard sites, not the plan's three, and my unreachability proof was
+  wrong.** I argued `flee()` (`fsm.rs:184`) could never see full health because `Flee` is only
+  *entered* at `health < 30`. The hole is `transition`'s final `match self`:
+  `Self::Flee | Self::Pickup { .. } => {}` with **no fallthrough to Roam**, so `Flee` has no exit
+  rule of its own and persists across ticks unless one of the three priority checks fires. A bot
+  that flees at 20, heals on the way and sees no enemy stays in `Flee` at any health, and an
+  unguarded `flee()` keeps walking it to refused pads. Guarded. The missing `Flee => Roam` exit is
+  the real defect and is deferred to **Follow-up T3-a** — deferred, not skipped, so a behaviour
+  shift to a measured state machine stays attributable. `fsm.rs:74` (transition→Pickup) needs
+  nothing: `BehaviorIntent::should_pickup` is **write-only**, zero readers (Follow-up T3-b).
+- **The plan's vendor citation and threshold are both wrong.** It is
+  `vendor/yquake2/src/game/g_items.c:835-848`, not `server/` (there is no `server/g_items.c`), and
+  the gate is `other->health >= other->max_health`, **not** `>= 100`. `max_health` defaults to 100
+  (`game/player/client.c:888`), is not wire-visible, and `Pickup_AncientHead` raises it by 2 with no
+  deathmatch guard (`g_items.c:269-276`) while `Pickup_Adrenaline`'s `+= 1` is `!deathmatch` only
+  (`:250-253`). Shipped as `perception::DEFAULT_MAX_HEALTH` + `health_wanted(health)` with the proxy
+  documented; do not try to infer `max_health` from the wire — there is no `STAT_*` for it and a
+  successful pickup clamps to it, observable only as "health stopped moving".
+- **Armor is deliberately NOT guarded**, though `FULL_ARMOR` sits one line under `FULL_HEALTH` and
+  jev guards both. `Pickup_Armor` (`g_items.c:908+`) has **no max check at all** — it always takes
+  the item, upgrading or replacing and salvaging the worse one. Guarding armor would be a behaviour
+  change with no vendor justification. `armor_is_never_refused_at_full_health` pins it.
+- **Filter, do not re-weight.** Zeroing `val` still wins `max_by` when every candidate is zero, so a
+  health-pad-only scene would return `Some((_, ItemHealth))` and its test would pass while the bug
+  shipped. Both `items.rs` pickers `.filter()` the iterator; `health_pack_only_at_full_health_is_not_a_goal`
+  is red-with-guards-off precisely on this.
+- **The plan's Verify line is a false green, and fixing the test names would not have fixed it.**
+  `cargo test -p brain health` matches **8 pre-existing tests, none testing N6**, and prints
+  `8 passed`. The worst match, `fsm.rs`'s `low_health_triggers_flee`, was a tautology
+  (`assert_eq!(BehaviorState::Flee, BehaviorState::Flee)` under *"For now, just verify the state
+  exists"*) counted as evidence. Given a real body this commit; the plan's Verify line is revised to
+  run the crate and assert the seven new tests **by name**. Same class as T2's zero-test filter —
+  Follow-up T3-g for T27 to harvest into `pitfalls.md`.
+- **The plan's positive test is impossible for the value pickers.** "health 60 → the health pack"
+  holds for `roam` (lexicographic, no value model) but not for `best_item_goal`: its low-health ×2
+  applies to `ItemHealth | ItemArmor` **equally** over base Armor 4.0 vs Health 2.0, so armor wins at
+  *every* health value. Positive cases therefore use **health-only** fixtures, and
+  `armor_outranks_health_at_every_health_value` pins the pre-existing ranking so nobody "repairs"
+  the impossible test by tuning distances until it goes green.
+- **Reviewers disagreed on the predicate's shape; neckbeard's form won.** hoodie proposed
+  `Worldview::wants_health()`; neckbeard proposed a free `health_wanted(health: i32)`. Decided for
+  the free function because `best_item_goal_weighted` takes `health` as an **argument** and derives
+  `health_mult` from it (`items.rs:229`) — a method reading `self_state().health` would give that one
+  function two sources of truth for the same quantity. hoodie identified the same hazard as a "trap"
+  and prescribed "use the argument here", which concedes the method has a call site that must not
+  use it. The filter in that picker reads the **parameter**.
+- **`FULL_HEALTH` renamed at its new home; jev re-exports under the old name.** Moved to
+  `perception.rs` as `DEFAULT_MAX_HEALTH` because "worth topping up" (`pads.rs:30`, policy) and
+  "refused at `max_health`" (fact) are different justifications sharing one number — and the shared
+  name is what nearly made me guard armor. `pads.rs` keeps `pub use … as FULL_HEALTH`, so its
+  `[`FULL_HEALTH`]` doc link and any external path still resolve; verified safe (`FULL_HEALTH` has
+  zero occurrences outside `pads.rs`). **`FULL_ARMOR` stays in `pads.rs`**, now labelled *jev policy,
+  not a server rule — do not promote*, so a future DRY pass does not "fix" the asymmetry.
+- **T3 cannot move the T9 band — do not list it as a T9 confound.** `goal_override` means "the brain
+  drives to this goal **instead of its own FSM/item/roam ladder**" (`brains/core.rs:56-59`), and
+  `scenario.rs:757` pins it every tick for `spawn-to-spawn`/`-weapon`/`-item` — the exact batch the
+  `effective 13–15/24` band is defined on. `fsm_intent.nav_goal` has exactly **one** consumer,
+  `main.rs:474`, in the `else if` *after* `goal_override` at `:472`, so T3's `roam` change is
+  **unreachable** under a pinned goal, not merely deprioritised. `fsm.tick` still runs every tick, so
+  the net band effect is a *removed* O(n) `nearest_item` scan at full health. T3 changes **live-fleet**
+  routes only (`main.rs:1796`, `goal_override: None`) — `connect-one`, the deathmatch fleet, T17's
+  smoke, and any K/D. Risk 1 already voids K/D after T1; T3 extends that void to its own landing and
+  creates no new invalid comparison. **No measurement added** — T3 is a correctness fix verified by
+  the unit tests above.
+- **T3's blast radius is wider than the Files list implied.** `best_item_goal` is called from `q3`
+  three times (`brains/q3/mod.rs:251,467,988`) and `xon` once (`brains/xon/mod.rs:151`);
+  `best_item_goal_weighted` from `main` three times (`:160,351,476`) and `zb2` once (`:363`, filtered
+  to `ItemWeapon`, so unaffected). So T3 changes routes for **main, q3 and xon**. `items.rs`'s doc
+  implied `q3` only; corrected.
+- **xon left diverging on purpose (Follow-up T3-d).** `brains/xon/goals.rs:314` rates `ItemHealth`
+  through `health_armor_value(5000.0, 25.0, 1, health, armor, false)` (`xoncore/rating.rs:67-82`) =
+  `5000 × (25/health).min(2.0)` → **1250 at health 100**, positive, so xon does route full-health
+  bots to refused pads. xon is a documented port of Quake III Arena's `roles.qc` rating model;
+  compensating for a class-coarseness *we* introduced would break the port's fidelity.
+- **jev is not immune to N6 — only its objective path is (Follow-up T3-c).** `slot()` guards
+  correctly (`pads.rs:139`) and `patrol_pad()` considers weapons/armor only, but `retreat_pad()`
+  (`pads.rs:249-276`) has no health check and ends `best[0].or(best[1])`, preferring the health
+  slot. So a K/D comparison across brains at any point in this plan measures a different bug
+  distribution until that lands.

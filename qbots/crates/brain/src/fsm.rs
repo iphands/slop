@@ -8,7 +8,7 @@
 //! The FSM only sets `nav_goal` (where to walk) and `should_pickup`. (Plan 12 T6)
 
 use crate::nav::NavGoal;
-use crate::perception::Worldview;
+use crate::perception::{health_wanted, Worldview};
 use glam::Vec3;
 use world::CollisionModel;
 
@@ -145,9 +145,20 @@ impl BehaviorState {
     }
 
     fn roam(&self, view: &Worldview) -> BehaviorIntent {
-        // Seek nearest roam node or random item
-        let goal = view
-            .nearest_item(crate::perception::EntityClass::ItemHealth)
+        // Seek nearest roam node or random item.
+        //
+        // N6 (Plan 75 T3): the server refuses a health pickup at full health
+        // (`vendor/yquake2/src/game/g_items.c:842-848`), so a full-health bot sent to a pad
+        // stands on it instead of collecting it. `.then(|| …).flatten()` rather than a
+        // `filter`/`if let` because it is the only *lazy* form: `nearest_item` is an O(n) scan
+        // over every perceived entity and `tick` runs every frame for every bot, pinned goal or
+        // not — so at full health we skip the scan entirely. (House precedent: `pads.rs:108`'s
+        // `want.then_some(label)`.)
+        let wants_health = health_wanted(view.self_state().health);
+        let health_goal = wants_health
+            .then(|| view.nearest_item(crate::perception::EntityClass::ItemHealth))
+            .flatten();
+        let goal = health_goal
             .or_else(|| view.nearest_item(crate::perception::EntityClass::ItemArmor))
             .map(|item| NavGoal::Position(item.origin));
 
@@ -179,9 +190,23 @@ impl BehaviorState {
     }
 
     fn flee(&self, view: &Worldview) -> BehaviorIntent {
-        // Seek health item
-        let goal = view
-            .nearest_item(crate::perception::EntityClass::ItemHealth)
+        // Seek health item — but only while the server would still accept one (N6, same guard as
+        // `roam`).
+        //
+        // `Flee` is *entered* at `health < 30` (`transition`'s top check), so this looks like it
+        // can never observe full health. It can: the state-specific match at the end of
+        // `transition` is `Self::Flee | Self::Pickup { .. } => {}` — **`Flee` has no exit rule of
+        // its own**, leaving only via the three priority checks (low health, item within 64u,
+        // enemy in sight). A bot that enters `Flee` at 20, heals on the way and sees no enemy
+        // stays in `Flee` at any health, and an unguarded `flee()` keeps walking it to pads the
+        // server refuses. The missing `Flee => Roam` exit is the real defect; it is deferred to
+        // its own commit so any behaviour shift stays attributable (Follow-up T3-a). Returning
+        // `None` here is still the right mitigation: `main.rs`'s goal chain falls through to the
+        // item picker, which after T3 will not offer a health pad either.
+        let wants_health = health_wanted(view.self_state().health);
+        let goal = wants_health
+            .then(|| view.nearest_item(crate::perception::EntityClass::ItemHealth))
+            .flatten()
             .map(|item| NavGoal::Position(item.origin));
 
         BehaviorIntent {
@@ -201,6 +226,46 @@ impl BehaviorState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::perception::EntityClass;
+    use client::parse::ConfigStrings;
+    use client::CS_MODELS;
+    use q2proto::{EntityState, Frame};
+
+    // Model strings `classify_model` (`perception.rs:738-752`) resolves as intended; the same two
+    // literals `items.rs`'s picker tests use, and `perception.rs:838` already pins the armor one.
+    const HEALTH_MODEL: &str = "models/items/healing/medium/tris.md2";
+    const ARMOR_MODEL: &str = "models/items/armor/body/tris.md2";
+
+    /// Worldview: the bot at the origin with `health`/`armor`, plus one item per
+    /// `(origin, model_string)`. Keep items **over 64 u** away — `transition`'s "item nearby →
+    /// Pickup" check fires first and would hijack the state before `roam`/`flee` run.
+    fn view_at_health(health: i16, armor: i16, items: &[([f32; 3], &str)]) -> Worldview {
+        let mut cs = ConfigStrings::default();
+        let mut frame = Frame::default();
+        // `stats[1]` = STAT_HEALTH, `stats[5]` = STAT_ARMOR (`perception.rs:32,36`), written the
+        // way `brains/jev/pads.rs`'s fixture does. `i16` because the wire carries i16.
+        frame.playerstate.stats[1] = health;
+        frame.playerstate.stats[5] = armor;
+        for (i, (origin, model)) in items.iter().enumerate() {
+            let modelindex = 40 + i;
+            cs.set(CS_MODELS + modelindex, *model);
+            frame.entities.push(EntityState {
+                number: 60 + i as i32,
+                modelindex: modelindex as i32,
+                origin: *origin,
+                ..Default::default()
+            });
+        }
+        Worldview::from_frame(&frame, &cs, 0)
+    }
+
+    /// The position an intent walks to, or `None` when it has no nav goal.
+    fn pos_of(intent: &BehaviorIntent) -> Option<Vec3> {
+        match intent.nav_goal {
+            Some(NavGoal::Position(p)) => Some(p),
+            _ => None,
+        }
+    }
 
     #[test]
     fn fsm_starts_in_roam() {
@@ -208,10 +273,114 @@ mod tests {
         assert_eq!(fsm, BehaviorState::Roam);
     }
 
+    /// Was a tautology — `assert_eq!(BehaviorState::Flee, BehaviorState::Flee)` under the comment
+    /// *"This would need a mock worldview with low health / For now, just verify the state
+    /// exists"* — and the plan's Verify step ran `cargo test -p brain health`, which matched it and
+    /// printed it as evidence of N6 coverage. A silent false green: the filter matched 8 pre-existing
+    /// tests, none of which tested the refusal guard. Real body now (Plan 75 T3).
     #[test]
     fn low_health_triggers_flee() {
-        // This would need a mock worldview with low health
-        // For now, just verify the state exists
-        assert_eq!(BehaviorState::Flee, BehaviorState::Flee);
+        let hurt = view_at_health(20, 0, &[]);
+        let mut fsm = BehaviorState::Roam;
+        fsm.tick(&hurt, None);
+        assert_eq!(fsm, BehaviorState::Flee, "health 20 < 30 → Flee");
+
+        let healthy = view_at_health(100, 100, &[]);
+        let mut fsm = BehaviorState::Roam;
+        fsm.tick(&healthy, None);
+        assert_eq!(
+            fsm,
+            BehaviorState::Roam,
+            "health 100 with nothing nearby stays Roam"
+        );
+    }
+
+    // ── N6: do not walk to health the server will refuse (Plan 75 T3) ───────────────────────
+    //
+    // `Pickup_Health` refuses at `health >= max_health` unless the item sets `HEALTH_IGNORE_MAX`
+    // (`vendor/yquake2/src/game/g_items.c:842-848`), so a full-health bot sent to a pad stands on
+    // it. The FSM guards with `.then(|| …).flatten()` rather than a filter because that is the only
+    // *lazy* form: `nearest_item` is an O(n) scan and `tick` runs every frame for every bot,
+    // pinned goal or not.
+
+    /// The plan's own test, and the one place its spec works as written: `roam` is
+    /// **lexicographic** — `nearest_item(ItemHealth)` first, then armor — with no value model, so
+    /// "health 60 → the health pack" holds regardless of distance. Unlike `items.rs`'s pickers,
+    /// where equidistant armor outranks health at *every* health value (base 4.0 vs 2.0, and the
+    /// low-health ×2 applies to both classes equally).
+    #[test]
+    fn roam_targets_health_only_when_the_server_will_take_it() {
+        // Health NEARER (200 u) than armor (500 u), so the full-health case landing on the farther
+        // armor proves the guard skipped the class rather than falling through to "nearest of
+        // anything".
+        let items = [
+            ([200.0, 0.0, 0.0], HEALTH_MODEL),
+            ([500.0, 0.0, 0.0], ARMOR_MODEL),
+        ];
+
+        let hurt = view_at_health(60, 100, &items);
+        let mut fsm = BehaviorState::Roam;
+        assert_eq!(
+            pos_of(&fsm.tick(&hurt, None)),
+            Some(Vec3::from([200.0, 0.0, 0.0])),
+            "health 60: the server accepts a pack, so roam to it"
+        );
+
+        let full = view_at_health(100, 100, &items);
+        let mut fsm = BehaviorState::Roam;
+        assert_eq!(
+            pos_of(&fsm.tick(&full, None)),
+            Some(Vec3::from([500.0, 0.0, 0.0])),
+            "health 100: the server refuses a pack (g_items.c:842-848), so roam to the armor"
+        );
+    }
+
+    /// `flee` is reachable at full health even though `Flee` is only *entered* below 30: the
+    /// state-specific match at the end of `transition` is `Self::Flee | Self::Pickup { .. } => {}`,
+    /// so **`Flee` has no exit rule of its own** and persists across ticks unless one of the three
+    /// priority checks fires. A bot that flees at 20, heals on the way and sees no enemy stays in
+    /// `Flee` at any health — and an unguarded `flee()` keeps walking it to refused pads. The
+    /// missing `Flee => Roam` exit is the real defect; it is deferred so any behaviour shift stays
+    /// attributable (Follow-up T3-a).
+    #[test]
+    fn flee_stops_pointing_at_health_once_the_server_refuses_it() {
+        let items = [([300.0, 0.0, 0.0], HEALTH_MODEL)];
+
+        let hurt = view_at_health(20, 0, &items);
+        let mut fsm = BehaviorState::Flee;
+        assert_eq!(
+            pos_of(&fsm.tick(&hurt, None)),
+            Some(Vec3::from([300.0, 0.0, 0.0])),
+            "health 20: still flee to the pack"
+        );
+
+        let full = view_at_health(100, 100, &items);
+        let mut fsm = BehaviorState::Flee;
+        assert_eq!(
+            fsm.tick(&full, None).nav_goal,
+            None,
+            "health 100: no health goal — `main`'s chain falls through to the item picker"
+        );
+        // The state itself is still `Flee`: T3 mitigates the walk, it does not fix the leak.
+        assert_eq!(fsm, BehaviorState::Flee);
+    }
+
+    /// Armor is never refused (`Pickup_Armor`, `g_items.c:908+`, has no max check), so both
+    /// `roam` and the `flee` fallback keep offering it at full health. Pins this against someone
+    /// copying jev's `FULL_ARMOR` pad policy in as though it were a server rule.
+    #[test]
+    fn armor_is_still_a_roam_goal_at_full_health() {
+        let items = [([400.0, 0.0, 0.0], ARMOR_MODEL)];
+        let view = view_at_health(100, 100, &items);
+
+        let mut fsm = BehaviorState::Roam;
+        assert_eq!(
+            pos_of(&fsm.tick(&view, None)),
+            Some(Vec3::from([400.0, 0.0, 0.0])),
+            "armor at full health is still a valid roam goal"
+        );
+        // Sanity: the fixture really did classify it as armor, not "unknown".
+        assert!(view.nearest_item(EntityClass::ItemArmor).is_some());
+        assert_eq!(view.self_state().health, 100);
     }
 }
