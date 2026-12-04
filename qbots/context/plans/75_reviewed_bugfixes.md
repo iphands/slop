@@ -728,6 +728,16 @@ pub const MASK_PLAYERSOLID: i32 =
 `MASK_PLAYERSOLID` stops at it, with `MASK_SOLID` passes through; a constant-pin test against the
 vendor values (the style Plan 17 introduced).
 
+> **Verify revision (2026-12-04, written during T7).** `cargo test -p world playerclip` matches
+> exactly **1** test — the new one — so unlike T6's `jump` it is not a false green today. It is
+> still a bare filter with no count, and the count is the assertion.
+>
+> **Verify**: `cargo test -p world playerclip` → **1 passed**
+> (`playerclip_blocks_hull_but_not_sight`); `cargo test -p world vendor_constants` → **1 passed**.
+> Both together prove the mask plumbing and the vendor parity. Then `just all` → **754 passed / 0
+> failed**. Neither count is the interesting part — see the census below, which is the only
+> evidence that T7 does anything on a real map.
+
 **Verify**: `cargo test -p world playerclip`, then `just all`.
 
 **Commit**: `task(T7): movement traces use MASK_PLAYERSOLID; cache v28`
@@ -1516,6 +1526,9 @@ Real, lower value, or needing a decision. Each was checked in the review.
 | T5-i | **Warning noise on every `just all`.** The 6 pre-existing cargo *manifest* lints (unused `bytes`/`serde` in the root `Cargo.toml`; unused `brain`/`glam` in `crates/tools/Cargo.toml`) print **12 warning lines** per gate run. They are not gated by `-D warnings`, so the suite is green — but operators learn to skip warning output, and the next real warning gets lost in it | T27 owns gate hygiene and `context/pitfalls.md`. Fix is to drop the unused deps or put them behind a feature. Reviewer: hoodie |
 | T6-x | **The hull-rest residual: T6's drop fix is exact for flat ground but not for groove nodes.** `floor_waypoints_multi` has a second push path — `hull_rest_z` — for nodes whose 32×32 hull rests *above* the point-trace floor in a V-groove, 45° channel bed or drain duct, searching up to `HULL_REST_MAX = 40.0`. Their origin is therefore `floor + 24 + up to 40`, so `(an[2] + HULL_MINS[2]) - floor_z` reads a positive residual up to 40 — and since **`HULL_REST_MAX (40) > STEP (18)`**, a groove node resting ≥ 18 u above its point floor still emits an edge after T6. Arguably correct (a bot resting 40 u above a groove bottom *can* drop), but it is a gap, not a decision. **Exact fix:** trace the node's OWN column for its floor (one extra `MASK_SOLID` trace against the 8 already done) and measure `own_floor - floor_z`, which kills the origin-offset question for every node kind at once. `detect_jump_edges_hull_rest_node_still_jumps` pins the boundary and will fail loudly when this lands — note it does **not** track the generator's constant, it hand-builds nodes, so moving `HULL_REST_MAX` alone will not break it | Measure in T8's diff whether any map actually has groove nodes above the threshold before deciding it matters. Reviewers: both |
 | T6-y | **T6 filters water at the LAUNCH end only — a dry node can still land in water.** The probe traces *through* liquid to the pool bed (`deadly.rs`: MASK_SOLID traces "pass straight through liquids and stop on the solid *bed*"), `drop` lands inside `STEP..=MAX_FALL`, `landing_strip_deadly` passes because water is not lava, and `nearest(&landing)` can return a tagged swim node. `edge_kind` consults `jump_yaws` **before** `swim_edges`, so the result is typed `Jump` — the same "brain told to jump where it should swim" failure T6 closes on the launch side, with the roles reversed. Pre-existing, not introduced by T6, and deliberately left: falling into a pool is legal and the swim edges take over on arrival. Two candidate guards if telemetry shows bots wedging at pool edges: `if graph.is_water_node(b) { continue; }`, or better, test the landing probe point directly with `cm.point_contents(&[px, py, floor_z + 1.0]) & MASK_WATER != 0` (covers lava/slime too, and does not depend on node tagging). Second-order: the launch policy is now "water never launches a jump" in `detect_jump_edges`, but `bridge_components_via_jump` and `rescue_stranded_spawns` do not check `is_water_node` at all — state the policy in one place if this is ever revisited | Filed, not fixed. `detect_jump_edges_dry_node_may_land_on_water` pins the boundary so an over-broad future fix cannot pass silently. Reviewers: both |
+| T7-a | **`mapcache`: tell the operator why the cache missed; never leave a torn `.qnav`** | two small fixes in one file, filed together because v28 makes both urgent (every operator hits the miss path at once). (i) `parse()` returns `None` at the version check, the fingerprint check and on any short read, so **three completely different situations produce one indistinguishable error**; add a `tracing::warn!` naming the reason, since after a version bump *every* cache on the box is stale and "no fresh cache" reads like a missing file. (ii) `save()` uses `File::create`, so a crash mid-write leaves a torn `.qnav` that the next reader silently treats as a miss — write `path.with_extension("tmp")` then `fs::rename`. Also worth one line in the error string: after a bump the right recovery is the **glob** (`--map 'q2dm*'`), not the single map the message currently suggests. Reviewers: both |
+| T7-b | **Add a clip census to `bsp_verify`** | so T8 can re-run it per map instead of relying on an out-of-tree script only one person can run. **Trap:** `bsp_verify.rs:59` classifies brushes with `contents & MASK_SOLID != 0`, which is the **wrong predicate** for this — a `CONTENTS_PLAYERCLIP`-only brush scores 0 there, so a census built on it reports zero clip brushes on maps that have them. Test `CONTENTS_PLAYERCLIP` explicitly. Report per map: total brushes, brushes with the clip bit, brushes that are clip-but-not-already-solid, and of those how many sit in a leaf the new mask matches (the leaf-gate count). Reviewer: hoodie |
+| T7-c | **`context/pitfalls.md`: the nav leaf gate is vendor parity, not a gap.** | `trace_to_leaf` returns before scanning brushes when the leaf contents don't match the mask, and `point_contents` is leaf-only with no mask parameter. Both mirror the server exactly (`collision.c:809`, `:549`). Consequence: a brush-level clip brush is invisible to *either* mask unless its leaf carries the bit, and switching a mask on a `point_contents` site cannot change that. **Do not "fix" it** by dropping the gate — `CM_RecursiveHullCheck` applies the same gate against the same clipmask, so qbots would become *stricter than the server*. T7's census: 239/240 target brushes reachable, the one exception being a single brush on `chaosctf_fury`. → T27 harvests |
 
 ---
 
@@ -1557,7 +1570,21 @@ Real, lower value, or needing a decision. Each was checked in the review.
       Verify line now names all five and asserts the count. **`VERSION == 27` is set but not yet
       proven to reject a v26 cache on a real map** — that needs a regenerated map and is T8's entry
       condition. Tracker Evidence.
-- [ ] T7: hull trace stops at a player-clip brush; LOS and shot traces unchanged; `VERSION == 28`; per-file switch counts in the tracker
+- [x] T7: hull trace stops at a player-clip brush; LOS and shot traces unchanged; `VERSION == 28`;
+      per-file switch counts in the tracker
+      — `playerclip_blocks_hull_but_not_sight` passes, and is **mutation-proven**: zeroing the
+      *leaf* contents (brush stays `CONTENTS_PLAYERCLIP`) makes it fail with `fraction 1`, which is
+      the leaf gate in `trace_to_leaf` returning before it scans any brush — the reason the fixture
+      sets leaf **and** brush contents. `vendor_constants_pinned` **extended**, not duplicated, to
+      pin all three constants plus the property F15 turns on. 25 sites switched across `world/`,
+      `brain/` and `tools/`; 4 floor/bed locators and the sight/shot/report sites deliberately not,
+      each with an in-code reason. `VERSION == 28`, landed **atomically with the `world/` switch**
+      — split, and `mapcache::load` would serve a v27 graph under v28 code with no error.
+      **Census** (28 real BSPs, out-of-tree): 18 maps carry clip brushes, 10 carry none, 240 target
+      brushes, **239/240 reachable** under the new mask — the one exception being a single brush on
+      `chaosctf_fury`, which is **vendor parity, not a gap** (`CM_RecursiveHullCheck` applies the
+      same gate). So the fix is real, map-dependent, and not a no-op. Gate: `just all` exit **0**,
+      **754 passed / 0 failed**, zero code lints, on all five commits. Tracker Evidence.
 - [ ] T8: 8/8 maps generate, zero connectivity warnings, counts recorded
 - [ ] T9: prediction committed before the run; `effective R/C` recorded
 - [ ] T10: 45° target → 45° pitch; GL lobs up at range; the rewritten tests named in the commit

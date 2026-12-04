@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 19% complete (5/27 tasks done: T1, T2, T3, T5, T6. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
+- Status: 22% complete (6/27 tasks done: T1, T2, T3, T5, T6, T7. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -44,7 +44,7 @@
 | 4 | T4: Live — movers carry their modelindex; correct the notes | `context/pitfalls.md`, `qbots/src/main.rs` comment, `brain_notes.md` | **blocked** | Needs the human's go-ahead (spec: "needs the human's go-ahead"). A server *is* available — the spec accepts "q2dm3 as parked" for T4, unlike T9/T17 which need q2dm1 — so this is one approval away, not a map change. **Notes left untouched** per the W1 gate. Prediction already written (plan `:Expected observation`): moving brush entities log `mi > 0` and `*N`, not `mi=0` / `*?(brush)`; if they still log `mi=0`, T1 is wrong and the notes must NOT be edited. W1 is closed on the `blocked` branch — see Gates. |
 | 5 | T5: Reached-Active bots are never "never joined" (N2, F2) | `qbots/src/{stats,main,supervisor}.rs` | done | pure `classify_session_end` + `SessionWhy`; **three** mark sites behind one guarded `note_active` helper, not two; `joined: Arc<Mutex<HashSet>>` on `FleetStats`, not a `BotTally` field; 11 new tests |
 | 6 | T6: Jump edges need a real drop (N1) | `world/src/{navgraph,mapcache}.rs` | **done** | cache **v27**; water skipped as launch only → **T6-x**, **T6-y** filed |
-| 7 | T7: `MASK_PLAYERSOLID` for movement (F15) | `world/src/collision.rs` + movement trace sites | pending | cache **v28**; LOS/shot stay `MASK_SOLID`; per-file counts → Evidence |
+| 7 | T7: `MASK_PLAYERSOLID` for movement (F15) | `world/src/collision.rs` + movement trace sites | **done** | cache **v28**; LOS/shot/bed probes stay `MASK_SOLID`; 5 commits (4 + 1 review follow-up); census in Evidence |
 | 8 | T8: Regenerate 8 maps, record counts | Evidence | pending | stop if a map loses spawn connectivity |
 | 9 | T9: Band after world fixes | Evidence | pending | **live**, q2dm1 parked; prediction first |
 | 10 | T10: Real fire pitch; GL lob up (N3, F21) | `brain/src/aim.rs`, `brains/q3/aim.rs` | pending | four tests asserted the bug — rewrite, say so |
@@ -87,6 +87,7 @@ Numbers and live checks. Predictions go in **before** the run.
 | T5 | red→green captures, offline, no server | — (deterministic) | **RED**, by neutering `FleetStats::mark_joined` to a no-op (the precise failure mode "the mark never fires"): `session_end_marked_bot_is_not_classified_as_never_joined` → `assertion failed: had_session`, **7 passed / 1 failed** — the other 7 still pass, which is the proof that test is the only thing pinning the `FleetStats` → classifier seam. All 3 `has_joined` tests red on the same neuter (0 passed / 3 failed). **GREEN** after restore: `just all` exit **0**, **749 passed / 0 failed** on rustc/clippy 1.100.1. Counts verified by running them, not inferred: `cargo test -p qbots session_end` → **8 passed**, `cargo test -p qbots has_joined` → **3 passed**, `cargo test -p qbots note_active` → **1 passed**. The plan's own `session_end` filter matched **zero** tests before this commit and a 0-match run exits 0. **Coverage boundary, stated rather than implied:** `classify_session_end`, `FleetStats::{mark,has}_joined` and `note_active`'s body are unit-tested; the **three call sites inside `bot_task`'s select loop are not** — there is no fake/mock server harness anywhere in `crates/` (grep: zero), and `bot_supervisor_loop` needs a `FleetShared` with a BSP-derived `NavCache` plus a real `SocketAddr` and spawns tasks. That layer is verified by **code review only**, and **T4 is its live proof**. Do not read the green gate as covering it. **And the `!*was_active` guard itself has zero failing-test coverage by construction:** `cargo test -p qbots note_active` printing `1 passed` looks like coverage of it and is not — `joined_count()` is a name-keyed `HashSet::len()`, so it reads 1 whether the guard fired once or a thousand times. The guard's once-per-task property is *structural* (the check lives inside `note_active`), which is precisely why no assertion can fail if a caller reordered it. When `joined=0` shows up in a heartbeat, read `note_active`, not that filter count. |
 | T6 | red→green + mutation captures, offline, no server | — (deterministic) | **RED**, drop formula reverted to `an[2] - floor_z`: `detect_jump_edges_flat_floor_adds_none` → `left: 6, right: 0` on the final 4-collinear-node fixture (**3 adjacent pairs × 2 directed edges**; the original 2-node fixture read `left: 2`). Both non-zero, so the test is not a tautology. **MUTATION ×2**, because a test that passes both ways proves nothing: (a) water skip disabled (`if false && graph.is_water_node(a)`) → `skips_water_nodes` **FAILED** `left: 1`, other 4 pass; (b) drop reverted → `flat_floor_adds_none` **FAILED**, other 4 pass. After (a)+(b) each test fails for exactly the reason its assert message names — the first cut of `skips_water_nodes` failed under *both* mutations because node 1 probed −X onto node 0, so it got a pre-existing walk edge (`vec![(0, 1.0)]`) to suppress that confound. **GREEN**: `cargo test -p world jump_edge` → **5 passed**; `just all` exit **0**, **753 passed / 0 failed** on rustc/clippy 1.100.1. The plan's own `cargo test -p world jump` matched **1** pre-existing test before this commit, so it exited 0 with nothing new written — the count is the assertion. **Cache invalidation is NOT yet proven on a real map**: VERSION 26→27 is load-bearing (the cache serializes `jump_triples`, the algorithm's *result*, and the fingerprint hashes BSP + `STEP`/`JUMP_SPACING`/etc., none of which T6 changes — so a v26 cache would load cleanly under v27 code with every spurious edge intact), but demonstrating rejection needs a regenerated map, which is **T8's entry condition**. |
 | T7 | `MASK_SOLID` uses switched / kept, per file | — | |
+| T7 | constants pinned, clip-wall fixture, and a census proving the fix reaches real geometry | — (deterministic) plus an out-of-tree BSP census | **Tests**: `vendor_constants_pinned` EXTENDED (not duplicated) to pin `CONTENTS_PLAYERCLIP == 0x10000`, `CONTENTS_MONSTER == 0x0200_0000`, both composites, and the property F15 turns on — playerclip is in the player mask and **not** in the sight mask. `playerclip_blocks_hull_but_not_sight` on a new `clip_wall_world` fixture, **MUTATION-PROVEN**: zeroing the *leaf* contents (brush stays PLAYERCLIP) makes it fail with `fraction 1` — the trace passes straight through. That is the leaf gate in `trace_to_leaf` (`collision.rs:434`, faithful to `collision.c:809`) returning before it scans any brush, and it is why the fixture sets leaf **and** brush contents. **CENSUS** (the only evidence T7 does anything on a real map; method below): **28** unique baseq2 BSPs parsed out-of-tree with the repo's own lump layouts (leaf 28 B, brush 12 B, `LUMP_LEAFS=8`, `LUMP_BRUSHES=14`, table at offset 8 × 8 B). **18** maps carry `CONTENTS_PLAYERCLIP` brushes, **10** carry none, **240** target brushes in total (playerclip AND NOT already `MASK_SOLID` — i.e. F15's actual population). Of those 240, **239 sit in a leaf the new mask matches**; the single exception is one brush on `chaosctf_fury`. `clip+solid = 0` on **every** map, so every clip brush is clip-only and F15 is real everywhere it exists. Largest populations: `ztn2dm3` 37, `ztn2dm4` 29, `ztn2dm2` 28, `q2ctf1` 27, `ztn2dm5` 34, `chaosdm7` 21. **Conclusion: the leaf-gate concern both reviewers raised is real but rare (1/240), the fix is not a no-op, and the observable diff is map-dependent — a null diff on a map with no clip geometry is not a failed fix.** Gate: `just all` exit **0**, **754 passed / 0 failed** on rustc/clippy 1.100.1, zero code lints, on all five commits. |
 | T8 | per map: ok, nodes, edges, jump edges, warnings, spawns connected (v26 → v28) | 8/8 ok, 0 warnings; q2dm1 jump edges ≈ 48,250 → ≈ 13,000 | |
 | T9 | 24-bot `spawn-to-spawn`, parked q2dm1: `effective R/C`, deferred, `A` frames/run | effective 13–16/24, 0 deferred; fewer `A` frames than a pre-T6 log | |
 | T17 | same batch + 5-min 8-bot `run` | band ≥ T9 − 2; 0 panics, 0 fleet shutdowns; ≥ 1 wall-replan line from a non-runtester brain | |
@@ -407,3 +408,61 @@ Numbers and live checks. Predictions go in **before** the run.
   **not** the only jump pass — `bridge_components_via_jump` and `rescue_stranded_spawns` insert into
   the same `jump_edges` set — so disabling one is not a walk-only baseline, and T6's claim needs no
   knob at all (stash the fix, regenerate, compare). Written into T8's requirements as the honest A/B.
+- **2026-12-04, T7 — I measured instead of arguing, and the measurement reframed the task.** Both
+  reviewers independently found that `trace_to_leaf` gates the per-brush scan on the **leaf**
+  (`collision.rs:434`, faithful to `collision.c:809`), so a `CONTENTS_PLAYERCLIP` *brush* in an
+  air leaf is never tested under **either** mask — meaning widening the mask might reach nothing
+  and T7 would be a no-op that invalidates eight caches for zero diff. Rather than take either
+  side, I parsed 28 real BSPs out-of-tree. Result in Evidence: the gate bites on **1 of 240**
+  target brushes. The concern was correct about the mechanism and wrong about the consequence.
+  Recorded because the failure mode of *not* measuring was a confidently-shipped no-op.
+- **2026-12-04, T7 — the leaf gate is vendor parity, not a gap, and must not be "fixed".** The
+  obvious next thought after seeing `chaosctf_fury`'s unreachable brush is to make the trace
+  stricter and scan all brushes regardless of leaf contents. That would make qbots **stricter
+  than the server**: `CM_RecursiveHullCheck` applies the same gate against the same clipmask, so
+  the server running `gi.trace` with `MASK_PLAYERSOLID` skips that same brush. Our divergence
+  risk is therefore **zero**, not one brush. Widening or removing the gate would make us see
+  geometry the server does not — the opposite of physics parity. → T27 harvest for
+  `context/pitfalls.md`; stated in the `mapcache.rs` v28 comment now so T8's census does not
+  re-litigate it.
+- **2026-12-04, T7 — `59de08445` and `49a6c6073` are a PAIR and must be reverted together.**
+  Commit 2 switches the generator to `MASK_PLAYERSOLID`; commit 3 switches the runtime. Between
+  them the tree is *internally* inconsistent — `world/` places nodes with the clip-aware mask
+  while `brain/` still probes with `MASK_SOLID`. Harmless (fewer vetoes, no crash) and it compiles
+  and tests green, but bisecting a movement regression in that window is misleading, and either
+  commit reverted alone lands in the silent half-state. Given the append-only / no-`git revert`
+  rule the mitigation is this note: **revert them together, forward.**
+- **2026-12-04, T7 — measurements do not belong in code comments.** The census numbers first landed
+  in the `mapcache.rs` v28 comment; review was right to object. A comment asserting a census
+  nobody can re-run is an unbacked claim waiting to become a lie, and this repo's honesty rule
+  covers doc claims. The comment now carries only the method and date; the per-map table lives
+  here in Evidence, where the row already promised per-file counts. Same reasoning as the
+  citation rules in `RULES.md`: a claim whose verification cannot be re-run decays silently.
+- **2026-12-04, T7 — the plan's rule was under-specified in a third dimension, and that is where
+  every judgment call landed.** It answers "sight/shot vs hull" but the 110 sites split into a
+  third class: **point-extent floor and bed probes** (`&zero,&zero`), which are neither. Those
+  carry the load-bearing comments ("MASK_SOLID traces pass straight through liquids and stop on
+  the solid *bed*"). The line I settled on and applied: **switch probes that decide *can the hull
+  be here / can it climb / is there headroom*; stay on probes that decide *where is ground /
+  what kills me*.** Two consequences worth recording. (i) `hazard.rs` splits *within one function*
+  — occupancy probes switch, bed probes do not — because "can the bot be here" and "what is under
+  here" are different questions and must not share a mask; one reviewer argued for staying on all
+  four and was wrong on that specific point. (ii) Staying on the floor *locators* means a clip
+  column's floor is found beneath the brush and the node is rescued onto the clip top by
+  `hull_rest_z`, rather than the node vanishing — so the plan's "node counts fall slightly" is
+  probably wrong in **direction** for grooved/clip columns. T8 measures; do not assert.
+- **2026-12-04, T7 — four things deliberately NOT done, with reasons.** (i) The `mapcache`
+  atomic-write and cache-miss-reason fixes are real — `save()` uses `File::create`, so a crash
+  mid-write leaves a torn `.qnav`, and `parse()` returns `None` indistinguishably for a version
+  mismatch, a fingerprint mismatch and a short read, so three different situations produce one
+  error. Both are made *urgent* by v28, since every operator hits the miss path at once. Filed as
+  **one** T8 ticket, not two, because splitting them means two people in the same file. (ii) The
+  `bsp_verify` clip census is worth adding as a follow-up so T8 can re-run it per map — but note
+  `bsp_verify.rs:59` classifies brushes with `contents & MASK_SOLID != 0`, which is **the wrong
+  predicate** for it: a playerclip-only brush scores 0 there, so the census must test
+  `CONTENTS_PLAYERCLIP` explicitly or it reports zero clip brushes on maps that have them. (iii)
+  `CONTEXT`-wide generation may get slightly slower on clip-heavy maps — a wider mask admits more
+  leafs through the gate, so more brush clips per hull check. If `generate-map-cache` regresses
+  after T8, that is the mechanism and **not** a regression to chase. (iv) The per-spacing fan-out:
+  caches live in `data/mapcache/<spacing>/`, so a v28 bump invalidates every spacing separately and
+  T8's "8/8 ok" is not one command for anyone running two spacings.
