@@ -984,16 +984,31 @@ impl NavGraph {
     /// Used by the fell-off-ledge recovery to avoid the exact staircase approach
     /// that caused a fall without blocking all routes through those nodes.
     ///
-    /// **Known divergence, fixed in the follow-up commit.** This still hand-rolls its own
-    /// A\* loop instead of routing through `path_inner`, so its heuristic is plain
-    /// Euclidean and *lacks the z-penalty* every other entry point has. Its empty-blacklist
-    /// early return goes through `path()`, which has the penalty — so adding the first
-    /// blacklisted item flips the heuristic under the search. Pinned by
-    /// `an_empty_and_a_populated_blacklist_must_agree_on_the_route`, which is RED until
-    /// this becomes a wrapper over `path_weighted_excluding_edges`.
+    /// Like `path_excluding` but also penalises specific directed edges `(from, to)`.
+    /// Node blacklist and edge blacklist are applied independently and additively.
+    /// Used by the fell-off-ledge recovery to avoid the exact staircase approach
+    /// that caused a fall without blocking all routes through those nodes.
     ///
-    /// `start == goal` returns `Some(vec![start])` without consulting either blacklist;
-    /// `path_inner` does the same, in the other order, so the two early returns commute.
+    /// A thin wrapper over [`Self::path_weighted_excluding_edges`] with no overlay (Plan
+    /// 75 T15). It used to hand-roll its own A\* loop, whose heuristic was plain
+    /// Euclidean — it lacked the z-penalty every other entry point has, while this
+    /// function's own empty-blacklist early return went through `path()`, which has it.
+    /// So adding the *first* blacklisted item flipped the heuristic under the search: the
+    /// empty and the populated cases were routed by two different functions, and the
+    /// fell-off-ledge reroute — characteristically downhill, exactly where `vpen` matters
+    /// most — was the one path that could still take the 30-40 s down-then-up detour the
+    /// penalty exists to prevent. Pinned by
+    /// `an_empty_and_a_populated_blacklist_must_agree_on_the_route`.
+    ///
+    /// The empty-blacklist early return is gone with the loop: with one shared loop it
+    /// buys nothing, and it was the mechanism of the discontinuity above.
+    /// (`path_excluding` keeps its own, which is a true no-op — `path()` is `path_inner`
+    /// with always-zero closures.) `start == goal` is handled by `path_inner`, which
+    /// returns `Some(vec![start])` without consulting either blacklist, as this did.
+    ///
+    /// Kept as a NAMED wrapper rather than having callers pass `&[]` to
+    /// `path_weighted_excluding_edges` directly: a bare `&[]` at a call site reads as
+    /// "no penalties" to the next person, and the name carries the intent.
     pub fn path_excluding_edges(
         &self,
         start: usize,
@@ -1001,52 +1016,7 @@ impl NavGraph {
         node_bl: &HashSet<usize>,
         edge_bl: &HashSet<(usize, usize)>,
     ) -> Option<Vec<usize>> {
-        if node_bl.is_empty() && edge_bl.is_empty() {
-            return self.path(start, goal);
-        }
-        const PENALTY: f32 = BLACKLIST_PENALTY;
-        if start == goal {
-            return Some(vec![start]);
-        }
-        let n = self.nodes.len();
-        let mut g = vec![f32::INFINITY; n];
-        let mut came: Vec<Option<usize>> = vec![None; n];
-        let mut closed = vec![false; n];
-        g[start] = 0.0;
-        let mut open: BinaryHeap<Reverse<(FOrd, usize)>> = BinaryHeap::new();
-        open.push(Reverse((
-            FOrd(dist(&self.nodes[start], &self.nodes[goal])),
-            start,
-        )));
-
-        while let Some(Reverse((_, cur))) = open.pop() {
-            if cur == goal {
-                return Some(reconstruct(&came, start, goal));
-            }
-            if closed[cur] {
-                continue;
-            }
-            closed[cur] = true;
-            let node_cost = if node_bl.contains(&cur) { PENALTY } else { 0.0 };
-            for &(nb, cost) in &self.adj[cur] {
-                if closed[nb] {
-                    continue;
-                }
-                let edge_cost = if edge_bl.contains(&(cur, nb)) {
-                    PENALTY
-                } else {
-                    0.0
-                };
-                let ng = g[cur] + (cost + node_cost + edge_cost).max(EPS);
-                if ng < g[nb] {
-                    g[nb] = ng;
-                    came[nb] = Some(cur);
-                    let f = ng + dist(&self.nodes[nb], &self.nodes[goal]);
-                    open.push(Reverse((FOrd(f), nb)));
-                }
-            }
-        }
-        None
+        self.path_weighted_excluding_edges(start, goal, &[], node_bl, edge_bl)
     }
 
     /// String-pull smoothing (Plan 14 T1): collapse a grid path into the longest
@@ -3378,6 +3348,130 @@ mod tests {
             g.path_excluding_edges(0, 2, &node_bl, &edge_bl).unwrap(),
             g.path(0, 2).unwrap(),
             "nothing penalised: the two entry points must agree"
+        );
+    }
+    /// The NODE blacklist must be applied by the new entry point, not just the edge one.
+    ///
+    /// This exists because mutation I — ignoring `node_bl` in `add_node` — slipped every
+    /// other test in this file AND every brain test: `plan_path` passes a non-empty
+    /// `node_bl` to `path_weighted_excluding_edges` from both its overlay arm and its
+    /// degeneracy fallback, but no test blacklisted a *node* through it. A coverage gap
+    /// found by mutation, not by reading.
+    #[test]
+    fn node_blacklist_is_applied_alongside_the_overlay() {
+        let g = diamond_graph();
+        let mut node_bl: HashSet<usize> = HashSet::new();
+        node_bl.insert(1usize);
+        let edge_bl: HashSet<(usize, usize)> = HashSet::new();
+        let overlay = vec![0.0; 4];
+        assert_eq!(
+            g.path_weighted_excluding_edges(0, 2, &overlay, &node_bl, &edge_bl)
+                .unwrap(),
+            vec![0, 3, 2],
+            "node 1 blacklisted: A-D-C (282u) beats A-B-C (200u)"
+        );
+    }
+
+    /// Node and edge blacklists **compose**, and PENALTY still does not remove an edge:
+    /// with every route to C penalised, the cheapest penalised one wins rather than the
+    /// query returning `None`.
+    ///
+    /// One route is blocked by an EDGE and the other by a NODE, so both closures have to
+    /// be live for the answer to be [0,1,2]:
+    ///   A-B-C  edge (0,1) penalised            -> 1e6 + 100 + 100      = 1e6 + 200
+    ///   A-D-C  node 3 penalised (edge 3→2)     -> 141 + 141 + 1e6      = 1e6 + 282
+    /// A-B-C is the cheaper penalised route. Drop the node penalty and A-D-C wins at a
+    /// bare 282u; drop the edge penalty and A-B-C wins at a bare 200u — the assertion is
+    /// satisfied either way by the wrong reason, which is why the node test above is the
+    /// one that pins `add_node` and this one pins composition.
+    #[test]
+    fn node_and_edge_blacklists_compose_without_breaking_reachability() {
+        let g = diamond_graph();
+        let mut node_bl: HashSet<usize> = HashSet::new();
+        node_bl.insert(3usize);
+        let mut edge_bl: HashSet<(usize, usize)> = HashSet::new();
+        edge_bl.insert((0usize, 1));
+        let overlay = vec![0.0; 4];
+        assert_eq!(
+            g.path_weighted_excluding_edges(0, 2, &overlay, &node_bl, &edge_bl)
+                .expect("PENALTY must not remove the last route"),
+            vec![0, 1, 2],
+            "the cheaper penalised route wins once both routes cost 1e6"
+        );
+    }
+
+    /// **THE DISCONTINUITY, and the z-penalty pin.**
+    ///
+    /// `path_excluding_edges` hand-rolled its own A\* loop whose heuristic was plain
+    /// Euclidean, while `path_inner` — used by `path`, `path_weighted` and
+    /// `path_excluding` — adds `vpen = (goal_z - nb_z).max(0) * 3`. Its own empty-
+    /// blacklist early return went through `path()`, which HAS the penalty. So adding
+    /// the *first* blacklisted item flipped the heuristic under the search: the empty
+    /// and the populated cases were routed by two different functions.
+    ///
+    /// The decoy node 4 makes the blacklist non-empty without touching the route, which
+    /// isolates the heuristic from the penalty — otherwise a reroute and a heuristic
+    /// change would be indistinguishable.
+    ///
+    /// Fixture (goal G at z=100):
+    ///   0=S(0,0,0)   1=L(100,0,0)  downhill, 100u BELOW the goal
+    ///   2=H( 50,0,100) at goal height      4=decoy(0,500,0), dead end off S
+    ///   3=G(200,0,100)
+    /// via L: 100 + 141.4 = **241.4u** base — the shorter route.
+    /// via H: 111.8 + 150   = **261.8u** base — the longer route.
+    /// Euclidean-only A\* picks L. The z-penalty makes L cost 300 to leave (100u below
+    /// the goal × 3), so H's f (261.8) beats L's (541.4) and the high route wins.
+    /// This is exactly the "catastrophic down-then-up detour" `vpen`'s comment says it
+    /// exists to prevent — and the fell-off-ledge reroute is characteristically downhill,
+    /// so it is the case the missing penalty hurt most.
+    #[test]
+    fn an_empty_and_a_populated_blacklist_must_agree_on_the_route() {
+        let g = NavGraph::from_raw(
+            vec![
+                [0.0, 0.0, 0.0],     // 0 S
+                [100.0, 0.0, 0.0],   // 1 L  (100u below the goal)
+                [50.0, 0.0, 100.0],  // 2 H  (at goal height)
+                [200.0, 0.0, 100.0], // 3 G  (goal)
+                [0.0, 500.0, 0.0],   // 4 decoy
+            ],
+            vec![
+                vec![(1, 100.0), (2, 111.8), (4, 500.0)],
+                vec![(0, 100.0), (3, 141.4)],
+                vec![(0, 111.8), (3, 150.0)],
+                vec![(1, 141.4), (2, 150.0)],
+                vec![(0, 500.0)],
+            ],
+        );
+        // Fixture sanity before touching the code under test (T13's lesson): the downhill
+        // route really is the shorter one in BASE cost, or the z-penalty cannot be what
+        // flips the answer and the test proves nothing. Computed from the fixture rather
+        // than hardcoded — a literal `100.0 + 141.4 < 111.8 + 150.0` is always true, which
+        // clippy rejects under `-D warnings`, and worse, would stay "passing" if someone
+        // moved the nodes.
+        let via_l = dist(&g.nodes[0], &g.nodes[1]) + dist(&g.nodes[1], &g.nodes[3]);
+        let via_h = dist(&g.nodes[0], &g.nodes[2]) + dist(&g.nodes[2], &g.nodes[3]);
+        assert!(
+            via_l < via_h,
+            "fixture: via-L ({via_l:.1}u) must be the shorter base route than via-H \
+             ({via_h:.1}u), or the z-penalty is not what decides this"
+        );
+
+        let no_nodes: HashSet<usize> = HashSet::new();
+        let no_edges: HashSet<(usize, usize)> = HashSet::new();
+        let mut decoy: HashSet<usize> = HashSet::new();
+        decoy.insert(4usize);
+
+        let via_empty = g.path_excluding_edges(0, 3, &no_nodes, &no_edges).unwrap();
+        let via_decoy = g.path_excluding_edges(0, 3, &decoy, &no_edges).unwrap();
+        assert_eq!(
+            via_empty, via_decoy,
+            "an empty and a populated blacklist must be routed by the SAME heuristic; \
+             the populated case took the hand-rolled loop, which lacked the z-penalty"
+        );
+        assert_eq!(
+            via_decoy,
+            vec![0, 2, 3],
+            "the z-penalty must prefer the high route over the 100u-downhill one"
         );
     }
 }
