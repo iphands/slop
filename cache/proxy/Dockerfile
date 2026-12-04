@@ -5,7 +5,8 @@
 # non-root --user ${APP_UID}:${APP_GID} (see ../run). The master listens on
 # 8080 and every writable path lives under the mounted /var/cache/nginx volume
 # or /tmp, so no root is needed at runtime.
-FROM docker.io/nginxinc/nginx-unprivileged:1.27-alpine
+# FROM docker.io/nginxinc/nginx-unprivileged:1.27-alpine
+FROM nginx/nginx-unprivileged:alpine
 
 LABEL org.opencontainers.image.title="pkgcache" \
       org.opencontainers.image.description="Reverse caching proxy for Debian (apt) and Fedora (dnf) package repositories" \
