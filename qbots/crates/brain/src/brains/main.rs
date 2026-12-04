@@ -468,7 +468,7 @@ impl crate::brains::core::Brain for MainBrain {
         let mut traversal: Option<TraversalApply> = None;
 
         if let Some(nav) = nav {
-            nav.update(pos, None);
+            nav.update(pos, cm);
 
             // Give-up watchdog: if we've chased this goal too long
             // without reaching a waypoint, abandon the current

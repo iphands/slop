@@ -7,7 +7,7 @@ use brain::steer::{
 
 use glam::Vec3;
 use std::sync::Arc;
-use world::NavGraph;
+use world::{CollisionModel, NavGraph};
 
 // ── T1: change_yaw ────────────────────────────────────────────────────────────
 
@@ -374,5 +374,128 @@ fn orbit_timeout_advances_after_n_ticks_near_waypoint() {
     assert!(
         advanced,
         "orbit-timeout should have force-advanced past node 1"
+    );
+}
+
+// ── Plan 75 T16: the orbit-timeout flat-wall check ────────────────────────────
+//
+// `NavigationDriver::update` takes `Option<&CollisionModel>`. With `Some(cm)`, a
+// waypoint behind solid geometry when the orbit timer expires is blacklisted and
+// the goal abandoned for a replan; with `None` the check is skipped and every
+// timeout force-advances into the waypoint. The test directly above proves the
+// `None`/force-advance behaviour; these two prove the `Some(cm)` branch and that
+// it is still CONDITIONAL (it does not fire on a clear path).
+
+/// T16 positive: an orbit timeout whose waypoint is behind a wall must blacklist
+/// the waypoint and abandon the goal (clearing the path for a replan) instead of
+/// force-advancing into the wall. Mirror of the force-advance test above — same
+/// graph, same hover point — but with a collision model passed to `update`.
+#[test]
+fn orbit_timeout_behind_a_wall_abandons_instead_of_force_advancing() {
+    // Same 3-node graph as the force-advance test. Node 1 is at (50,0,0); the bot
+    // hovers at (90,0,0) → horiz 40, which is >= WP_REACH_HORIZ (32) so NOT
+    // reached, and < ORBIT_RADIUS (48) so the orbit timer counts up.
+    let g = Arc::new(NavGraph::from_raw(
+        vec![
+            [0.0, 0.0, 0.0],
+            [50.0, 0.0, 0.0], // node 1 — orbit around this
+            [200.0, 0.0, 0.0],
+        ],
+        vec![
+            vec![(1, 50.0)],
+            vec![(0, 50.0), (2, 150.0)],
+            vec![(1, 150.0)],
+        ],
+    ));
+    let mut nav = NavigationDriver::new(Arc::clone(&g));
+    nav.set_goal(NavGoal::Waypoint(2), Vec3::ZERO);
+    assert_eq!(nav.current_waypoint(), Some(1));
+
+    // Wall: `half_space([1,0,0], 70)` makes SOLID = {x < 70}, EMPTY = {x >= 70}.
+    // For an axis-aligned plane the trace's fast path keys on `p.x - dist` and
+    // IGNORES the normal's sign, so only `dist` orients the solid side — the same
+    // convention `all_solid_model`/`all_clear_model` in recover.rs rely on. (The
+    // obvious `half_space([-1,0,0], -35)` does NOT put solid at x>35; it puts it at
+    // x<-35, leaving both bot and node on the empty side, which is how the first
+    // draft of this test silently traced an unblocked path.)
+    //
+    // Node 1 (x=50) is INSIDE the wall — the production failure T16 defends against:
+    // a nav node swallowed by geometry. The bot hovers at x=90 on the EMPTY side,
+    // its hull (±16 → [74,106]) clear of the solid region (74 > 70), so the trace
+    // is not startsolid. The 90→50 sweep enters solid at enterfrac ≈ (90−86)/40
+    // = 0.1 < 0.9, so `wall_blocked` is Some(true) and the branch fires.
+    //
+    // Geometry note — the constraints fight; do not "simplify" these numbers. The
+    // fast path routes the hull to the SOLID leaf only when the NODE is on the solid
+    // side (node.x < dist−16) AND the BOT to the empty side (bot.x > dist+16), which
+    // forces bot.x > node.x (the bot traces in −x) and bot.x − node.x > 32. ORBIT_RADIUS
+    // caps that gap below 48, pinning dist to an ~8u window. A wall on the wrong side,
+    // or a bot/node gap outside (32,48), makes the trace silently unblocked and this
+    // test fail for the wrong reason.
+    let wall = CollisionModel::half_space([1.0, 0.0, 0.0], 70.0);
+    let hover_pos = Vec3::new(90.0, 0.0, 0.0);
+
+    let mut abandoned = false;
+    for _ in 0..=brain::nav::ORBIT_FRAMES {
+        nav.update(hover_pos, Some(&wall));
+        // `goal_abandoned` is reset at the TOP of every `update`, so it must be read
+        // on the tick that set it — the flat-wall branch sets it and returns false.
+        if nav.goal_abandoned() {
+            abandoned = true;
+            break;
+        }
+    }
+    assert!(
+        abandoned,
+        "an orbit timeout behind a wall must blacklist + abandon, not force-advance"
+    );
+    assert_eq!(
+        nav.current_waypoint(),
+        None,
+        "the wall-blocked path must be cleared so the next tick replans around it"
+    );
+}
+
+/// T16 negative control: the same orbit timeout against a collision model with
+/// nothing in it must fall through to force-advance rather than abandon. This is
+/// the guard that the wall check is still CONDITIONAL — if it ever fires on a
+/// clear path, this test fails. (Before T16 every brain passed `None`, so the
+/// branch was dead; this pins that enabling it did not make it unconditional.)
+#[test]
+fn orbit_timeout_with_clear_space_force_advances_not_abandons() {
+    let g = Arc::new(NavGraph::from_raw(
+        vec![[0.0, 0.0, 0.0], [50.0, 0.0, 0.0], [200.0, 0.0, 0.0]],
+        vec![
+            vec![(1, 50.0)],
+            vec![(0, 50.0), (2, 150.0)],
+            vec![(1, 150.0)],
+        ],
+    ));
+    let mut nav = NavigationDriver::new(Arc::clone(&g));
+    nav.set_goal(NavGoal::Waypoint(2), Vec3::ZERO);
+    assert_eq!(nav.current_waypoint(), Some(1));
+
+    // Same hover point as the positive test (x=90), so the ONLY difference between
+    // the two tests is the collision model. All-clear: every trace stays in the
+    // empty region, so `wall_blocked` is Some(false) and the flat-wall branch is
+    // skipped — the timeout force-advances exactly as it did before T16.
+    let clear = CollisionModel::half_space([1.0, 0.0, 0.0], -100_000.0);
+    let hover_pos = Vec3::new(90.0, 0.0, 0.0);
+
+    let mut advanced = false;
+    for _ in 0..=brain::nav::ORBIT_FRAMES {
+        nav.update(hover_pos, Some(&clear));
+        if nav.current_waypoint() == Some(2) {
+            advanced = true;
+            break;
+        }
+    }
+    assert!(
+        advanced,
+        "clear space must still force-advance past the waypoint"
+    );
+    assert!(
+        !nav.goal_abandoned(),
+        "force-advance must NOT abandon the goal — that is the wall branch's job alone"
     );
 }

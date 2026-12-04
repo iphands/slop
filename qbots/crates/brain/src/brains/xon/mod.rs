@@ -225,7 +225,7 @@ impl XonBrain {
         view: &crate::perception::Worldview,
         mv: &mut MovementIntent,
     ) -> (bool, f32) {
-        nav.update(pos, None);
+        nav.update(pos, cm);
         nav.set_goal(goal, pos);
         if let Some(cm) = cm {
             nav.smooth_with_cm(cm, pos);

@@ -568,6 +568,19 @@ impl NavigationDriver {
         Some(Vec3::from(self.nav_graph.nodes[wp]))
     }
 
+    /// Advance navigation one tick: reach test, orbit watchdog, give-up watchdog.
+    ///
+    /// `cm` enables the orbit-timeout wall check. With `Some(cm)`, a waypoint that
+    /// sits behind solid geometry when the orbit timer expires is blacklisted and
+    /// the goal abandoned so the next tick replans around it; with `None` that
+    /// check is skipped and every timeout force-advances into the waypoint (the
+    /// pre-T16 behaviour). It is an `Option` because the brain context's `cm` is —
+    /// the collision model may not be loaded yet — not because a call site may
+    /// freely opt out. As of Plan 75 T16 every production caller that is traversing
+    /// a path (`main`, the `q3`/`xon` `locomote`, `runtester`, `zb2`, the hybrid
+    /// backends) passes it; the only `None` callers left are tests and the two
+    /// `q3` combat "keep-warm" sites, where an orbit timeout during strafing is a
+    /// normal combat state rather than a stuck signal.
     pub fn update(&mut self, position: Vec3, cm: Option<&CollisionModel>) -> bool {
         self.goal_abandoned = false;
 
@@ -742,39 +755,51 @@ impl NavigationDriver {
                     }
                     // Flat-wall check: if the waypoint is blocked by solid geometry
                     // (same floor level), replanning finds a better route rather than
-                    // force-advancing into an unreachable node.
-                    if let Some(cm) = cm {
-                        let wp_pos = self.nav_graph.nodes[wp_idx];
-                        let bot_pos = [position.x, position.y, position.z];
+                    // force-advancing into an unreachable node. The hull sweep is
+                    // computed ONCE and reused: `wall_blocked` drives this branch, and
+                    // the force-advance log below reports `cm_loaded` + `wall_blocked`
+                    // so an orbit timeout that did NOT replan is still interpretable —
+                    // `wall_blocked = None` means no collision model was passed (the
+                    // pre-T16 behaviour), `Some(false)` means the path was genuinely
+                    // clear. Without that pair, "did not replan" is indistinguishable
+                    // from "never looked", and a fleet smoke cannot tell a fix from
+                    // coincidence. (The raw `fraction` the old wall-blocked log carried
+                    // is dropped: `wall_blocked = Some(true)` already says it blocked,
+                    // and the two new fields are what make the negative case readable.)
+                    let bot_pos = [position.x, position.y, position.z];
+                    let wp_node = self.nav_graph.nodes[wp_idx];
+                    let wall_blocked = cm.map(|cm| {
                         let t =
-                            cm.trace(&bot_pos, &wp_pos, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
-                        if !t.startsolid && t.fraction < 0.9 {
-                            tracing::debug!(
-                                horiz,
-                                dz,
-                                fraction = t.fraction,
-                                waypoint = wp_idx,
-                                "orbit-timeout: wall blocks waypoint — replanning"
-                            );
-                            self.near_wp_ticks = 0;
-                            if !self.waypoint_blacklist.contains(&wp_idx) {
-                                self.waypoint_blacklist.push_back(wp_idx);
-                                if self.waypoint_blacklist.len() > GIVEUP_BLACKLIST_MAX {
-                                    self.waypoint_blacklist.pop_front();
-                                }
+                            cm.trace(&bot_pos, &wp_node, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
+                        !t.startsolid && t.fraction < 0.9
+                    });
+                    if wall_blocked == Some(true) {
+                        tracing::debug!(
+                            horiz,
+                            dz,
+                            waypoint = wp_idx,
+                            "orbit-timeout: wall blocks waypoint — replanning"
+                        );
+                        self.near_wp_ticks = 0;
+                        if !self.waypoint_blacklist.contains(&wp_idx) {
+                            self.waypoint_blacklist.push_back(wp_idx);
+                            if self.waypoint_blacklist.len() > GIVEUP_BLACKLIST_MAX {
+                                self.waypoint_blacklist.pop_front();
                             }
-                            self.current_path.clear();
-                            self.current_waypoint = None;
-                            self.last_goal_node = None;
-                            self.goal_age_ticks = 0;
-                            self.goal_abandoned = true;
-                            return false;
                         }
+                        self.current_path.clear();
+                        self.current_waypoint = None;
+                        self.last_goal_node = None;
+                        self.goal_age_ticks = 0;
+                        self.goal_abandoned = true;
+                        return false;
                     }
                     tracing::debug!(
                         horiz,
                         dz,
                         near_wp_ticks = self.near_wp_ticks,
+                        cm_loaded = cm.is_some(),
+                        wall_blocked = ?wall_blocked,
                         "orbit-timeout: force-advancing past waypoint"
                     );
                 }

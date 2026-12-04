@@ -284,7 +284,7 @@ impl<P: GoalPolicy> Q3Brain<P> {
         view: &crate::perception::Worldview,
         mv: &mut MovementIntent,
     ) {
-        nav.update(pos, None);
+        nav.update(pos, cm);
         nav.set_goal(goal, pos);
         if let Some(cm) = cm {
             nav.smooth_with_cm(cm, pos);
@@ -969,11 +969,20 @@ impl<P: GoalPolicy + Send> Brain for Q3Brain<P> {
                 match self.node {
                     Q3Node::BattleFight if enemy_visible => {
                         // Keep nav warm (a path to the enemy) for an instant chase if LOS drops.
+                        // `None` is deliberate (Plan 75 T16): this path is a keep-warm artifact,
+                        // not traversed, and an orbit timeout while strafing inside ORBIT_RADIUS
+                        // is a normal combat state, not a stuck signal — the wall check would
+                        // blacklist the battle-goal node on false positives and churn the
+                        // blacklist mid-fight. The real chase (LOS drops → FSM moves to
+                        // BattleChase) runs through `locomote`, which does pass `cm`.
                         nav.update(pos, None);
                         nav.set_goal(self.battle_goal(view), pos);
                         weapon_request = self.combat_drive(view, cm, pos, dt, false, &mut mv);
                     }
                     Q3Node::BattleRetreat if enemy_visible => {
+                        // `None` is deliberate, as in BattleFight above: keep-warm, not
+                        // traversed; an orbit timeout while backing away is not a stuck signal.
+                        // Plan 75 T16.
                         nav.update(pos, None);
                         let g = self
                             .policy
