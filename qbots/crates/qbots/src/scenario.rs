@@ -650,7 +650,7 @@ pub async fn run_scenario(
                     // Vendor contract (`conn.rs` drain_prints doc): a kick reason rides as
                     // `svc_print` and dies with the Conn — drain it BEFORE reporting, or
                     // the reason degrades from a diagnosis ("Server is full.") to a shrug.
-                    let reason = conn.drain_prints().into_iter().next_back();
+                    let reason = conn.drain_prints().pop().map(|p| p.text);
                     // Post-Active drops void the datapoint (the server ended our level
                     // from under a measured run); pre-Active drops stay SetupError.
                     if was_active {

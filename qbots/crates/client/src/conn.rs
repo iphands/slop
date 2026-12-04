@@ -27,6 +27,17 @@ use crate::{Netchan, Userinfo};
 /// Max `svc_print` lines buffered between ticks (oldest dropped past this).
 const PRINT_BUFFER_CAP: usize = 128;
 
+/// A buffered `svc_print` line with its severity level (`q2proto::PRINT_*`).
+/// The level is part of the wire event (`parse.rs` decodes it) and must survive
+/// buffering: consumers gate on it — every Q2 death message rides PRINT_MEDIUM
+/// (`game/player/client.c:495,586,608`) while join/leave broadcasts are
+/// PRINT_HIGH (`client.c:1749,2023`) and must not be read as deaths.
+#[derive(Debug)]
+pub struct PrintMsg {
+    pub level: u8,
+    pub text: String,
+}
+
 /// Copies of `clc_stringcmd "disconnect"` sent by [`Conn::disconnect`], each as its
 /// own netchan transmit (thus its own sequence). Vendor sends three
 /// (`cl_network.c:331-337`); UDP gives no delivery guarantee, and the server stops
@@ -106,8 +117,9 @@ pub struct Conn {
     pub frame: Option<Frame>,
     begin_queued: bool,
     /// Accumulated `svc_print` lines (obituaries, chat, MOTD) since the last
-    /// [`Conn::drain_prints`]. Capped so a print burst can't grow unbounded.
-    prints: Vec<String>,
+    /// [`Conn::drain_prints`], each kept with its severity level. Capped so a
+    /// print burst can't grow unbounded.
+    prints: Vec<PrintMsg>,
     /// Server's rejection message when [`ConnState::Rejected`] (e.g. `Server is full.`).
     /// `None` until a pre-netchan OOB `print` classifies the handshake as refused.
     pub reject_reason: Option<String>,
@@ -323,8 +335,8 @@ impl Conn {
                     }
                     // Other stufftext ("kick", "cmd startdlights", etc.) is ignored.
                 }
-                Ok(SvcEvent::Print { text, .. }) => {
-                    self.prints.push(text);
+                Ok(SvcEvent::Print { level, text }) => {
+                    self.prints.push(PrintMsg { level, text });
                     // Cap so a MOTD/chat burst between ticks can't grow this.
                     if self.prints.len() > PRINT_BUFFER_CAP {
                         let drop_n = self.prints.len() - PRINT_BUFFER_CAP;
@@ -619,8 +631,9 @@ impl Conn {
 
     /// Drain `svc_print` lines accumulated since the last call (obituaries, chat,
     /// MOTD). The brain feeds these to the danger heatmap (Plan 08 T1). Returns
-    /// the lines in arrival order; the buffer is cleared.
-    pub fn drain_prints(&mut self) -> Vec<String> {
+    /// the [`PrintMsg`]s (level + text) in arrival order; the buffer is cleared.
+    /// Callers that only want the text (e.g. a kick reason) map it out.
+    pub fn drain_prints(&mut self) -> Vec<PrintMsg> {
         std::mem::take(&mut self.prints)
     }
 

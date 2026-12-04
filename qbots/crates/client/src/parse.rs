@@ -274,6 +274,30 @@ mod tests {
     /// `U_NUMBER16`, so the number is a byte. The fields then follow in
     /// [`EntityState::read_delta`]'s read order: model, origin1, origin2, origin3.
     #[test]
+    fn parses_print_level_and_text() {
+        // opcode + level byte + string (`svc_print`, common.h:199 enum). The
+        // level is what lets consumers gate on death prints — it rides PRINT_MEDIUM
+        // (`shared.h:195`; deaths at `game/player/client.c:495,586,608`). Pin the
+        // wire byte against the named constant so brain's gate tests can use the
+        // names without re-declaring the value (a test-local alias would keep
+        // passing if prod drifted).
+        let mut w = Writer::new();
+        w.write_u8(SvcOp::Print.into());
+        w.write_u8(q2proto::PRINT_MEDIUM);
+        w.write_string("bot1 was railed by bot2\n");
+        let b = w.freeze();
+        let mut r = reader_of(&b);
+        match parse_message(&mut r).unwrap() {
+            SvcEvent::Print { level, text } => {
+                assert_eq!(level, q2proto::PRINT_MEDIUM);
+                assert_eq!(text, "bot1 was railed by bot2\n");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
     fn parses_spawnbaseline_as_a_full_state() {
         use q2proto::ops::{U_MODEL, U_ORIGIN1, U_ORIGIN2, U_ORIGIN3};
         let bits = U_MODEL | U_ORIGIN1 | U_ORIGIN2 | U_ORIGIN3;

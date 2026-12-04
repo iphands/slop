@@ -12,7 +12,10 @@
 //! - **Enemy presence** → popularity at each visible enemy's nearest node, and
 //!   a `name → last-known-node` cache that seeds obituary attribution.
 //! - **Obituary prints** → a named victim's death bumps their last-known node,
-//!   but only if we've *observed* them recently (T4 omniscience-creep guard).
+//!   but only if we've *observed* them recently (T4 omniscience-creep guard),
+//!   and only at PRINT_MEDIUM — the level every Q2 death message rides (T19;
+//!   join/leave broadcasts at PRINT_HIGH carry netnames and would
+//!   false-attribute a death).
 //!
 //! Composes with Plan 07 T3's tactical projectile dodge: that is frame-scale
 //! (dodge an imminent rocket); this is minute-scale (route around a kill-zone).
@@ -22,6 +25,7 @@ use std::sync::Arc;
 
 use client::parse::ConfigStrings;
 use glam::Vec3;
+use q2proto::PRINT_MEDIUM;
 use world::NavGraph;
 
 use crate::heatmap::Heatmap;
@@ -58,6 +62,16 @@ pub struct Obituary {
     pub victim: String,
     /// The player who killed them, if any (`None` = suicide/environment).
     pub killer: Option<String>,
+}
+
+/// True when a `svc_print` level can carry a death message. Every Q2 death
+/// broadcast rides PRINT_MEDIUM (`shared.h:194-197`;
+/// `game/player/client.c:495,586,608`); join/leave/spectator notices are
+/// PRINT_HIGH (`client.c:1518,1523,1749,1816,2023`) and level limits are
+/// PRINT_HIGH (`g_main.c:349,372`) — none of those are deaths. Equality, not
+/// `<=`: out-of-range levels (a mod sending 4+) are dropped, not admitted.
+pub fn is_death_print(level: u8) -> bool {
+    level == PRINT_MEDIUM
 }
 
 /// Parse a `svc_print` line into an [`Obituary`] given the set of known player
@@ -303,14 +317,39 @@ impl HeatmapObserver {
         }
     }
 
-    /// A server print, possibly an obituary. Attribute a named victim's death to
-    /// their last-known node — but only if we've *observed* them recently (T4:
-    /// we can't fear a place we've never located). Our own deaths are handled via
-    /// health (exact origin) in the brain tick, so self-victim prints are skipped
-    /// to avoid double-counting.
-    pub fn on_print(&mut self, text: &str, our_name: &str, frame: i32) {
+    /// A server print, possibly an obituary. `level` is the `svc_print` severity
+    /// (`q2proto::PRINT_*`); only PRINT_MEDIUM lines can be deaths
+    /// ([`is_death_print`]) — everything else returns at the gate. Attribute a
+    /// named victim's death to their last-known node — but only if we've
+    /// *observed* them recently (T4: we can't fear a place we've never located).
+    /// Our own deaths are handled via health (exact origin) in the brain tick, so
+    /// self-victim prints are skipped to avoid double-counting.
+    ///
+    /// Arg order is `(level, text, our_name, frame)` — `text` and `our_name` are
+    /// adjacent `&str`s and a transposition compiles, so keep the order in mind.
+    pub fn on_print(&mut self, level: u8, text: &str, our_name: &str, frame: i32) {
+        // Gate FIRST: most prints are not deaths (chat, MOTD, join/leave), and
+        // the parse path allocates (names Vec, hits Vec, Strings). Filtering
+        // before any of that keeps the common path allocation-free. Without the
+        // gate, a PRINT_HIGH "Foe entered the game" broadcast (client.c:1749) —
+        // netname at position 0 — false-attributes a death to the joiner's node.
+        if !is_death_print(level) {
+            tracing::debug!(
+                level,
+                text = %text.trim_end(),
+                "heatmap: non-death print level ignored"
+            );
+            return;
+        }
         let names: Vec<&str> = self.known_names.iter().map(String::as_str).collect();
         let Some(obit) = parse_obituary(text, &names) else {
+            // A death-level print that attributed no victim: no known name, or
+            // the victim-first prefix rule (unknown victim). Traceable so
+            // "why didn't this death register?" is answerable from a capture.
+            tracing::debug!(
+                text = %text.trim_end(),
+                "heatmap: death-level print attributed no victim"
+            );
             return;
         };
         if !our_name.is_empty() && obit.victim == our_name {
@@ -361,7 +400,7 @@ mod tests {
     use crate::perception::EntityClass;
     use client::parse::ConfigStrings;
     use glam::Vec3;
-    use q2proto::{EntityState, Frame, PlayerState};
+    use q2proto::{EntityState, Frame, PlayerState, PRINT_HIGH};
 
     // ---- parse_obituary (pure) ----
 
@@ -536,7 +575,7 @@ mod tests {
         assert!(obs.heatmap().popularity(2) > 0.0, "node 2 popular");
 
         // Obituary: Foe dies. Attributed to Foe's last-known node (2).
-        obs.on_print("Foe was railed by someone", "me", 100);
+        obs.on_print(PRINT_MEDIUM, "Foe was railed by someone", "me", 100);
         assert!(
             obs.heatmap().danger(2) > 0.0,
             "Foe's death bumps node 2 danger"
@@ -544,10 +583,45 @@ mod tests {
     }
 
     #[test]
+    fn on_print_ignores_non_death_print_levels() {
+        // The false-death bug: PRINT_HIGH join/leave broadcasts carry a netname
+        // at position 0 — "Foe entered the game" (client.c:1749), "Foe
+        // disconnected" (:2023) — and an ungated on_print reads them as
+        // obituaries, painting a death on every observed enemy's join/leave.
+        // Two observers because record_death is not reversible.
+        let cs = enemy_skin_configstrings(2, "Foe");
+        let view = view_with_enemy_at(Vec3::new(200.0, 0.0, 0.0));
+
+        // Positive control FIRST: this fixture must attribute a death print, or
+        // the zero below proves nothing (the T18 tautology lesson).
+        let mut obs = HeatmapObserver::new(tiny_graph(), "me");
+        obs.sample_presence(&view, &cs, 0.1, 100);
+        obs.on_print(PRINT_MEDIUM, "Foe was railed by someone", "me", 100);
+        assert!(obs.heatmap().danger(2) > 0.0, "death print attributes");
+
+        // client.c:1749 — a PRINT_HIGH join broadcast is NOT a death.
+        let mut obs2 = HeatmapObserver::new(tiny_graph(), "me");
+        obs2.sample_presence(&view, &cs, 0.1, 100);
+        obs2.on_print(PRINT_HIGH, "Foe entered the game\n", "me", 100);
+        assert_eq!(
+            obs2.heatmap().danger(2),
+            0.0,
+            "PRINT_HIGH join is not a death"
+        );
+
+        // Out-of-range levels are dropped too — the gate is equality, not `<=`
+        // (a mod sending level 4+ must not sneak a death past).
+        let mut obs3 = HeatmapObserver::new(tiny_graph(), "me");
+        obs3.sample_presence(&view, &cs, 0.1, 100);
+        obs3.on_print(9, "Foe was railed by someone", "me", 100);
+        assert_eq!(obs3.heatmap().danger(2), 0.0, "out-of-range level dropped");
+    }
+
+    #[test]
     fn obituary_ignores_unobserved_player() {
         // We've never seen "Stranger", so their death is a PVS-honest no-op.
         let mut obs = HeatmapObserver::new(tiny_graph(), "me");
-        obs.on_print("Stranger was railed by bot2", "me", 100);
+        obs.on_print(PRINT_MEDIUM, "Stranger was railed by bot2", "me", 100);
         for n in 0..3 {
             assert_eq!(obs.heatmap().danger(n), 0.0, "node {n} untouched");
         }
@@ -557,7 +631,7 @@ mod tests {
     fn obituary_ignores_self_victim() {
         // Self-death is handled via health; the obituary is a no-op here.
         let mut obs = HeatmapObserver::new(tiny_graph(), "me");
-        obs.on_print("me was railed by bot2", "me", 100);
+        obs.on_print(PRINT_MEDIUM, "me was railed by bot2", "me", 100);
         for n in 0..3 {
             assert_eq!(obs.heatmap().danger(n), 0.0, "node {n} untouched");
         }
@@ -581,7 +655,12 @@ mod tests {
             "fixture must resolve 'Foe' or the staleness assertion proves nothing"
         );
         // A death reported long after we last saw Foe → too stale to trust.
-        obs.on_print("Foe was railed by bot2", "me", 100 + PLAYER_NODE_TTL + 1);
+        obs.on_print(
+            PRINT_MEDIUM,
+            "Foe was railed by bot2",
+            "me",
+            100 + PLAYER_NODE_TTL + 1,
+        );
         assert_eq!(
             obs.heatmap().danger(2),
             0.0,

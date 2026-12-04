@@ -32,7 +32,10 @@ pub use error::DecodeError;
 pub use frame::{parse_frame, parse_packet_entities, Baselines, Frame, FrameRing};
 pub use infostring::InfoString;
 pub use oob::{is_oob, oob_payload, tokenize, write_oob, OOB_MARKER, OOB_PREFIX};
-pub use ops::{ClcOp, SvcOp, MAX_EDICTS, PROTOCOL_VERSION, UPDATE_BACKUP, UPDATE_MASK};
+pub use ops::{
+    ClcOp, SvcOp, MAX_EDICTS, PRINT_CHAT, PRINT_HIGH, PRINT_LOW, PRINT_MEDIUM, PROTOCOL_VERSION,
+    UPDATE_BACKUP, UPDATE_MASK,
+};
 pub use playerstate::{PlayerState, PmoveState, MAX_STATS, PM_FREEZE};
 pub use reader::Reader;
 pub use usercmd::{build_clc_move, parse_clc_move, Usercmd};

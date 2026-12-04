@@ -7,6 +7,8 @@
 //! - `PS_*` (line 243) — `player_state_t` delta bits.
 //! - `SND_*` (line 277) — `svc_sound` bits.
 //! - `U_*`  (line 291) — `entity_state_t` delta bits.
+//!
+//! Print severities live in `shared.h`, not `common.h` — see [`PRINT_LOW`].
 
 /// Q2 network protocol version (`common.h:185`).
 pub const PROTOCOL_VERSION: i32 = 34;
@@ -21,6 +23,18 @@ pub const UPDATE_MASK: usize = UPDATE_BACKUP - 1;
 /// it sees (`sv_init.c:44-58`). Used to bound [`crate::frame::Baselines`] against a
 /// malformed stream; see that type for why the bound is parity-exact.
 pub const MAX_EDICTS: i32 = 1024;
+
+/// `svc_print` severities (`common/header/shared.h:194-197`). The game module
+/// broadcasts every death message at PRINT_MEDIUM — environmental
+/// (`game/player/client.c:495`), attacker obituary (`:586`), suicide (`:608`) —
+/// while join/leave/spectator notices are PRINT_HIGH (`client.c:1518,1523,1749,
+/// 1816,2023`) and level limits are PRINT_HIGH (`game/g_main.c:349,372`). A
+/// consumer that wants deaths filters on PRINT_MEDIUM; the wire shape stays
+/// `u8` because a server/mod can send anything outside 0..=3.
+pub const PRINT_LOW: u8 = 0;
+pub const PRINT_MEDIUM: u8 = 1;
+pub const PRINT_HIGH: u8 = 2;
+pub const PRINT_CHAT: u8 = 3;
 
 // =============================== server → client ===============================
 

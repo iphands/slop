@@ -11,7 +11,7 @@ pub mod parse;
 pub mod send_timing;
 pub mod userinfo;
 
-pub use conn::{run, Conn, ConnState};
+pub use conn::{run, Conn, ConnState, PrintMsg};
 pub use netchan::Netchan;
 pub use parse::{
     parse_message, ConfigStrings, ServerData, SvcEvent, CS_MODELS, MAX_CONFIGSTRINGS, MAX_MODELS,

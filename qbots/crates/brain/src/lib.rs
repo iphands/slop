@@ -56,7 +56,8 @@ pub use nav::{NavGoal, NavigationDriver};
 pub use nav_mode::{DangerSource, Navigator};
 pub use navmesh_driver::NavmeshDriver;
 pub use observed::{
-    classify_env_death, parse_obituary, EnvDeath, HeatmapObserver, HeatmapSnapshot, Obituary,
+    classify_env_death, is_death_print, parse_obituary, EnvDeath, HeatmapObserver, HeatmapSnapshot,
+    Obituary,
 };
 pub use perception::{
     EntityClass, ModelTable, MotionTracker, PerceivedEntity, SelfState, Worldview,

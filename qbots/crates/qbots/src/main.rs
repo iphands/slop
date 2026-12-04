@@ -1200,8 +1200,8 @@ pub(crate) async fn bot_task(
                 if conn.state() == ConnState::Disconnected {
                     // Surface any buffered server prints — the drop reason (e.g.
                     // "Server restarted", rate-limit kicks) arrives as svc_print.
-                    for text in conn.drain_prints() {
-                        tracing::warn!(text = %text.trim_end(), "server print at disconnect");
+                    for p in conn.drain_prints() {
+                        tracing::warn!(text = %p.text.trim_end(), "server print at disconnect");
                     }
                     tracing::info!("disconnected");
                     return Ok(());
@@ -1774,10 +1774,17 @@ pub(crate) async fn bot_task(
                         // obituary — the wire carries no means-of-death, only the print —
                         // then hand the same lines to the heatmap observer below.
                         let prints = conn.drain_prints();
-                        for text in &prints {
+                        for p in &prints {
+                            let text = &p.text;
                             // Raw print visibility (debug): obituary grammar differs per
                             // server/mod — this is the lens for verifying classification.
                             tracing::debug!(text = %text.trim_end(), "svc_print");
+                            // NOTE: the print level is deliberately NOT gated here
+                            // (T19 scoped the PRINT_MEDIUM gate to the heatmap's
+                            // on_print). classify_env_death exact-matches vanilla
+                            // env-death strings ("%s %s." + a fixed message table),
+                            // so PRINT_HIGH join/leave lines cannot false-positive,
+                            // and env_suicides feeds no routing — stats only.
                             if let Some(kind) = brain::classify_env_death(text, name) {
                                 let at = last_alive_pos.unwrap_or_default();
                                 tracing::warn!(
@@ -1801,8 +1808,8 @@ pub(crate) async fn bot_task(
                             const HEATMAP_DT: f32 = 0.1; // 10 Hz client tick
                             obs.tick(HEATMAP_DT);
                             obs.sample_presence(&view, &cs, HEATMAP_DT, frame.serverframe);
-                            for text in &prints {
-                                obs.on_print(text, name, frame.serverframe);
+                            for p in &prints {
+                                obs.on_print(p.level, &p.text, name, frame.serverframe);
                             }
                             let (w_danger, w_pop) = brain.heatmap_weights();
                             let mut overlay = obs.cost_overlay(w_danger, w_pop);
