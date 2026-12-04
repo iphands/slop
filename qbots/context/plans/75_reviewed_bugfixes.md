@@ -5,6 +5,19 @@
 > **Depends on**: N/A (touches code shipped by Plans 03, 08, 14, 53, 64, 65, 74 — all done)
 > **Goal**: Land the bug fixes that survived the 2026-12-04 code review, in an order where each routing or perception change is measured before the next one lands.
 > **Agent**: implementation agent (ralph-loop); live tasks (T4, T9, T17) need the human's go-ahead
+> **Revised**: 2026-12-04 (pre-T1; its own commit, never an amend) — running the gate falsified
+> two entries below. `rust-toolchain.toml` pins `channel = "stable"`, **not** a version, and it
+> resolves here to cargo/rustc/clippy **1.100.1** (2026-11-25), not the 1.98.1 the "Gate is green
+> today" Key Fact cites. On 1.100.1 `clippy --all-targets --all-features -- -D warnings` fails on
+> two lints: `manual_range_contains` (`q2proto/src/frame.rs:132`, introduced by T1) and
+> `needless_range_loop` (`q2proto/src/playerstate.rs:142`, pre-existing at HEAD, byte-identical per
+> `git show HEAD:`). The second is cleared behaviour-preservingly in `a3ca74417`; the first is fixed
+> inside T1. RULES Rule A forbids marking a task done while warnings are outstanding, and W1 is
+> gated on `just all` after T4 — so a red gate at T1 reddened all 27 tasks, making this the
+> critical path rather than hygiene. **Treat every gate claim in this plan as toolchain-dependent:**
+> a "green" measured on a toolchain other than the one `rust-toolchain.toml` pins is not green.
+> Same drift class as `completed/72_jev_decision_brain_tracker.md:239-243` (clippy 0.1.98, cleared
+> in `8acd93bf4` before Plan 72's T6).
 
 > **Before writing any code, re-read `context/plans/RULES.md` in full.**
 > For historical context, completed plans live in `context/plans/completed/`.
@@ -163,9 +176,14 @@ ordering between them and spread one cache-version story over three trackers.
 
 Checked 2026-12-04 by reading the cited lines unless marked otherwise.
 
-- **Gate is green today.** `cargo fmt --check` clean, `cargo test --workspace` 722 passed,
-  `cargo clippy --all-targets --all-features -- -D warnings` exit 0 from a clean target dir
-  (cargo 1.98.1). Run 2026-12-04.
+- **Gate is green — re-measured at T1, and the original measurement did not reproduce.**
+  `cargo fmt --check` clean, `cargo test --workspace` **729 passed / 0 failed**,
+  `cargo clippy --all-targets --all-features -- -D warnings` exit 0, `cargo build` exit 0 —
+  on **rustc/clippy 1.100.1 (2026-11-25)**, which is what `rust-toolchain.toml` resolves to.
+  Run 2026-12-04, during T1. The original bullet claimed the same result on cargo **1.98.1**;
+  that toolchain is not installed here, and on 1.100.1 the claim was false — clippy flagged two
+  lints (see `> **Revised**:` above). 722 was the count before T1's 7 new tests. **Always stamp a
+  gate result with the toolchain it ran on.**
 - **Baselines**: `MAX_EDICTS` is 1024 (`shared.h:185`). The server passes `NULL` as the delta
   source when `newnum >= sv.numbaselines` (`sv_entities.c:112`), so "no baseline → decode from
   zero" stays correct for those.
@@ -206,7 +224,11 @@ not redo them.
   from the frame we acked (`sv_user.c:686-690`, `sv_entities.c:406-422`) and we only ack frames
   we stored (`conn.rs:346-347`). Lose frame N and N+1 arrives as a delta from N−1, which we
   hold. The missing `-1` ack when `!valid` is a parity gap with no known trigger — a follow-up.
-- **"The clippy gate is red."** It exits 0 here (see Key Facts).
+- ~~**"The clippy gate is red."** It exits 0 here (see Key Facts).~~ **This rejection was itself
+  wrong — do not act on it.** On the toolchain `rust-toolchain.toml` pins (1.100.1) the gate WAS
+  red on arrival: `needless_range_loop` at `q2proto/src/playerstate.rs:142`, pre-existing at HEAD
+  and byte-identical there. Cleared behaviour-preservingly in `a3ca74417`; green since. Re-measure
+  and stamp the toolchain rather than trusting either the strike or this line (Key Facts).
 - **"Re-baseline the movement band because `farthest_reachable_spawn` falsely reports Reached."**
   The fallback returns the bot's own position (`scenario.rs:1034-1037`) but has never fired:
   *(audit)* across 6,861 archived runs the fastest `reached=1` is 3.12 s.
