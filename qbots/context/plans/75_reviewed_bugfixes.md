@@ -1604,7 +1604,15 @@ Real, lower value, or needing a decision. Each was checked in the review.
       `chaosctf_fury`, which is **vendor parity, not a gap** (`CM_RecursiveHullCheck` applies the
       same gate). So the fix is real, map-dependent, and not a no-op. Gate: `just all` exit **0**,
       **754 passed / 0 failed**, zero code lints, on all five commits. Tracker Evidence.
-- [ ] T8: 8/8 maps generate, zero connectivity warnings, counts recorded
+- [x] T8: 8/8 maps generate, zero connectivity warnings, counts recorded
+      — **8/8 ok, 0 err**, and `in_largest == total_spawns` on every map, so the stop condition
+      never triggered. A real pre-T6 A/B was run from a throwaway worktree at `b37956aa2` (the
+      direct parent of T6): the world-crate delta across it is **exactly T6 + T7**, four commits,
+      nothing else — T8 is logging-only and T10–T13 are brain-side. Nodes **−3.3%**, edges
+      **−8.8%**, spawn connectivity **identical on all 8**. Both "Expected observation" numbers
+      are wrong; see the Evidence row. Table is now `just mapcache 2>&1 | grep 'ROW '`.
+      A reviewer's jump-edge **orientation** finding was checked and **not filed** — it is
+      structurally unreachable; see Deviations for the proof.
 - [ ] T9: prediction committed before the run; `effective R/C` recorded
 - [x] T10: 45° target → 45° pitch; GL lobs up at range; the rewritten tests named in the commit
       — `MAX_VIEW_PITCH_DEG = 89` (`pmove.c:1260-1266`), `pitch - lob`, and 45° up survives at

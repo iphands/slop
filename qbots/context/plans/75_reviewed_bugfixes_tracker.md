@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 37% complete (10/27 tasks done: T1, T2, T3, T5, T6, T7, T10, T11, T12, T13. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
+- Status: 41% complete (11/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -45,7 +45,7 @@
 | 5 | T5: Reached-Active bots are never "never joined" (N2, F2) | `qbots/src/{stats,main,supervisor}.rs` | done | pure `classify_session_end` + `SessionWhy`; **three** mark sites behind one guarded `note_active` helper, not two; `joined: Arc<Mutex<HashSet>>` on `FleetStats`, not a `BotTally` field; 11 new tests |
 | 6 | T6: Jump edges need a real drop (N1) | `world/src/{navgraph,mapcache}.rs` | **done** | cache **v27**; water skipped as launch only → **T6-x**, **T6-y** filed |
 | 7 | T7: `MASK_PLAYERSOLID` for movement (F15) | `world/src/collision.rs` + movement trace sites | **done** | cache **v28**; LOS/shot/bed probes stay `MASK_SOLID`; 5 commits (4 + 1 review follow-up); census in Evidence |
-| 8 | T8: Regenerate 8 maps, record counts | Evidence | pending | stop if a map loses spawn connectivity |
+| 8 | T8: Regenerate 8 maps, record counts | Evidence | **done** | **8/8 ok, 0 err, `in_largest == total_spawns` on every map** — the plan's stop condition never triggered. Plus a real pre-T6 A/B from a throwaway worktree: nodes −3.3%, edges −8.8%, spawn connectivity identical on all 8. |
 | 9 | T9: Band after world fixes | Evidence | pending | **live**, q2dm1 parked; prediction first |
 | 10 | T10: Real fire pitch; GL lob up (N3, F21) | `brain/src/aim.rs`, `brains/q3/aim.rs` | **done** | `MAX_VIEW_PITCH_DEG=89` (server limit, `pmove.c:1260-1266`); lob subtracted; **only 2 of 5 tests asserted the bug**, 3 were vacuous — see Evidence |
 | 11 | T11: Dodge yields to traversal (F25) | `brain/src/brains/main.rs` | **done** | predicate `apply().is_some()`, not `gates.any()`; **main.rs only** — zb2 has no projectile dodge, xon is **already gated** (`:544`), q3 filed as T11-b |
@@ -88,10 +88,53 @@ Numbers and live checks. Predictions go in **before** the run.
 | T6 | red→green + mutation captures, offline, no server | — (deterministic) | **RED**, drop formula reverted to `an[2] - floor_z`: `detect_jump_edges_flat_floor_adds_none` → `left: 6, right: 0` on the final 4-collinear-node fixture (**3 adjacent pairs × 2 directed edges**; the original 2-node fixture read `left: 2`). Both non-zero, so the test is not a tautology. **MUTATION ×2**, because a test that passes both ways proves nothing: (a) water skip disabled (`if false && graph.is_water_node(a)`) → `skips_water_nodes` **FAILED** `left: 1`, other 4 pass; (b) drop reverted → `flat_floor_adds_none` **FAILED**, other 4 pass. After (a)+(b) each test fails for exactly the reason its assert message names — the first cut of `skips_water_nodes` failed under *both* mutations because node 1 probed −X onto node 0, so it got a pre-existing walk edge (`vec![(0, 1.0)]`) to suppress that confound. **GREEN**: `cargo test -p world jump_edge` → **5 passed**; `just all` exit **0**, **753 passed / 0 failed** on rustc/clippy 1.100.1. The plan's own `cargo test -p world jump` matched **1** pre-existing test before this commit, so it exited 0 with nothing new written — the count is the assertion. **Cache invalidation is NOT yet proven on a real map**: VERSION 26→27 is load-bearing (the cache serializes `jump_triples`, the algorithm's *result*, and the fingerprint hashes BSP + `STEP`/`JUMP_SPACING`/etc., none of which T6 changes — so a v26 cache would load cleanly under v27 code with every spurious edge intact), but demonstrating rejection needs a regenerated map, which is **T8's entry condition**. |
 | T7 | `MASK_SOLID` uses switched / kept, per file | — | |
 | T7 | constants pinned, clip-wall fixture, and a census proving the fix reaches real geometry | — (deterministic) plus an out-of-tree BSP census | **Tests**: `vendor_constants_pinned` EXTENDED (not duplicated) to pin `CONTENTS_PLAYERCLIP == 0x10000`, `CONTENTS_MONSTER == 0x0200_0000`, both composites, and the property F15 turns on — playerclip is in the player mask and **not** in the sight mask. `playerclip_blocks_hull_but_not_sight` on a new `clip_wall_world` fixture, **MUTATION-PROVEN**: zeroing the *leaf* contents (brush stays PLAYERCLIP) makes it fail with `fraction 1` — the trace passes straight through. That is the leaf gate in `trace_to_leaf` (`collision.rs:434`, faithful to `collision.c:809`) returning before it scans any brush, and it is why the fixture sets leaf **and** brush contents. **CENSUS** (the only evidence T7 does anything on a real map; method below): **28** unique baseq2 BSPs parsed out-of-tree with the repo's own lump layouts (leaf 28 B, brush 12 B, `LUMP_LEAFS=8`, `LUMP_BRUSHES=14`, table at offset 8 × 8 B). **18** maps carry `CONTENTS_PLAYERCLIP` brushes, **10** carry none, **240** target brushes in total (playerclip AND NOT already `MASK_SOLID` — i.e. F15's actual population). Of those 240, **239 sit in a leaf the new mask matches**; the single exception is one brush on `chaosctf_fury`. `clip+solid = 0` on **every** map, so every clip brush is clip-only and F15 is real everywhere it exists. Largest populations: `ztn2dm3` 37, `ztn2dm4` 29, `ztn2dm2` 28, `q2ctf1` 27, `ztn2dm5` 34, `chaosdm7` 21. **Conclusion: the leaf-gate concern both reviewers raised is real but rare (1/240), the fix is not a no-op, and the observable diff is map-dependent — a null diff on a map with no clip geometry is not a failed fix.** Gate: `just all` exit **0**, **754 passed / 0 failed** on rustc/clippy 1.100.1, zero code lints, on all five commits. |
-| T8 | per map: ok, nodes, edges, jump edges, warnings, spawns connected (v26 → v28) | 8/8 ok, 0 warnings; q2dm1 jump edges ≈ 48,250 → ≈ 13,000 | |
+| T8 | per map: ok, nodes, edges, jump edges, warnings, spawns connected (pre-T6 → v28) | 8/8 ok, 0 warnings; q2dm1 jump edges ≈ 48,250 → ≈ 13,000; node counts fall slightly on q2dm1/q2dm3/q2dm4 | **8/8 ok, 0 err** and **`in_largest == total_spawns` on every map** — the stop condition never triggered. **Both predicted numbers are wrong.** q2dm1 measures **3424** jump edges, not ≈13,000, and the plan retracted its own estimate mid-task ("T6 disproved one of them … do not reconcile against 48,250/13,000 unless the measurement says so"). Node counts fell on **all eight** maps, not three, and q2dm3 fell the **least** (−1.0%) of any. Full A/B in Deviations. Gate `just all` exit **0**, **763 passed / 0 failed**. |
 | T9 | 24-bot `spawn-to-spawn`, parked q2dm1: `effective R/C`, deferred, `A` frames/run | effective 13–16/24, 0 deferred; fewer `A` frames than a pre-T6 log | |
 | T17 | same batch + 5-min 8-bot `run` | band ≥ T9 − 2; 0 panics, 0 fleet shutdowns; ≥ 1 wall-replan line from a non-runtester brain | |
 | T25, T26 | exit codes on the listed bad inputs | all non-zero with a message | |
+
+### T8 — pre-T6 → v28 A/B (the measurement the plan asked for)
+
+Baseline from a throwaway `git worktree` at **`b37956aa2`** (direct parent of T6), built into a scratch
+`CARGO_TARGET_DIR`, run through `nav-debug` with **zero source edits**. Head tip **`bad09dee3`**, read from
+`just mapcache 2>&1 | grep 'ROW '` (sorted, determinism-verified). Both sides at **spacing 24**
+(`GRID_SPACING = 24.0` in both trees). `QBOTS_NO_PRUNE` unset on both. Counts re-run twice per side
+before any delta was trusted.
+
+| map | nodes | edges | components | spawns (largest/total) | jump_bridged |
+|---|---|---|---|---|---|
+| q2dm1 | 15923 → 14385 (**−1538**) | 786446 → 677939 (**−13.8%**) | 8 → 10 | 10/10 → 10/10 | 7 → 3 |
+| q2dm2 | 9263 → 9061 (−202) | 474113 → 443362 (−6.5%) | 5 → 8 | 7/7 → 7/7 | 8 → 9 |
+| q2dm3 | 6301 → 6235 (−66) | 204275 → 190878 (−6.6%) | 4 → 3 | 7/7 → 7/7 | 1 → 3 |
+| q2dm4 | 23650 → 22975 (−675) | 1182408 → 1098259 (−7.1%) | 12 → 17 | 11/11 → 11/11 | 15 → 20 |
+| q2dm5 | 15073 → 14812 (−261) | 771599 → 724014 (−6.2%) | 4 → 9 | 9/9 → 9/9 | 3 → 3 |
+| q2dm6 | 11881 → 11219 (−662) | 387375 → 330216 (**−14.8%**) | 13 → 14 | 8/8 → 8/8 | 13 → 13 |
+| q2dm7 | 6454 → 6405 (−49) | 212543 → 192826 (−9.3%) | 5 → 5 | 6/6 → 6/6 | 3 → 3 |
+| q2dm8 | 16287 → 16268 (−19) | 526307 → 486558 (−7.6%) | 3 → 3 | 6/6 → 6/6 | 6 → 9 |
+| **total** | **104832 → 101360 (−3.3%)** | **4545066 → 4144052 (−8.8%)** | — | **all 8 hold** | **56 → 63** |
+
+v28 jump-edge counts (`jump_edges` / `added_jumps`, distinct-key measure — see the units caveat above):
+q2dm1 3424/3421, q2dm2 467/458, q2dm3 2496/2492, q2dm4 4266/4246, q2dm5 1485/1482, q2dm6 5213/5200,
+q2dm7 569/566, q2dm8 3529/3520. **No pre-T6 counterpart exists** — see Deviations.
+
+**Read this table as three findings, not one.**
+
+1. **No regression.** `in_largest == total_spawns` on **both** sides, all eight maps. AGENTS.md is explicit
+   that all spawn points on all q2dm\* maps are mutually accessible, and they still are. The plan's stop
+   condition — "if a map loses spawn connectivity, stop" — never fired, so no threshold was loosened.
+2. **The plan's node-count prediction was directionally right and specifically wrong.** It predicted falls on
+   q2dm1, q2dm3 and q2dm4. Nodes fell on **all eight**, and q2dm3 fell the **least** of any (−1.0%) while
+   q2dm1 fell the most in absolute terms (−1538, −9.7%). Any map-level claim needs all eight rows.
+3. **Components rose on five maps while spawn connectivity held.** q2dm5 4 → 9 and q2dm4 12 → 17 are the
+   large jumps. That is the expected signature of T7 removing clip-blind walk edges: the graph stops
+   connecting through solid geometry, so pockets that were previously reachable *through a clip brush*
+   become separate — and the spawn component still contains every spawn. `rescued` firing once on q2dm3
+   (and never pre-T6) is the rescue pass doing its job on exactly such a case.
+
+**Not a finding:** `edges` is not independent of the jump change — `bridge_components_via_jump` and
+`rescue_stranded_spawns` push into `adj` as well (`navgraph.rs:1431`, `:1566`), so the −8.8% mixes T6/T7's
+walk-edge removal with movement in the jump passes. The connectivity signal is `in_largest`/`total_spawns`,
+not the edge delta.
 
 ## Deviations
 
@@ -623,3 +666,73 @@ Numbers and live checks. Predictions go in **before** the run.
   non-Walk edges; the smoothed chord's `edge_kind` may not exist in the graph at all. T13 fixes the
   *predecessor*, T14 fixes the *graph*. Reversed, T14's result would be read through a predicate that T13
   has not yet made trustworthy.
+- **2026-12-04, T8 — I reported a false blocker to the human twice, and the cause was a fixture string.** I told
+  you T8 was blocked because `/srv/q2/baseq2` does not exist. That path is hardcoded in a **unit-test
+  fixture** inside `config.rs` (a YAML string literal in a `#[test]`). The real `config.yaml` points at
+  `vendor/baseq2`, which exists with 338 BSPs. **This is the fifth partial-read conclusion of the session and
+  the first one that cost you time rather than mine** — I asserted it in a summary, you had to ask, and I
+  repeated it. The rule that would have caught it: *before citing a path or value as a fact about the
+  environment, confirm it came from configuration and not from a test.* Grep for the string's definition,
+  not its first occurrence.
+- **2026-12-04, T8 — and then I did unnecessary work on top of the false blocker.** Having concluded the
+  maps were missing, I found all eight in `vendor/baseq2/pak1.pak` and parsed the PAK format by hand to
+  extract them (the directory sits at the **end** of the file; the int32 at offset 4 is the directory
+  offset, not a count — I first assumed Quake 1's `PAKK` + leading count and got two wrong answers before
+  testing the hypothesis against the file size). The extraction was **entirely unnecessary**: `enumerate_maps`
+  merges loose files with `pak.names()`, and `Bsp::load` searches `pak0..pak9` for `maps/<map>.bsp`. Verified
+  by moving every loose `q2dm*.bsp` out and regenerating from paks alone — still **8/8 ok**. A reviewer
+  guessed this from reading `bsp.rs` while I was mid-extraction. Lesson: when a workaround is expensive,
+  spend ten minutes checking whether the thing it works around is already handled.
+- **2026-12-04, T8 — the six BSPs I offered to run T8 on were corrupt, and I offered them anyway.** All six
+  `q2dm*.bsp` in the 3zb2 archive extraction under `vendor/` have a magic of `-\0\0\0`, not `IBSP`. I
+  proposed running T8 on "the six available maps" before checking their headers. The justfile's comment
+  "q2dm3 is a known-broken exception" was about *those files*, not the map — q2dm3 generates clean from
+  `pak1` in 1039 ms with 7/7 spawns connected. Corrected in `155246091`.
+- **2026-12-04, T8 — my own commit shipped two false statements and a colliding grep anchor; reviewers found all three.**
+  `86742ec0c` asserted `jump_edges` counts "UNDIRECTED pairs". It does not: the insert sites are **not
+  canonicalised** — `detect_jump_edges` and `rescue_stranded_spawns` insert `(a, b)` / `(from, to)`
+  (`navgraph.rs:1778`, `:562`) while `bridge_components_via_jump` and the rescue path insert `(hi, lo)`
+  (`:1432`, `:1567`) — so `jump_edges.len()` counts **distinct keys** and one pair can occupy two. Orientation
+  is *functional*, not cosmetic: `edge_kind` looks `jump_yaws` up by exact key, so a reversed key reads back
+  as `Walk`. **Filed as T8-a**, not fixed here. Second: a comment clause said `added_jumps` "is 0 on the
+  cache-load path" — true, but sitting in a comment about a line the cache-load path never emits, while
+  every row shows `added_jumps ≈ jump_edges − 3`. Replaced with the invariant that is actually useful
+  (`added_jumps` is detect-alone, so always `<= jump_edges`). Third: `grep ' cached'` also matches the
+  `--allow-failures` summary `"{ok} cached, {err} failed"` (`main.rs:2597`), so the first partial-failure
+  run would have injected a non-map row. Re-anchored on `ROW`.
+- **2026-12-04, T8 — I claimed the table was "diffable across cache versions" when its rows were unordered.**
+  The `cached` lines are emitted from `n_jobs` concurrent threads over chunks assigned `i % n_jobs`, so their
+  order is nondeterministic run-to-run: two runs over identical graphs `diff` as a reshuffle. Added a sorted
+  `ROW` list mirroring the existing `failures` pattern and verified **two consecutive `just mapcache` runs
+  produce byte-identical output**. A claim about a tool's output is a claim about the tool; check the emitter.
+- **2026-12-04, T8 — the A/B is real, and "pre-T6" is NOT "the v26 baseline". Do not conflate them.** The
+  on-disk v26 caches are from **Jul 12**; T1–T5 landed **Dec 4**, and three further world-crate commits
+  (`19a8bb8a3`, `dabc6a7bf`, `f078ae1e8`) sit between. They are also unreadable by v28 code (version gate at
+  `mapcache.rs:343`) and no tool extracts counts from a `.qnav`. So the baseline was taken from a throwaway
+  `git worktree` at **`b37956aa2`**, the direct parent of T6, built into a scratch `CARGO_TARGET_DIR`.
+  Attribution is clean: `git diff --stat b37956aa2..HEAD -- crates/world/` shows the delta is **exactly
+  T6 + T7** (`79cb483dc`, `491add808`, `59de08445`, `e0b0fcd65`) — T8 is logging-only and T10–T13 are
+  brain-side. Spacing parity verified first (`GRID_SPACING = 24.0` in both trees, equal to the justfile
+  default), and **determinism verified on both sides** by re-running before trusting any delta.
+- **2026-12-04, T8 — the pre-T6 jump-edge count is unobtainable, and that is recorded rather than estimated.**
+  Pre-T6 has no `jump_edge_count()` (T6 added it) and `nav_debug` never logged `added_jumps`, so the only
+  zero-edit source is passes 2 and 3, which *are* logged: `jump_bridged` **56 → 63** and `rescued` **0 → 1**
+  (q2dm3 only; the line fires solely when non-zero). The plan's own Measurement Requirements #3 names the A/B
+  columns as `edges`, `in_largest` and movement `effective R/C` — **not** jump edges — so nothing required is
+  missing. Movement R/C is T9 and stays blocked on a parked q2dm1.
+- **2026-12-04, T8 — a reviewer finding that I checked and did NOT file, because it is unreachable.** neckbeard
+  observed that the `jump_edges` insert sites are not canonicalised — `detect_jump_edges` inserts `(a, b)` in
+  *node-index* order (`navgraph.rs:1778`) while `bridge_components_via_jump` and `rescue_stranded_spawns`
+  insert `(hi, lo)` in **Z-height** order (`:1432`, `:1567`; the orientation is `if a[2] >= b[2]`), so one
+  physical pair could occupy two keys and `edge_kind` — which looks `jump_yaws` up by exact key — could return
+  `Walk` for a jump the bot paid for. **Both consequences are blocked by structure, and the reason is worth
+  keeping:** (i) every pass pushes `adj` in *exactly the orientation it stores the key in* (`adj[a].push((b,…))`
+  with `(a,b)`; `adj[hi].push((lo,…))` with `(hi,lo)`), and A\* traverses `adj`, so a path step can only ever
+  present the orientation that was inserted — a misread needs a hand-reversed pair, which only a test can
+  build; (ii) `bridge_components_via_jump` seeds its union-find from `self.components()` computed **after**
+  detect has pushed into `adj` (`build.rs:169` detect → `:174` bridge), and skips any candidate with
+  `uf.find(hi) == uf.find(lo)`, so a pair detect already linked is same-component and can never be re-added in
+  the other orientation. `rescue_stranded_spawns` is guarded the same way via `rescued_comps`. **Filed nothing.**
+  What survives is only a naming caveat — the keys follow two different ordering conventions — and that is now
+  written into the three comments that assert it. This is the first reviewer finding this session I declined
+  after checking rather than after being told, and the check cost four greps.

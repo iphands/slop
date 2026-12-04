@@ -1772,3 +1772,42 @@ Park the map (`timelimit 0`) for comparisons, log the map on every journal line,
 
 ## Sources
 - qbots: context/plans/completed/74_jev_pickup_objective_tracker.md (Rounds X1–X3, B2, B6)
+
+# "T8 is blocked — the maps don't exist": a test fixture string mistaken for configuration
+
+## Problem
+
+Plan 75 T8 (regenerate the eight q2dm map caches) read as blocked, twice, and was reported to the
+human as blocked twice. The stated reason — `/srv/q2/baseq2` does not exist from this environment —
+came from **grep'ing for the string `baseq2` and quoting the first hit**. That hit was a YAML string
+literal inside a `#[test]` in `crates/qbots/src/config.rs`; it is fixture data, not configuration.
+The real `config.yaml` points `paths.baseq2` at `vendor/baseq2`, a directory that exists and holds
+338 BSPs. A second, smaller version of the same error followed: having concluded the stock q2dm
+maps were missing, I hand-parsed the PAK format to extract all eight out of `pak1.pak` — work that
+was **entirely unnecessary**, because the loader already searches archives.
+
+Two traps inside that. (1) The Q2 PAK directory sits at the **end** of the file: the int32 at offset 4
+is the *directory offset*, not an entry count, and the magic is `PACK`, not Quake 1's `PAKK`. Reading
+it as a count yields a number close to the file size and no entries. (2) The six `q2dm*.bsp` files in
+the 3zb2 archive extraction under `vendor/` are **corrupt** — magic `-\0\0\0`, not `IBSP` — so a
+"some maps are available" inventory taken from there is worse than none.
+
+## Fix
+
+Before citing a path or value as a fact about the environment, confirm it came from **configuration**
+and not from a test: find the string's *definition*, not its first occurrence. Here, `config.yaml`
+(the live config) versus `config.rs`'s test literal.
+
+And before building an expensive workaround, check whether the thing it works around is already
+handled. `enumerate_maps` merges loose `maps/*.bsp` with `pak.names()` over `pak0..pak9`, and
+`Bsp::load` searches `pak0..pak9` for `maps/<map>.bsp` — so **loose BSPs are never required**. The
+stock deathmatch maps live in `pak1.pak` (the expansion pak, not `pak0`). Dropping a Quake II
+install's `baseq2/pak*.pak` into `paths.baseq2` is the whole setup. Verified by removing every loose
+`q2dm*.bsp` and regenerating from paks alone: still 8/8 ok. `config.example.yaml` already said
+"loose files *and* inside pak0..pak9 archives"; the operator-facing version now also sits in the
+`justfile` next to `mapcache`, because that is adjacent to the "no maps matched the glob pattern"
+error a misconfigured `baseq2` actually produces.
+
+## Sources
+- qbots: crates/qbots/src/config.rs (test fixture), config.yaml, crates/world/src/bsp.rs (`Bsp::load`), crates/qbots/src/main.rs (`enumerate_maps`)
+- qbots: context/plans/75_reviewed_bugfixes_tracker.md (T8 Deviations, 2026-12-04)
