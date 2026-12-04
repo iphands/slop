@@ -1633,7 +1633,12 @@ Real, lower value, or needing a decision. Each was checked in the review.
       Filed **T12-a** (score not comparable across kinds), **T12-b** (the "no cheap oracle" premise is
       false — `PMF_ON_GROUND` already exists), **T12-c** (close-grenade open question), **T12-d** (new
       "stands still" state).
-- [ ] T13: first edge of a fresh plan reports its real kind
+- [x] T13: first edge of a fresh plan reports its real kind
+      — **four** stale sites, not the one the plan named. One `reanchor_prev()` helper; the
+      `filter(|&i| i > 0)` is load-bearing for the single-node branch. `distilled.md` and a
+      `segment.rs` comment both asserted the old timing as a gotcha and are updated.
+      **Mutation-proven**: removing the `commit_path` reanchor fails exactly the two jump tests,
+      12 pass including the teleport gate. Gate: `just all` exit **0**, **763 passed / 0 failed**.
 - [ ] T14: both ends of a non-walk edge survive smoothing
 - [ ] T15: blacklisted edge avoided with an overlay set; blacklist capped; not cleared on goal-reached
 - [ ] T16: no `update(pos, None)` left in `crates/brain/src/brains` outside tests

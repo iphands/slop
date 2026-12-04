@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 33% complete (9/27 tasks done: T1, T2, T3, T5, T6, T7, T10, T11, T12. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
+- Status: 37% complete (10/27 tasks done: T1, T2, T3, T5, T6, T7, T10, T11, T12, T13. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -50,7 +50,7 @@
 | 10 | T10: Real fire pitch; GL lob up (N3, F21) | `brain/src/aim.rs`, `brains/q3/aim.rs` | **done** | `MAX_VIEW_PITCH_DEG=89` (server limit, `pmove.c:1260-1266`); lob subtracted; **only 2 of 5 tests asserted the bug**, 3 were vacuous — see Evidence |
 | 11 | T11: Dodge yields to traversal (F25) | `brain/src/brains/main.rs` | **done** | predicate `apply().is_some()`, not `gates.any()`; **main.rs only** — zb2 has no projectile dodge, xon is **already gated** (`:544`), q3 filed as T11-b |
 | 12 | T12: Only rockets trigger the dodge jump (F26) | `brain/src/danger.rs` | **done** | rule is `rocket_in_play`, **not** the plan's "winning threat" (the argmax compares across different maxima, 300 vs 256); `DodgeAction` carries `rocket_in_play` so the log can name the threat |
-| 13 | T13: `prev_waypoint` reset with the path (N5, F19) | `brain/src/nav.rs` | pending | `commit_path`, `force_replan`, `smooth_with_cm` |
+| 13 | T13: `prev_waypoint` reset with the path (N5, F19) | `brain/src/nav.rs` | **done** | **four** stale sites, not one (the plan named one): `commit_path`, `smooth_with_cm` (both branches), `force_replan`, and the fell-off-ledge skip `:625` found in review. One `reanchor_prev()` helper. `smooth_with_cm` fixed but **untested** — see Evidence |
 | 14 | T14: Smoothing keeps non-walk edge ends (F44c) | `world/src/navgraph.rs` | pending | no cache bump (runtime only) |
 | 15 | T15: Edge blacklist under overlay, capped (F16) | `brain/src/nav.rs`, `world/src/navgraph.rs` | pending | no clear on goal-reached |
 | 16 | T16: `nav.update(pos, cm)` in main/q3/xon (N8) | `brains/{main.rs,q3/mod.rs,xon/mod.rs}` | pending | 5 call sites |
@@ -586,3 +586,40 @@ Numbers and live checks. Predictions go in **before** the run.
   a jump's apex), T12-c (open question on close-range grenades, unmeasurable until Bug 8/N7 revives the
   obituary path), T12-d (a new reachable "stands perfectly still" state). None are F26; each is its own
   task or a decision.
+- **2026-12-04, T13 — I reported a finding to the human that was not one, and a reviewer caught it.** I
+  told you the plan was "wrong three times" because `force_replan` and `smooth_with_cm` do not touch
+  `prev_waypoint`. The section I read is titled **"What to do"** — those clauses are a *list of fixes to
+  make*, not a description of current behaviour. I read them as descriptions, found two that did not match
+  the code, and reported a plan defect. **That is the fourth partial-read conclusion this session** (the
+  Eraser source, xon's dodge gate, this, and earlier a test census). The first two I caught by checking;
+  this one only a reviewer did. The rule that would have caught it: **before calling a document wrong,
+  establish what kind of document it is.** A "What to do" section prescribes; it does not describe.
+- **2026-12-04, T13 — `edge_kind` returning `Walk` for any unknown pair makes fixtures unfalsifiable by
+  default.** A graph that silently lost its jump edge and the bug produce *byte-identical* `false` answers,
+  so the plan's test could not distinguish "the fix works" from "the fixture never had the edge". The
+  antidote is a **fixture-sanity assert before touching the code under test** —
+  `assert!(matches!(g.edge_kind(0, 1), EdgeKind::Jump{..}))`. This is the same lesson as T10's tautologies
+  and T12's vacuous strafe, arrived at from the other side: it is not only about assertions that are too
+  loose, but about fixtures whose failure is indistinguishable from the bug.
+- **2026-12-04, T13 — I wrote an unfalsifiable test, noticed, and deleted it instead of shipping it.** The
+  `smooth_with_cm` test I drafted could not fail: a plain walk graph lights no predicate either way and
+  `prev_waypoint` has no accessor, so every assertion was a tautology. It is recorded in the commit message
+  as a **known gap** rather than papered over with a green test. A falsifiable version needs `prev_waypoint`
+  observable, or an `update()` advance into the keep-old branch. Shipping a test that cannot fail is the
+  exact defect T10, T12 and T13 each exist to remove.
+- **2026-12-04, T13 — the plan named one stale site; there are four.** `commit_path`, `smooth_with_cm`
+  (**both** branches), `force_replan`, and the fell-off-ledge skip at `:625` — the last found only in
+  review. Two consequences worth keeping: (i) `smooth_with_cm`'s keep-old branch is broken too, because
+  corner-cutting can change a waypoint's predecessor while the waypoint itself survives, and it is reachable
+  since `set_goal` early-returns on an unchanged goal while smoothing runs every tick; (ii) the hazard is
+  **bidirectional** — a stale node can name a *real* special edge elsewhere (nodes are shared across
+  paths), producing a false positive such as a jump pressed on a walk leg. Both are in the doc comment
+  because both invite a future "simplification".
+- **2026-12-04, T13 — dropped the plan's Swim-replan test on evidence.** There is no `add_swim_edge` in the
+  world crate; swim edges fall out of 3-D water connectivity inside `from_raw`. The fixture would have been
+  real setup cost for a mechanism the Jump tests already cover. Replaced with a replan-to-Jump case, which
+  also exercises the false-positive direction the Swim case never would have.
+- **2026-12-04, T13 — T13 must stay sequenced ahead of T14.** T14 fixes `smooth_path` preserving the ends of
+  non-Walk edges; the smoothed chord's `edge_kind` may not exist in the graph at all. T13 fixes the
+  *predecessor*, T14 fixes the *graph*. Reversed, T14's result would be read through a predicate that T13
+  has not yet made trustworthy.
