@@ -87,6 +87,7 @@ impl Brain for RunTesterBrain {
                 intent: mv,
                 weapon_request: None,
                 intent_forward: 0.0,
+                recovery_active: false, // nothing to drive — no recovery ran (T24/F8a)
             };
         };
         let pos = view.self_state().origin;
@@ -132,6 +133,9 @@ impl Brain for RunTesterBrain {
         // is applied further down (after normal steering) via `self.traverse.apply`.
         let gates = self.traverse.gates(nav, Some(cm), pos, dt);
 
+        // T24/F8a: hoisted because the recovery block below is scoped to the gates
+        // `if` and the recorder's `R` flag needs it at the BrainOutput site.
+        let mut recovery_active = false;
         if !gates.swimming && !gates.ride_active {
             let has_nav_target = nav.pursue_target(pos).is_some();
             let rec_action = self.recovery.evaluate(
@@ -142,6 +146,7 @@ impl Brain for RunTesterBrain {
                 has_nav_target,
                 false, // never engaging in scenario mode
             );
+            recovery_active = rec_action.is_active();
             match rec_action {
                 RecoveryAction::None => {}
                 RecoveryAction::Jump => {
@@ -231,6 +236,7 @@ impl Brain for RunTesterBrain {
             // The nav-step forward (0 during recovery/backoff) — the recorder's hindered-flag
             // input, preserved exactly from the inline scenario loop.
             intent_forward,
+            recovery_active,
         }
     }
 
@@ -438,5 +444,72 @@ mod tests {
             nav.replans > 0,
             "sustained no-progress must trigger a backoff replan"
         );
+    }
+
+    #[test]
+    fn hard_stuck_tick_reports_recovery_active() {
+        // T24/F8a: the recorder's `R` flag is only as honest as the brain's report.
+        // Same fixture as the backoff test above — and the `pursue: Some(...)` is
+        // LOAD-BEARING: with StubNav's default `pursue: None`, `Recovery::evaluate`
+        // short-circuits to UseHeading/BoxedIn BEFORE the StuckDetector ever ticks
+        // (recover.rs), so the flag would be true from tick 1 and prove nothing about
+        // escalation. Timing (StuckLevel docs, recover.rs:28-31): the first 1 s checkpoint
+        // only primes; Mild (Strafe) lands ~1–2 s; Hard needs 4 stall checkpoints → ~5 s
+        // elapsed, and Hard RESETS the detector, so the flag pulses rather than latching —
+        // hence "true at some tick", never "true from tick N onward". The 8 s window is
+        // ~8× the Hard threshold, so the margin is wide, not thin (neckbeard's verify note).
+        let (cm, view) = (open_cm(), view0());
+        let mut nav = StubNav {
+            pursue: Some(Vec3::new(100.0, 0.0, 0.0)),
+            ..Default::default()
+        };
+        let mut brain = RunTesterBrain::new();
+        let first = brain.tick(ctx(&view, &mut nav, &cm, None));
+        assert!(!first.recovery_active, "priming tick: no recovery yet");
+        let mut saw_true = false;
+        let mut false_after_true = false;
+        for _ in 0..80 {
+            let out = brain.tick(ctx(&view, &mut nav, &cm, None));
+            if saw_true && !out.recovery_active {
+                false_after_true = true;
+            }
+            saw_true |= out.recovery_active;
+        }
+        assert!(
+            saw_true,
+            "stationary bot must report recovery_active at some tick"
+        );
+        // Per-tick signal, not a latch (neckbeard's verify-round find): after an
+        // escalation the detector re-primes (~1 s), so the flag must come back
+        // false within the run. A future hoist into a struct field that never
+        // clears would pass `saw_true` alone and fail here.
+        assert!(
+            false_after_true,
+            "recovery_active must clear — it is a per-tick signal, not a latch"
+        );
+        // The discriminating leg: a replanning escalation fired. BOTH BackOffThenRepath
+        // (Hard) and BoxedIn call force_replan (runtester.rs); BoxedIn needs fully
+        // enclosed geometry and open_cm puts solid 100k down, so it cannot fire in this
+        // fixture — replans > 0 here means the Hard escalation path ran.
+        assert!(
+            nav.replans > 0,
+            "Hard stuck must have fired a replanning action"
+        );
+    }
+
+    #[test]
+    fn no_nav_early_return_reports_no_recovery() {
+        // T24/F8a (neckbeard's LOW): the no-nav/no-cm early return must not claim
+        // recovery ran — same contract sentry.rs pins for its no-controller tick.
+        let view = view0();
+        let out = RunTesterBrain::new().tick(BrainContext {
+            view: &view,
+            nav: None,
+            cm: None,
+            dt: 0.1,
+            ticks: 1,
+            goal_override: None,
+        });
+        assert!(!out.recovery_active);
     }
 }

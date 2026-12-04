@@ -224,7 +224,7 @@ impl XonBrain {
         dt: f32,
         view: &crate::perception::Worldview,
         mv: &mut MovementIntent,
-    ) -> (bool, f32) {
+    ) -> (bool, f32, bool) {
         nav.update(pos, cm);
         nav.set_goal(goal, pos);
         if let Some(cm) = cm {
@@ -291,6 +291,9 @@ impl XonBrain {
             self.recovery
                 .evaluate(pos, dt, cm, view_yaw, has_nav_target, false)
         };
+        // T24/F8a: captured before the match consumes `rec`; travels out via the return
+        // triple to the BrainOutput site (the recorder's `R` flag input).
+        let recovery_active = rec.is_active();
         match rec {
             RecoveryAction::None => {}
             RecoveryAction::Jump => mv.jump(),
@@ -332,6 +335,7 @@ impl XonBrain {
         (
             traversing,
             pursue_pt.map(|pt| (pt - pos).length()).unwrap_or(0.0),
+            recovery_active,
         )
     }
 }
@@ -407,6 +411,9 @@ impl Brain for XonBrain {
         }
 
         let mut mv = MovementIntent::new();
+        // T24/F8a: hoisted because the locomote call below is scoped to the `if let` and
+        // the recorder's `R` flag needs it at the BrainOutput site.
+        let mut recovery_active = false;
         if let Some(nav) = nav {
             // Scenario / pinned-goal override always path-follows (the spawn-to-* contract);
             // otherwise the T2 rating-session strategy picks the goal.
@@ -423,7 +430,9 @@ impl Brain for XonBrain {
                     None => self.roam_goal(view, ticks, pos),
                 },
             };
-            let (traversing, pursue_dist) = self.locomote(nav, cm, pos, goal, dt, view, &mut mv);
+            let (traversing, pursue_dist, loco_recovery) =
+                self.locomote(nav, cm, pos, goal, dt, view, &mut mv);
+            recovery_active = loco_recovery;
 
             // Flight-path projectile dodge (T5): PVS rockets/grenades with fresh velocity.
             // Hazard-gated (Plan 48 L2): mirror a deadly dodge, cancel when both sides kill.
@@ -624,6 +633,7 @@ impl Brain for XonBrain {
             intent: mv,
             weapon_request,
             intent_forward: mv.forward,
+            recovery_active,
         }
     }
 

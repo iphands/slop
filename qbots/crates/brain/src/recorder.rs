@@ -1045,6 +1045,16 @@ mod tests {
         assert_eq!(flags(&f), "SP");
     }
 
+    #[test]
+    fn recovery_maps_to_r() {
+        // T24/F8a: the `R` flag's render leg. The input was dead until the brains
+        // started reporting `BrainOutput.recovery_active` (scenario.rs used to
+        // hardcode `recovery: false`); this pins the renderer half of the chain.
+        let mut f = blank_frame();
+        f.recovery = true;
+        assert_eq!(flags(&f), "R");
+    }
+
     /// Tiny hand-rolled "regex" — pull the token after `prefix=` up to the next
     /// space. Avoids pulling the `regex` crate into the brain dev-deps for one test.
     fn regex_capture(line: &str, prefix: &str) -> Option<String> {

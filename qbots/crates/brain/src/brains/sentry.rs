@@ -42,7 +42,8 @@ impl Brain for SentryBrain {
         BrainOutput {
             intent: mv,
             weapon_request: dec.weapon_request.map(|r| r.0),
-            intent_forward: 0.0, // sentries never advance
+            intent_forward: 0.0,    // sentries never advance
+            recovery_active: false, // sentries have no recovery controller (T24/F8a)
         }
     }
 
@@ -79,5 +80,9 @@ mod tests {
         assert_eq!(out.intent.forward, 0.0);
         assert_eq!(out.intent.side, 0.0);
         assert_eq!(out.intent.up, 0.0);
+        // T24/F8a: sentries have no recovery controller — the contract the recorder's
+        // `R` flag reads must stay false for them (pinned so a future wiring pass can't
+        // silently flip it).
+        assert!(!out.recovery_active);
     }
 }

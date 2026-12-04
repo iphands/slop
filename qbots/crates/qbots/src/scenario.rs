@@ -796,7 +796,11 @@ pub async fn run_scenario(
                                     waypoint_pos: wp_pos,
                                     intent_forward,
                                     phantom_target: false, // scenario disables combat
-                                    recovery: false,        // no recovery in scenario mode
+                                    // T24/F8a: the brain's own recovery state — this was a
+                                    // hardcoded `false` with a stale "no recovery in scenario
+                                    // mode" comment, so the `R` flag never appeared in
+                                    // scenario logs while recovery ran (runtester.rs).
+                                    recovery: out.recovery_active,
                                     swimming,
                                     riding,
                                     ladder: on_ladder,

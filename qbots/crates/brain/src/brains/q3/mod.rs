@@ -283,7 +283,7 @@ impl<P: GoalPolicy> Q3Brain<P> {
         dt: f32,
         view: &crate::perception::Worldview,
         mv: &mut MovementIntent,
-    ) {
+    ) -> bool {
         nav.update(pos, cm);
         nav.set_goal(goal, pos);
         if let Some(cm) = cm {
@@ -345,6 +345,9 @@ impl<P: GoalPolicy> Q3Brain<P> {
         ) {
             self.policy.on_stall();
         }
+        // T24/F8a: captured before the match consumes `rec`; returned to the tick for the
+        // recorder's `R` flag (BrainOutput.recovery_active).
+        let recovery_active = rec.is_active();
         match rec {
             RecoveryAction::None => {}
             RecoveryAction::Jump => mv.jump(),
@@ -386,6 +389,7 @@ impl<P: GoalPolicy> Q3Brain<P> {
             dt,
         };
         self.traverse.apply(mv, gates, nav, &frame);
+        recovery_active
     }
 
     // ── enemy / visibility helpers ─────────────────────────────────────────────────────
@@ -967,10 +971,14 @@ impl<P: GoalPolicy + Send> Brain for Q3Brain<P> {
         // ── 3. Drive movement per node: combat (visible enemy) vs path-following ──
         let mut mv = MovementIntent::new();
         let mut weapon_request = None;
+        // T24/F8a: hoisted because the two locomote calls below are scoped to the
+        // `if let` and the recorder's `R` flag needs it at the BrainOutput site. Stays
+        // false on the no-nav walk-forward path — no recovery ran there.
+        let mut recovery_active = false;
         if let Some(nav) = nav {
             if let Some(g) = goal_override.clone() {
                 // Scenario / pinned-goal override always path-follows.
-                self.locomote(nav, cm, pos, g, dt, view, &mut mv);
+                recovery_active = self.locomote(nav, cm, pos, g, dt, view, &mut mv);
             } else {
                 match self.node {
                     Q3Node::BattleFight if enemy_visible => {
@@ -1016,7 +1024,7 @@ impl<P: GoalPolicy + Send> Brain for Q3Brain<P> {
                                 None => self.roam_goal(view, ticks, pos),
                             },
                         };
-                        self.locomote(nav, cm, pos, goal, dt, view, &mut mv);
+                        recovery_active = self.locomote(nav, cm, pos, goal, dt, view, &mut mv);
                     }
                 }
             }
@@ -1075,6 +1083,7 @@ impl<P: GoalPolicy + Send> Brain for Q3Brain<P> {
             intent: mv,
             weapon_request,
             intent_forward: mv.forward,
+            recovery_active,
         }
     }
 }

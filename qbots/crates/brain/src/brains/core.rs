@@ -103,6 +103,15 @@ pub struct BrainOutput {
     /// (distinct from `intent.forward`, which encodes the actual recovery motion in those
     /// frames). Only the scenario recorder reads it; the live fleet ignores it.
     pub intent_forward: f32,
+    /// True when the recovery controller issued a non-None action this tick — the scenario
+    /// recorder's `R` flag input (Plan 75 T24/F8a). Brains set this from whatever recovery
+    /// signal they have; only the scenario recorder consumes it, the live fleet ignores it.
+    /// Every brain evaluates recovery only while the swim/ride traversal gates are clear
+    /// (`TraversalGates` = {swimming, ride_active}), so `R` never co-occurs with `S`/`P`/`L`
+    /// in a scenario log: a ladder is a `RideInfo` kind (`ladder: true`, navgraph.rs:126), so
+    /// `L` implies `ride_active`, which suspends recovery on the same frame. The recorder
+    /// splits rides into `P`/`L` (scenario.rs:782-785); the gate does not split them.
+    pub recovery_active: bool,
 }
 
 /// The plugin contract every brain implements. `Send` so a bot task can own a `Box<dyn Brain>`.

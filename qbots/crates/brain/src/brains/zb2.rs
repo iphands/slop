@@ -416,6 +416,9 @@ impl Brain for Zb2Brain {
         } = ctx;
         let pos = view.self_state().origin;
         let mut mv = MovementIntent::new();
+        // T24/F8a: hoisted because the recovery block below is scoped to a branch and the
+        // recorder's `R` flag needs it at the BrainOutput site.
+        let mut recovery_active = false;
 
         // Tick down the stuck-blocked destination (Z3).
         if let Some((_, ttl)) = &mut self.goal_block {
@@ -439,6 +442,7 @@ impl Brain for Zb2Brain {
                 intent: mv,
                 weapon_request: combat_dec.weapon_request.map(|r| r.0),
                 intent_forward: 1.0,
+                recovery_active: false, // no map yet — no recovery ran (T24/F8a)
             };
         };
 
@@ -576,6 +580,9 @@ impl Brain for Zb2Brain {
                     combat_dec.should_fire,
                 );
                 recovery_label = action.label();
+                // T24/F8a: same predicate the other five brains use — one source of
+                // truth for the recorder's `R` flag, independent of what `label()` logs.
+                recovery_active = action.is_active();
                 if let Some(label) = recovery_label {
                     // Plan 51: per-tick recovery visibility for stall forensics
                     // (debug level — soaks run at info; enable with RUST_LOG=brain=debug).
@@ -759,6 +766,7 @@ impl Brain for Zb2Brain {
             intent: mv,
             weapon_request: combat_dec.weapon_request.map(|r| r.0),
             intent_forward,
+            recovery_active,
         }
     }
 

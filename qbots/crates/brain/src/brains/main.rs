@@ -313,6 +313,9 @@ impl crate::brains::core::Brain for MainBrain {
             ticks,
             goal_override,
         } = ctx;
+        // T24/F8a: hoisted because `rec_action` is scoped to the movement block below and
+        // the recorder's `R` flag needs it at the BrainOutput site.
+        let mut recovery_active = false;
         // Advance the item-memory clock and observe which map-item pads are stocked/empty this
         // frame (Plan 30 T2/T3) — PVS-honest, per-bot.
         self.time += dt;
@@ -770,6 +773,7 @@ impl crate::brains::core::Brain for MainBrain {
                 self.recovery
                     .evaluate(pos, dt, cm, view_yaw, has_nav_target, engaging)
             };
+            recovery_active = rec_action.is_active();
             match rec_action {
                 RecoveryAction::None => {}
                 RecoveryAction::Jump => {
@@ -928,6 +932,7 @@ impl crate::brains::core::Brain for MainBrain {
             // The live fleet ignores this; for the scenario `--brain main` A/B it reports the
             // final forward intent.
             intent_forward: mv.forward,
+            recovery_active,
         }
     }
 }
