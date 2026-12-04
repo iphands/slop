@@ -16,7 +16,7 @@
 
 use rayon::prelude::*;
 
-use crate::collision::{CollisionModel, MASK_SOLID};
+use crate::collision::{CollisionModel, MASK_PLAYERSOLID};
 use crate::navgraph::{STAIR_MAX, STEP};
 use crate::navmesh::heightfield::Heightfield;
 
@@ -41,7 +41,7 @@ fn climbable_walk(cm: &CollisionModel, lo: [f32; 3], hi: [f32; 3]) -> bool {
         // Probing from just above the max step height rejects a taller wall as `startsolid`.
         let top = [x, y, prev_f + STEP + 2.0];
         let bot = [x, y, prev_f - 96.0];
-        let tr = cm.trace(&top, &bot, &zero, &zero, MASK_SOLID);
+        let tr = cm.trace(&top, &bot, &zero, &zero, MASK_PLAYERSOLID);
         if tr.startsolid || tr.fraction >= 1.0 {
             return false; // wall (probe starts inside the tall step) or no floor (gap)
         }

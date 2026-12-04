@@ -10,7 +10,8 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use rayon::prelude::*;
 
 use crate::collision::{
-    CollisionModel, CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER, MASK_SOLID, MASK_WATER,
+    CollisionModel, CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER, MASK_PLAYERSOLID, MASK_SOLID,
+    MASK_WATER,
 };
 use crate::deadly::{floor_is_deadly, landing_strip_deadly};
 // Re-exported so long-standing `world::navgraph::segment_has_floor` imports (brain, tests)
@@ -315,7 +316,7 @@ impl NavGraph {
                                 // over a lava trench narrower than CONNECT_RADIUS between
                                 // two safe rim nodes — a passing trace must ALSO show
                                 // continuous non-deadly floor (Plan 50 E1, cache v22).
-                                let t = cm.trace(&a, &b, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+                                let t = cm.trace(&a, &b, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
                                 if !t.startsolid && t.fraction >= 1.0 {
                                     segment_has_floor(cm, a, b)
                                 } else if dz.abs() > 0.5 {
@@ -1040,7 +1041,13 @@ impl NavGraph {
                 if hdist2 > MAX_SMOOTH_HDIST * MAX_SMOOTH_HDIST {
                     break;
                 }
-                let t = cm.trace(&apex, &candidate, &SMOOTH_MINS, &SMOOTH_MAXS, MASK_SOLID);
+                let t = cm.trace(
+                    &apex,
+                    &candidate,
+                    &SMOOTH_MINS,
+                    &SMOOTH_MAXS,
+                    MASK_PLAYERSOLID,
+                );
                 if t.fraction >= 1.0 && !t.startsolid {
                     furthest = j;
                 } else {
@@ -1088,7 +1095,7 @@ impl NavGraph {
                 continue;
             }
             // Validate the spawn position is not embedded in solid geometry.
-            let stand = cm.trace(&sp, &sp, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+            let stand = cm.trace(&sp, &sp, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
             if stand.startsolid {
                 continue;
             }
@@ -1123,7 +1130,7 @@ impl NavGraph {
                     continue;
                 }
                 let connected = if dz.abs() <= STEP {
-                    let t = cm.trace(&wp, &other, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+                    let t = cm.trace(&wp, &other, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
                     if !t.startsolid && t.fraction >= 1.0 {
                         true
                     } else if dz.abs() > 0.5 {
@@ -1179,7 +1186,7 @@ impl NavGraph {
                 continue; // already connected
             }
             let connected = if dz.abs() <= STEP {
-                let t = cm.trace(&wp, &other, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+                let t = cm.trace(&wp, &other, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
                 if !t.startsolid && t.fraction >= 1.0 {
                     true
                 } else if dz.abs() > 0.5 {
@@ -1690,6 +1697,11 @@ impl NavGraph {
                     // Down-trace from above the probe to A - MAX_FALL.
                     let top = [px, py, an[2] + 200.0];
                     let bot = [px, py, an[2] - MAX_FALL];
+                    // Plan 75 T7 — deliberately still MASK_SOLID. This probe feeds T6's
+                    // floor-to-floor drop measurement, which was just fixed and mutation-
+                    // tested; widening the mask here would change `floor_z` under code whose
+                    // behaviour is already pinned, for no part of T7's claim. Revisit only
+                    // with a measurement, not a reading.
                     let down = cm.trace(&top, &bot, &zero, &zero, MASK_SOLID);
                     if down.fraction >= 1.0 || down.startsolid {
                         continue; // no floor below
@@ -1746,7 +1758,7 @@ impl NavGraph {
                         continue;
                     }
                     // Ensure the first half of the path A→B is clear (no wall).
-                    let t = cm.trace(&an, &bn, &zero, &zero, MASK_SOLID);
+                    let t = cm.trace(&an, &bn, &zero, &zero, MASK_PLAYERSOLID);
                     if t.startsolid || t.fraction < 0.4 {
                         continue;
                     }
@@ -1883,6 +1895,13 @@ fn floor_waypoints_multi(
     for _ in 0..MAX_FLOORS {
         let top = [x, y, probe_z];
         let bot = [x, y, floor_min_z];
+        // Plan 75 T7 — deliberately still MASK_SOLID, not MASK_PLAYERSOLID. This is the
+        // point-extent floor locator for node placement; the hull stand check downstream
+        // (`hull_rest_z`'s caller) uses the hull extents and IS switched. Leaving this one
+        // means a column that passes through a clip brush finds the floor *below* it and
+        // gets rescued onto the clip top by `hull_rest_z`, rather than the node simply
+        // vanishing. Whether that is the right behaviour is a measurement question, not a
+        // reading question — T8's per-map node census is where it gets answered.
         let down = cm.trace(&top, &bot, &[0.0; 3], &[0.0; 3], MASK_SOLID);
 
         if down.fraction >= 1.0 || down.startsolid {
@@ -1897,7 +1916,7 @@ fn floor_waypoints_multi(
         // rejects liquid deeper than 24 u, so a SHALLOW pool would otherwise place a
         // "dry" node hovering over lava (Plan 48 L1).
         if !floor_is_deadly(cm, &down.endpos) && cm.point_contents(&wp) & MASK_WATER == 0 {
-            let stand = cm.trace(&wp, &wp, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+            let stand = cm.trace(&wp, &wp, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
             if !stand.startsolid {
                 results.push(wp);
             } else if let Some(rest) = hull_rest_z(cm, x, y, floor_z) {
@@ -1916,7 +1935,7 @@ fn floor_waypoints_multi(
         let mut exit_z = floor_z - 8.0;
         let mut found_next = false;
         while exit_z > floor_min_z {
-            if cm.point_contents(&[x, y, exit_z]) & MASK_SOLID == 0 {
+            if cm.point_contents(&[x, y, exit_z]) & MASK_PLAYERSOLID == 0 {
                 probe_z = exit_z;
                 found_next = true;
                 break;
@@ -1947,7 +1966,7 @@ fn hull_rest_z(cm: &CollisionModel, x: f32, y: f32, floor_z: f32) -> Option<f32>
     const HULL_REST_MAX: f32 = 40.0;
     let top = [x, y, floor_z + 24.0 + HULL_REST_MAX];
     let bot = [x, y, floor_z + 24.0];
-    let down = cm.trace(&top, &bot, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+    let down = cm.trace(&top, &bot, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
     if down.startsolid {
         return None; // no clearance even at the top of the window
     }
@@ -1962,7 +1981,7 @@ fn hull_rest_z(cm: &CollisionModel, x: f32, y: f32, floor_z: f32) -> Option<f32>
         &[x, y, rest],
         &HULL_MINS,
         &HULL_MAXS,
-        MASK_SOLID,
+        MASK_PLAYERSOLID,
     );
     if stand.startsolid {
         return None;
@@ -2046,7 +2065,7 @@ fn try_swim_edge(cm: &CollisionModel, a: &[f32; 3], b: &[f32; 3], both_water: bo
     if (b[2] - a[2]).abs() > WATER_VLINK {
         return None;
     }
-    let t = cm.trace(a, b, &SWIM_HULL_MINS, &SWIM_HULL_MAXS, MASK_SOLID);
+    let t = cm.trace(a, b, &SWIM_HULL_MINS, &SWIM_HULL_MAXS, MASK_PLAYERSOLID);
     if t.startsolid || t.fraction < 1.0 {
         return None;
     }
@@ -2062,7 +2081,7 @@ fn push_water_node(cm: &CollisionModel, x: f32, y: f32, z: f32, results: &mut Ve
     if cm.point_contents(&p) & CONTENTS_WATER == 0 {
         return;
     }
-    let stand = cm.trace(&p, &p, &SWIM_HULL_MINS, &SWIM_HULL_MAXS, MASK_SOLID);
+    let stand = cm.trace(&p, &p, &SWIM_HULL_MINS, &SWIM_HULL_MAXS, MASK_PLAYERSOLID);
     if stand.startsolid {
         return;
     }
@@ -2112,7 +2131,7 @@ fn classify_prune_edge(
     let pb = nodes[b];
     let hd2 = (pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2);
     let dz = (pb[2] - pa[2]).abs();
-    let t = cm.trace(&pa, &pb, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+    let t = cm.trace(&pa, &pb, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
     let blocked = t.startsolid || t.fraction < 0.999;
     if !blocked {
         return Some(EdgeClass::Trustworthy(a, b)); // hull-clear base edge
@@ -2138,7 +2157,7 @@ pub fn walkable_stair(cm: &CollisionModel, lower: [f32; 3], upper: [f32; 3]) -> 
         let target_z = lower[2] + total_dz * frac;
         // 1. Step up vertically at current XY.
         let stepped = [pos[0], pos[1], target_z];
-        let up_t = cm.trace(&pos, &stepped, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+        let up_t = cm.trace(&pos, &stepped, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
         if up_t.startsolid || up_t.fraction < 1.0 {
             return false;
         }
@@ -2148,7 +2167,7 @@ pub fn walkable_stair(cm: &CollisionModel, lower: [f32; 3], upper: [f32; 3]) -> 
             lower[1] + (upper[1] - lower[1]) * frac,
             target_z,
         ];
-        let h_t = cm.trace(&stepped, &forward, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+        let h_t = cm.trace(&stepped, &forward, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
         if h_t.startsolid || h_t.fraction < 1.0 {
             return false;
         }
@@ -2164,7 +2183,7 @@ pub fn walkable_stair(cm: &CollisionModel, lower: [f32; 3], upper: [f32; 3]) -> 
             &[forward[0], forward[1], forward[2] - STEP * 2.0],
             &HULL_MINS,
             &HULL_MAXS,
-            MASK_SOLID,
+            MASK_PLAYERSOLID,
         );
         if floor_probe.startsolid || floor_probe.fraction >= 1.0 {
             // startsolid: bot is inside geometry (invalid step position).
@@ -2198,11 +2217,11 @@ fn walkable_stair_link_orig(cm: &CollisionModel, a: [f32; 3], b: [f32; 3]) -> bo
     if dz.abs() <= STEP {
         // Same trench blindness as the generate()-phase flat edges (Plan 50 E1): a clear
         // hull trace over a lava gap must not bridge components across it.
-        let fwd = cm.trace(&a, &b, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+        let fwd = cm.trace(&a, &b, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
         if !fwd.startsolid && fwd.fraction >= 1.0 {
             return segment_has_floor(cm, a, b);
         }
-        let rev = cm.trace(&b, &a, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+        let rev = cm.trace(&b, &a, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
         if !rev.startsolid && rev.fraction >= 1.0 {
             return segment_has_floor(cm, a, b);
         }
@@ -2253,17 +2272,17 @@ fn jump_down_link(
         let over = [lp[0], lp[1], hp[2] + launch_dz];
         // The hop itself must be clear (only matters for the raised launch).
         if launch_dz > 0.0 {
-            let up = cm.trace(&hp, &start, zero, zero, MASK_SOLID);
+            let up = cm.trace(&hp, &start, zero, zero, MASK_PLAYERSOLID);
             if up.startsolid || up.fraction < 1.0 {
                 continue;
             }
         }
-        let t1 = cm.trace(&start, &over, zero, zero, MASK_SOLID);
+        let t1 = cm.trace(&start, &over, zero, zero, MASK_PLAYERSOLID);
         if t1.startsolid || t1.fraction < 0.95 {
             continue; // wall between the ledge and the drop point at this height
         }
         // Fall straight down onto the landing node.
-        let t2 = cm.trace(&over, &lp, zero, zero, MASK_SOLID);
+        let t2 = cm.trace(&over, &lp, zero, zero, MASK_PLAYERSOLID);
         if t2.startsolid || t2.fraction < 0.95 {
             continue; // overhang / ceiling blocks the fall
         }

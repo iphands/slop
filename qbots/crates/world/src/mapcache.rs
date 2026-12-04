@@ -98,7 +98,20 @@ const MAGIC: &[u8; 7] = b"QBNAVC2";
 // algorithm — and the fingerprint covers BSP + generation constants, so a graph cached by the
 // old code would load cleanly under the new one and keep every spurious edge. Jump/drop edge
 // sets change → regen.
-const VERSION: u8 = 27;
+// Version 28: (Plan 75 T7) movement traces use `MASK_PLAYERSOLID` instead of `MASK_SOLID`,
+// which adds `CONTENTS_PLAYERCLIP` — an invisible brush that blocks players only. Under
+// `MASK_SOLID` alone the nav generator could not see one, so bots pathed straight through
+// clip walls (F15). Hull traces, headroom probes, jump-landing clearance and the two
+// `point_contents` loops are switched; the point-extent FLOOR locators
+// (`floor_waypoints_multi`, heightfield's floor loop, `ground_node`) and the liquid-bed
+// probes are deliberately NOT, each with a comment saying why. Node and edge sets change →
+// regen. NOTE: the observable diff is MAP-DEPENDENT. A census of 28 real BSPs found 18 with
+// `CONTENTS_PLAYERCLIP` brushes and 10 with none at all (240 target brushes total), so a null
+// diff on a given map means that map has no clip geometry, not that the fix failed. The
+// census also bounds the leaf-gate caveat: `trace_to_leaf` returns before scanning brushes
+// when the LEAF carries no matching bit, and 239 of the 240 target brushes sit in a leaf the
+// new mask matches — the single exception is one brush on `chaosctf_fury`.
+const VERSION: u8 = 28;
 
 /// Generation-constant + BSP-structural snapshot for cache invalidation.
 #[derive(Debug, Clone, PartialEq)]

@@ -668,6 +668,9 @@ fn ground_node(cm: &CollisionModel, pos: [f32; 3]) -> Option<[f32; 3]> {
     use crate::collision::MASK_SOLID;
     let top = [pos[0], pos[1], pos[2] + 16.0];
     let bot = [pos[0], pos[1], pos[2] - 256.0];
+    // Plan 75 T7 — deliberately still MASK_SOLID. Like `floor_waypoints_multi`'s locator
+    // this is a floor probe whose result becomes a node origin, not a hull test, so it is
+    // left with the other floor locators rather than switched with the hull traces.
     let tr = cm.trace(&top, &bot, &[0.0; 3], &[0.0; 3], MASK_SOLID);
     if tr.startsolid || tr.fraction >= 1.0 {
         return None;

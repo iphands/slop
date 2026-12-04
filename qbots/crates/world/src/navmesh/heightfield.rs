@@ -13,7 +13,7 @@
 
 use rayon::prelude::*;
 
-use crate::collision::{CollisionModel, MASK_SOLID, MASK_WATER};
+use crate::collision::{CollisionModel, MASK_PLAYERSOLID, MASK_SOLID, MASK_WATER};
 use crate::deadly::{floor_is_deadly, landing_strip_deadly};
 use crate::navgraph::STEP;
 
@@ -179,7 +179,7 @@ impl Heightfield {
                         }
                         let top = self.cell_center(nxi as usize, nyi as usize, z);
                         let bot = [top[0], top[1], nz - 24.0];
-                        let t = cm.trace(&top, &bot, &zero, &zero, MASK_SOLID);
+                        let t = cm.trace(&top, &bot, &zero, &zero, MASK_PLAYERSOLID);
                         if !t.startsolid && (t.endpos[2] - (nz - 24.0)).abs() < STEP {
                             // Landing + 0–48u momentum-overshoot strip must not touch
                             // lava/slime (Plan 50 E3, ported from the A* jump/drop
@@ -245,6 +245,10 @@ fn column_floors(cm: &CollisionModel, x: f32, y: f32, bounds: ([f32; 3], [f32; 3
     for _ in 0..MAX_FLOORS {
         let top = [x, y, probe_z];
         let bot = [x, y, floor_min_z];
+        // Plan 75 T7 — deliberately still MASK_SOLID, matching navgraph's
+        // `floor_waypoints_multi` floor locator: this one places floors and is followed by
+        // the headroom probe below, which IS switched. A clip brush therefore reads as
+        // headroom-blocking without also moving the floor underneath it.
         let down = cm.trace(&top, &bot, &zero, &zero, MASK_SOLID);
         if down.fraction >= 1.0 || down.startsolid {
             break; // no more floors in this column
@@ -254,7 +258,7 @@ fn column_floors(cm: &CollisionModel, x: f32, y: f32, bounds: ([f32; 3], [f32; 3
         let oz = floor_z + 24.0; // player origin sits 24u above the floor (hull mins.z = -24)
         let head_bot = [x, y, floor_z + 2.0];
         let head_top = [x, y, floor_z + PLAYER_HEIGHT];
-        let up = cm.trace(&head_bot, &head_top, &zero, &zero, MASK_SOLID);
+        let up = cm.trace(&head_bot, &head_top, &zero, &zero, MASK_PLAYERSOLID);
         let headroom = up.fraction >= 1.0 && !up.startsolid;
         // NB: no horizontal hull-fit erosion here — at any grid spacing it severs Q2 doorways
         // (a 32u door's only hull-fit point is its exact center, which no cell samples), so the
@@ -275,7 +279,7 @@ fn column_floors(cm: &CollisionModel, x: f32, y: f32, bounds: ([f32; 3], [f32; 3
         let mut exit_z = floor_z - 8.0;
         let mut found_next = false;
         while exit_z > floor_min_z {
-            if cm.point_contents(&[x, y, exit_z]) & MASK_SOLID == 0 {
+            if cm.point_contents(&[x, y, exit_z]) & MASK_PLAYERSOLID == 0 {
                 probe_z = exit_z;
                 found_next = true;
                 break;
