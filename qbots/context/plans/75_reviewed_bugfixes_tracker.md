@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 22% complete (6/27 tasks done: T1, T2, T3, T5, T6, T7. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
+- Status: 26% complete (7/27 tasks done: T1, T2, T3, T5, T6, T7, T10. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -47,7 +47,7 @@
 | 7 | T7: `MASK_PLAYERSOLID` for movement (F15) | `world/src/collision.rs` + movement trace sites | **done** | cache **v28**; LOS/shot/bed probes stay `MASK_SOLID`; 5 commits (4 + 1 review follow-up); census in Evidence |
 | 8 | T8: Regenerate 8 maps, record counts | Evidence | pending | stop if a map loses spawn connectivity |
 | 9 | T9: Band after world fixes | Evidence | pending | **live**, q2dm1 parked; prediction first |
-| 10 | T10: Real fire pitch; GL lob up (N3, F21) | `brain/src/aim.rs`, `brains/q3/aim.rs` | pending | four tests asserted the bug — rewrite, say so |
+| 10 | T10: Real fire pitch; GL lob up (N3, F21) | `brain/src/aim.rs`, `brains/q3/aim.rs` | **done** | `MAX_VIEW_PITCH_DEG=89` (server limit, `pmove.c:1260-1266`); lob subtracted; **only 2 of 5 tests asserted the bug**, 3 were vacuous — see Evidence |
 | 11 | T11: Dodge yields to traversal (F25) | `brain/src/brains/main.rs` (+ q3/zb2 if same shape) | pending | |
 | 12 | T12: Only rockets trigger the dodge jump (F26) | `brain/src/danger.rs` | pending | |
 | 13 | T13: `prev_waypoint` reset with the path (N5, F19) | `brain/src/nav.rs` | pending | `commit_path`, `force_replan`, `smooth_with_cm` |
@@ -466,3 +466,41 @@ Numbers and live checks. Predictions go in **before** the run.
   after T8, that is the mechanism and **not** a regression to chase. (iv) The per-spacing fan-out:
   caches live in `data/mapcache/<spacing>/`, so a v28 bump invalidates every spacing separately and
   T8's "8/8 ok" is not one command for anyone running two spacings.
+- **2026-12-04, T10 — the plan's test census was wrong in BOTH directions, and the error was mine to
+  make.** It said "three tests pin the old behaviour" then listed four; I checked four, found one
+  genuinely bug-asserting, and reported "one of four". Both reviewers independently found a **fifth**
+  test (`grenade_lob_uses_true_range_not_leaded_distance`) that baked in the `+lob` sign and would
+  have failed silently. True count: **two of five** assert the bug. Lesson for the rest of the plan:
+  a test *named* after a behaviour is not evidence it tests it — `pitch_clamped_to_15_deg` asserted
+  an UPPER bound (`pitch <= 15.001`) against a target producing −75.96, so it passed with the clamp
+  deleted. Same family as the T2/T3/T5/T6 false-green Verify lines, one layer in.
+- **2026-12-04, T10 — the mutation run is the assertion, not the pass count.** Reverting the sign and
+  the constant makes exactly 4 tests fail and leaves 23 passing. That single run is worth more than
+  every count in the Verify block, because it is the only thing that distinguishes a rewritten test
+  from a tautology. Standing practice for the rest of Plan 75 wherever a task rewrites a test.
+- **2026-12-04, T10 — widening a bound can WEAKEN a test that points at the constant.** The jitter
+  loop asserted `pitch.abs() <= PITCH_CLAMP_DEG`, which was already slack (geometric ceiling 10.98°,
+  worst case acc1 at 64u: x pulls back to 12.8u while z sits at −10.24u). Pointing it at a widened
+  89 would have made it vacuous as well as slack. It now carries a literal `12.0` with the
+  derivation in the comment. General rule: a regression guard on arithmetic belongs to that
+  arithmetic, never to a shared clamp constant.
+- **2026-12-04, T10 — a reviewer claim that a file does not exist is itself a claim to check.**
+  neckbeard reported no Eraser source anywhere under `vendor/` and on that basis told me to drop
+  every `bot_wpns.c` citation. hoodie cited specific line numbers from the same file. Rather than
+  split the difference I looked: the source IS on disk at
+  `vendor/Quake2BotArchive/bin/Quake2BotArchive/extracted/Eraser101_SRC_b/Eraser/src/bot_wpns.c`
+  — three levels deeper than the search reached. Reading it settled the argument outright: `:366`
+  clamps `self->s.angles[PITCH]` (the model) and `:378` fires along the unclamped `forward`;
+  `:1045` is `angles[PITCH] -= 15 * (...)`. The declining-a-reviewer call is recorded here rather
+  than silently, per the protocol.
+- **2026-12-04, T10 — the misport's origin was a NOTE, not the code.** `context/distilled/eraser.md`
+  said "**Clamp pitch ±15°** … bots never aim steeply up/down" as part of *aim construction*, and its
+  GL-lob note glossed the signs backwards ("+15° up", "−15° downward"). `aim.rs` faithfully ported
+  both. Both notes are now rewritten with a warning block, and `docs/BRAINS.md`'s constant table is
+  corrected. A distilled note is a claim about vendor source with no test behind it — it decays the
+  same way an unbacked code comment does, and it is worse, because the next reader trusts it more.
+- **2026-12-04, T10 — M1 closed with arithmetic instead of a speculative test.** Review flagged that
+  widening pitch to ±89 might break `angle_short`'s delta compensation. It does not: the encoding
+  round-trips −89 and +89 at `delta_angles` −1000/0/+12345 to −88.99/+88.99 in every combination,
+  because `angle_short` subtracts the delta and the server adds it back. Recorded so nobody
+  re-investigates it; no new test, since a test would only re-derive the same identity.

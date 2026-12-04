@@ -873,6 +873,18 @@ message that they asserted the bug.
 **Tests**: target 45° above → pitch ≈ −45 (**fails today**, gives −15); GL at 500 u level →
 pitch ≈ −15 (up); GL at point-blank → positive (down), as Eraser.
 
+> **Verify revision (2026-12-04, written during T10).** `cargo test -p brain aim` matches **28**
+> tests today, so unlike T3/T5/T6 it is not a false green — but it is still a bare filter with no
+> count, and the count is the assertion.
+>
+> **Verify**: `cargo test -p brain` — **no filter**, full crate. Aim is pure arithmetic and the suite
+> is cheap, so there is no filter that can silently match nothing. Then `just all` → **755 passed /
+> 0 failed**. The load-bearing check is not any single count but the **mutation run**: revert
+> `pitch - lob` → `pitch + lob` and `MAX_VIEW_PITCH_DEG` 89 → 15, and exactly **4** tests must fail
+> (the three rewritten ones plus `elevated_enemy_is_aimable_up_to_the_server_limit`) with 23 still
+> passing. A rewritten test that does not fail on the old code is a tautology, which is the exact
+> defect T10 exists to remove.
+
 **Verify**: `cargo test -p brain aim`, then `just all`.
 
 **Commit**: `task(T10): fire along the real pitch; GL lob aims up (tests asserted the bug)`
@@ -1587,7 +1599,15 @@ Real, lower value, or needing a decision. Each was checked in the review.
       **754 passed / 0 failed**, zero code lints, on all five commits. Tracker Evidence.
 - [ ] T8: 8/8 maps generate, zero connectivity warnings, counts recorded
 - [ ] T9: prediction committed before the run; `effective R/C` recorded
-- [ ] T10: 45° target → 45° pitch; GL lobs up at range; the rewritten tests named in the commit
+- [x] T10: 45° target → 45° pitch; GL lobs up at range; the rewritten tests named in the commit
+      — `MAX_VIEW_PITCH_DEG = 89` (`pmove.c:1260-1266`), `pitch - lob`, and 45° up survives at
+      exactly −45 (old code: −15). GL lobs **up** at 500u (−15) and **dips down** at 100u (+7.19);
+      the old code did the inverse of both. **Mutation-proven**: reverting the sign and the constant
+      fails exactly 4 tests, 23 pass. **The plan's test census was wrong in both directions** — it
+      said three and listed four; the true figure is **two of five** assert the bug, because
+      `pitch_clamped_to_15_deg` was a tautology (upper-bound assert against a −75.96 target) and
+      three others were vacuous. Both reviewers found a fifth test I had missed. Gate: `just all`
+      exit **0**, **755 passed / 0 failed**, zero code lints.
 - [ ] T11: no dodge strafe or jump while a ride/ladder/swim leg is active
 - [ ] T12: a grenade never sets `jump`
 - [ ] T13: first edge of a fresh plan reports its real kind
