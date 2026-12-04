@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 30% complete (8/27 tasks done: T1, T2, T3, T5, T6, T7, T10, T11. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
+- Status: 33% complete (9/27 tasks done: T1, T2, T3, T5, T6, T7, T10, T11, T12. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -49,7 +49,7 @@
 | 9 | T9: Band after world fixes | Evidence | pending | **live**, q2dm1 parked; prediction first |
 | 10 | T10: Real fire pitch; GL lob up (N3, F21) | `brain/src/aim.rs`, `brains/q3/aim.rs` | **done** | `MAX_VIEW_PITCH_DEG=89` (server limit, `pmove.c:1260-1266`); lob subtracted; **only 2 of 5 tests asserted the bug**, 3 were vacuous — see Evidence |
 | 11 | T11: Dodge yields to traversal (F25) | `brain/src/brains/main.rs` | **done** | predicate `apply().is_some()`, not `gates.any()`; **main.rs only** — zb2 has no projectile dodge, xon is **already gated** (`:544`), q3 filed as T11-b |
-| 12 | T12: Only rockets trigger the dodge jump (F26) | `brain/src/danger.rs` | pending | |
+| 12 | T12: Only rockets trigger the dodge jump (F26) | `brain/src/danger.rs` | **done** | rule is `rocket_in_play`, **not** the plan's "winning threat" (the argmax compares across different maxima, 300 vs 256); `DodgeAction` carries `rocket_in_play` so the log can name the threat |
 | 13 | T13: `prev_waypoint` reset with the path (N5, F19) | `brain/src/nav.rs` | pending | `commit_path`, `force_replan`, `smooth_with_cm` |
 | 14 | T14: Smoothing keeps non-walk edge ends (F44c) | `world/src/navgraph.rs` | pending | no cache bump (runtime only) |
 | 15 | T15: Edge blacklist under overlay, capped (F16) | `brain/src/nav.rs`, `world/src/navgraph.rs` | pending | no clear on goal-reached |
@@ -547,3 +547,42 @@ Numbers and live checks. Predictions go in **before** the run.
   is copy-pasted three times — filed as **T11-c**, same A/B reason. (iv) No `boarded: bool` on
   `TraversalApply` to recover approach-dodging: `TraversalApply` already carries `flag`, so it is a
   nice-to-have, not T11.
+- **2026-12-04, T12 — the plan's rule was wrong in a way review caught, and the correction is the
+  SMALLER diff.** The plan keyed the jump on "the winning threat is a rocket". The argmax compares
+  `max_dist - dist` across two *different* maxima (300 rocket, 256 grenade), so a grenade even 44u closer
+  outscores a rocket: rocket@280 scores 20, grenade@100 scores 156. Keying on the winner would cancel a
+  jump a closing rocket genuinely earned — mixed-scene behaviour the comment never argued about. Shipped
+  `rocket_in_play` instead, set after the combat gate so a low-skill bot's filtered-out rocket doesn't
+  count. Mixed scenes are then **unchanged**, and the jump is removed only in grenade-only scenes, which
+  is exactly F26's claim. Verified the arithmetic rather than taking the review's word.
+- **2026-12-04, T12 — a log field derived from a proxy is a lie waiting to be read.** The first attempt at
+  naming the threat in the dodge log derived it from `dodge.jump`: "not jumping" logged as "grenade". But
+  a rocket that is *airborne* also leaves `jump` false, so the field would have mislabelled rockets as
+  grenades — recreating F26's exact defect (a field whose meaning doesn't match its label) one commit after
+  fixing it. `DodgeAction` now carries `rocket_in_play` explicitly. **Rule: if a log line needs a fact the
+  payload doesn't carry, carry it — don't infer it from a correlated flag.**
+- **2026-12-04, T12 — two mutations, two named failures.** `let jump = roughly_grounded(view)` (today's
+  bug) fails exactly `grenade_dodge_strafes_without_jumping`; `let jump = rocket_in_play` (grounded guard
+  dropped) fails exactly `rocket_dodge_does_not_jump_while_airborne`. The airborne case is what makes the
+  second meaningful — without it, dropping the `&&` ships green with every other test passing. This is the
+  second task in a row where the mutation run found a hole the test suite alone would not have.
+- **2026-12-04, T12 — I broke the follow-up table's markdown twice, and the second time I found it by
+  counting rather than eyeballing.** The table's header is `| Item | What | Why not here |` — three columns,
+  four pipes per row. I wrote seven rows with two columns, and one carried unescaped `|v.z|` inside a code
+  span, which breaks rendering as well. Both fixed; every row now has exactly four separators and the two
+  code-span pipes are escaped. **The check that caught it is `awk -F'|'` counting pipes per row and bucketing
+  them — run it after touching any table in this repo, not after rendering it.** An earlier instance of the
+  same mistake (T7-a/b/c) was caught the same way; that is two, so it is a habit gap, not a slip.
+- **2026-12-04, T12 — a stale comment is in scope when the rename creates it.** `best_is_rocket_jump` →
+  `roughly_grounded` required updating `main.rs:985`, a comment inside the T11 falsifiability anchor's
+  fixture. Left alone it becomes a dangling reference to a function that no longer exists, in a block the
+  next reader is explicitly told to trust — the same defect class as F26. Three further doc sites (module
+  bullet list, `DodgeAction.jump` field doc, the renamed fn's own docstring) were already lying after the
+  change and are fixed in the same commit.
+- **2026-12-04, T12 — filed four things rather than folding them in.** T12-a (the score isn't comparable
+  across kinds; T12 made it load-bearing but sidestepped it), T12-b (**`danger.rs`'s "we lack a cheap
+  oracle" premise is false** — `PMF_ON_GROUND` exists at `traverse.rs:41-43` and already rides on
+  `SelfState.flags` via `perception.rs:671`; the velocity proxy is strictly worse because it reads true at
+  a jump's apex), T12-c (open question on close-range grenades, unmeasurable until Bug 8/N7 revives the
+  obituary path), T12-d (a new reachable "stands perfectly still" state). None are F26; each is its own
+  task or a decision.
