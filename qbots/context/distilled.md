@@ -299,10 +299,14 @@ is cached; skip for pure `astar`). Four modes, by selection strategy:
   graph node with a goal-ward `EdgeKind::Jump` (cos > 0.26), A* takes the segment to execute the
   launch (navmesh's `current_edge_is_jump` is always false), then control returns to navmesh.
 
-Gotcha: `NavigationDriver::current_edge_is_jump` keys on `(prev_waypoint → current_waypoint)`,
-and `prev_waypoint` is `None` until the first waypoint advance — so a jump on the **first** edge
-of a fresh plan isn't reported until the bot advances off the start node. Hybrids that rely on it
-(segment) must not assume the jump flag fires immediately after `set_goal`.
+Fixed by Plan 75 T13: `NavigationDriver::current_edge_is_jump` keys on
+`(prev_waypoint → current_waypoint)`, and `prev_waypoint` used to stay `None` until the first
+waypoint advance — so a jump on the **first** edge of a fresh plan was not reported until the bot
+advanced off the start node. `commit_path` now re-anchors `prev_waypoint` via `reanchor_prev()`,
+as do `smooth_with_cm` (both branches), `force_replan` and the fell-off-ledge skip. **The flag now
+fires immediately after `set_goal`**, so hybrids may rely on it — but note the converse gotcha T13
+also closed: a *stale* predecessor could name a real special edge elsewhere in the graph (nodes are
+shared across paths), pressing jump on a walk leg. Overwriting on every path change removes that.
 
 ## Live mode competition — `qbots competition`
 Spawn N bots **per** nav `--mode` in one process to see which backend frags best:

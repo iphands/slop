@@ -276,8 +276,42 @@ impl NavigationDriver {
             self.current_path[0]
         };
         self.current_waypoint = Some(first);
+        // Plan 75 T13 (N5/F19): the edge now being walked is `path[0] → path[1]`.
+        self.reanchor_prev();
         self.goal_age_ticks = 0;
         self.goal_abandoned = false;
+    }
+
+    /// Maintain the invariant **`prev_waypoint` == the node before `current_waypoint` in
+    /// `current_path`** (`None` when there is no such node — current is `path[0]`, absent
+    /// from the path, or unset).
+    ///
+    /// Every site that moves either half of that pair must call this. The four `edge_kind`
+    /// predicates and `teleport_pad_target` all read `(prev_waypoint, current_waypoint)`,
+    /// and `NavGraph::edge_kind` returns `Walk` for **any** unknown pair — so a stale
+    /// predecessor silently turns a Jump / Ride / Teleport / Swim leg into a walk, and the
+    /// bot walks off a jump ledge or never boards a train.
+    ///
+    /// The hazard runs in BOTH directions. A stale node can also accidentally name a *real*
+    /// special edge elsewhere in the graph — nodes are shared across paths — which reads as
+    /// a false positive: jump pressed on a walk leg, or steering into a teleport pad the bot
+    /// is not routed through. Overwriting on every path change is what removes that class,
+    /// so do not "simplify" it away.
+    ///
+    /// `update()`'s advance (`:691`) and its goal-reached clear (`:697`) already maintain the
+    /// invariant by hand; they are left alone because they are correct and on the hot path.
+    fn reanchor_prev(&mut self) {
+        // Computed before the assignment: the closure borrows `self.current_path` and the
+        // result is a `usize`, so no borrow is live when `prev_waypoint` is written.
+        let prev = self
+            .current_waypoint
+            .and_then(|w| self.current_path.iter().position(|&n| n == w))
+            // `i > 0` is load-bearing, not tidiness: a single-node path (or a skip to
+            // `path[0]`) has no edge to classify, so `prev` must be `None` rather than a
+            // node that is also the current one.
+            .filter(|&i| i > 0)
+            .map(|i| self.current_path[i - 1]);
+        self.prev_waypoint = prev;
     }
 
     pub fn current_waypoint(&self) -> Option<usize> {
@@ -623,6 +657,11 @@ impl NavigationDriver {
                             self.near_wp_ticks = 0;
                             if let Some(si) = skip_idx {
                                 self.current_waypoint = Some(self.current_path[si]);
+                                // Plan 75 T13: `si` indexes into `current_path`, so the skip's
+                                // intent — resume from a later node ON THE SAME PATH — gets
+                                // exactly the right predecessor. Left stale, the next edge read
+                                // classified the pre-skip pair.
+                                self.reanchor_prev();
                             } else {
                                 // No same-floor node ahead: force replan so A* finds
                                 // a route that avoids the now-blacklisted fell-from node.
@@ -744,6 +783,11 @@ impl NavigationDriver {
     pub fn force_replan(&mut self) {
         self.current_path.clear();
         self.current_waypoint = None;
+        // Plan 75 T13: not strictly needed — with `current_waypoint` gone every reader
+        // matches `(Some, Some)` and returns false — but the invariant should be true
+        // everywhere rather than "the readers happen to return false". One line, and it
+        // closes the window where a stale predecessor waits for the next `commit_path`.
+        self.prev_waypoint = None;
         self.last_goal_node = None;
     }
 
@@ -834,6 +878,11 @@ impl NavigationDriver {
                 "smooth_with_cm: path shortened"
             );
             self.current_waypoint = new_wp;
+            // Plan 75 T13: BOTH branches need this, not just the re-anchor one. When
+            // `old_wp` survives smoothing its predecessor in the *old* path may no longer be
+            // its predecessor here — corner-cutting removes nodes — so the pair can be stale
+            // even though the waypoint itself is unchanged.
+            self.reanchor_prev();
         }
     }
 }
@@ -1025,5 +1074,112 @@ mod tests {
             .pursue_target(Vec3::new(2001.0, 0.0, 0.0))
             .expect("target");
         assert!(t.x > 2000.0, "target is forward along the path, got {t}");
+    }
+
+    /// Plan 75 T13 (N5/F19). `prev_waypoint` follows the path it belongs to, so the FIRST
+    /// edge of a freshly committed path keeps its kind instead of reading as `Walk`.
+    ///
+    /// The fixture-sanity assert below is load-bearing, not decoration: `NavGraph::edge_kind`
+    /// returns `Walk` for ANY unknown pair, so a fixture that silently lost its jump edge and
+    /// the bug produce **byte-identical** `false` answers. Without it this test could not tell
+    /// "the fix works" from "the graph never had the edge" — the same unfalsifiability that
+    /// made three of T10's five tests vacuous.
+    #[test]
+    fn first_edge_of_a_fresh_path_keeps_its_kind() {
+        use std::sync::Arc;
+        // Chain A(0)→B(1)→C(2) at 100u; **A→B is the jump link**, so the very first edge of
+        // a freshly committed path is a jump.
+        let g = Arc::new(NavGraph::from_raw_with_jumps(
+            vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [200.0, 0.0, 0.0]],
+            vec![
+                vec![(1, 100.0)],
+                vec![(0, 100.0), (2, 100.0)],
+                vec![(1, 100.0)],
+            ],
+            vec![(0, 1, 90.0)],
+        ));
+        // FIXTURE SANITY — proves the graph really carries the edge before we test the driver.
+        assert!(
+            matches!(g.edge_kind(0, 1), EdgeKind::Jump { .. }),
+            "fixture must actually carry the A→B jump, else the test proves nothing"
+        );
+
+        let mut nav = NavigationDriver::new(Arc::clone(&g));
+        nav.set_goal(NavGoal::Waypoint(2), Vec3::new(0.0, 0.0, 0.0));
+        assert_eq!(nav.current_waypoint(), Some(1), "aiming at B");
+        assert!(
+            nav.current_edge_is_jump(),
+            "the first edge of a fresh path must keep its kind"
+        );
+
+        // NEGATIVE CONTROLS: the other three predicates must stay false on a jump fixture,
+        // or the four are indistinguishable and this test proves nothing about selectivity.
+        assert!(!nav.current_edge_is_swim());
+        assert!(!nav.current_edge_is_ride());
+        assert!(!nav.current_edge_is_teleport());
+    }
+
+    /// The replan direction, which is also the only test that exercises the FALSE-POSITIVE
+    /// half of the bug: a stale predecessor can accidentally name a *real* special edge
+    /// elsewhere in the graph, because nodes are shared across paths.
+    ///
+    /// Replaces the plan's Swim-replan test — there is no `add_swim_edge` in the world crate
+    /// (swim edges fall out of 3-D water connectivity inside `from_raw`), so that fixture is
+    /// real setup cost for a mechanism the Jump tests already cover.
+    #[test]
+    fn a_replanned_path_does_not_inherit_the_old_predecessor() {
+        use std::sync::Arc;
+        // A(0)→B(1) walk, B(2... i.e. 1→2) is the jump.
+        let g = Arc::new(NavGraph::from_raw_with_jumps(
+            vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [200.0, 0.0, 0.0]],
+            vec![
+                vec![(1, 100.0)],
+                vec![(0, 100.0), (2, 100.0)],
+                vec![(1, 100.0)],
+            ],
+            vec![(1, 2, 90.0)],
+        ));
+        assert!(
+            matches!(g.edge_kind(1, 2), EdgeKind::Jump { .. }),
+            "fixture sanity: B→C must be the jump"
+        );
+
+        let mut nav = NavigationDriver::new(Arc::clone(&g));
+        // Leg 1: A→B, a walk.
+        nav.set_goal(NavGoal::Waypoint(1), Vec3::new(0.0, 0.0, 0.0));
+        assert!(!nav.current_edge_is_jump(), "A→B is a walk — control case");
+
+        // Leg 2: replan from B toward C, whose first edge IS the jump. A predecessor left
+        // over from leg 1 would make this read as an unknown pair → Walk.
+        nav.force_replan();
+        nav.set_goal(NavGoal::Waypoint(2), Vec3::new(100.0, 0.0, 0.0));
+        assert_eq!(nav.current_waypoint(), Some(2), "aiming at C");
+        assert!(
+            nav.current_edge_is_jump(),
+            "B→C must keep its kind after a replan"
+        );
+    }
+
+    /// The single-node branch: already at the goal, so there is NO edge to classify and
+    /// `prev_waypoint` must be `None` rather than the current node. This is the case an
+    /// inline `prev = Some(path[0])` would get wrong.
+    #[test]
+    fn a_single_node_path_has_no_edge() {
+        use std::sync::Arc;
+        let g = Arc::new(NavGraph::from_raw_with_jumps(
+            vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]],
+            vec![vec![(1, 100.0)], vec![(0, 100.0)]],
+            vec![],
+        ));
+        let mut nav = NavigationDriver::new(Arc::clone(&g));
+        // Goal is the node we are already standing on.
+        nav.set_goal(NavGoal::Waypoint(0), Vec3::new(0.0, 0.0, 0.0));
+        assert!(
+            !nav.current_edge_is_jump(),
+            "no edge, so no predicate may fire"
+        );
+        assert!(!nav.current_edge_is_swim());
+        assert!(!nav.current_edge_is_ride());
+        assert!(!nav.current_edge_is_teleport());
     }
 }

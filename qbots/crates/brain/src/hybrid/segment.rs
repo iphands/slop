@@ -231,8 +231,9 @@ mod tests {
             Backend::Astar,
             "goal-ward jump link hands off to A*"
         );
-        // A* now plans through the jump edge (its current_edge_is_jump fires once it advances
-        // off the start node and prev_waypoint is set — first-edge timing is a nav-driver detail).
+        // A* now plans through the jump edge. As of Plan 75 T13 its `current_edge_is_jump`
+        // fires immediately after `set_goal` — `commit_path` re-anchors `prev_waypoint` —
+        // so the first-edge timing caveat this comment used to carry is gone.
         assert_eq!(
             d.current_waypoint(),
             Some(1),
