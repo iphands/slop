@@ -1932,6 +1932,15 @@ fn floor_waypoints_multi(
 
         // Step downward through the solid brush we just hit to find the next
         // empty cavity below. Steps of 8 u handle the thinnest realistic Q2 brush.
+        //
+        // Plan 75 T7 — note the deliberate asymmetry with the locator above, which stays
+        // MASK_SOLID. This is the same column walk answering "what is solid here" with the
+        // player mask, and `point_contents` is LEAF-only (it descends to the leaf and never
+        // tests its brushes), so the widened mask only bites where the LEAF itself carries
+        // PLAYERCLIP — the 239/240 case in the T7 census — where it can end the scan earlier
+        // and drop a floor waypoint. That is the intended semantics: a node inside a
+        // player-solid leaf would be rejected by the HULL_MINS stand trace above anyway, so
+        // stopping here just declines it sooner.
         let mut exit_z = floor_z - 8.0;
         let mut found_next = false;
         while exit_z > floor_min_z {

@@ -105,12 +105,12 @@ const MAGIC: &[u8; 7] = b"QBNAVC2";
 // `point_contents` loops are switched; the point-extent FLOOR locators
 // (`floor_waypoints_multi`, heightfield's floor loop, `ground_node`) and the liquid-bed
 // probes are deliberately NOT, each with a comment saying why. Node and edge sets change →
-// regen. NOTE: the observable diff is MAP-DEPENDENT. A census of 28 real BSPs found 18 with
-// `CONTENTS_PLAYERCLIP` brushes and 10 with none at all (240 target brushes total), so a null
-// diff on a given map means that map has no clip geometry, not that the fix failed. The
-// census also bounds the leaf-gate caveat: `trace_to_leaf` returns before scanning brushes
-// when the LEAF carries no matching bit, and 239 of the 240 target brushes sit in a leaf the
-// new mask matches — the single exception is one brush on `chaosctf_fury`.
+// regen. NOTE: the observable diff is MAP-DEPENDENT — an out-of-tree census of 28 baseq2
+// BSPs (2026-12-04, method and per-map table in the Plan 75 tracker) found roughly two
+// thirds carry `CONTENTS_PLAYERCLIP` brushes and the rest carry none, so a null diff on a
+// given map means that map has no clip geometry, not that the fix failed. The leaf gate in
+// `trace_to_leaf` (`collision.c:809`) is vendor parity, NOT a gap: the server applies the
+// same gate against the same clipmask, so do not "fix" a missed brush by dropping it.
 const VERSION: u8 = 28;
 
 /// Generation-constant + BSP-structural snapshot for cache invalidation.

@@ -145,6 +145,15 @@ pub fn find_best_direction(cm: &CollisionModel, origin: Vec3, view_yaw: f32) -> 
         let mut score = t.fraction * TRACE_DIST;
 
         // Down-probe from the endpoint: penalise long falls (ledge risk).
+        //
+        // Plan 75 T7 — `MASK_PLAYERSOLID | MASK_WATER` is a QBOTS composite, NOT a vendor
+        // mask, so do not go looking for it in `shared.h`. The water half is the point: it
+        // makes the probe stop on a liquid SURFACE instead of passing through onto the bed,
+        // which would otherwise read as a long fall and halve the score of a direction that
+        // merely ends at a pool edge (:163 skips that direction outright a few lines down).
+        // The solid half follows the hull rule, so a clip brush counts as a floor here — and
+        // the sibling fan trace above uses the same mask, or direction scoring would treat a
+        // clip wall as open while treating a clip floor as solid.
         let ep = t.endpos;
         let down_end = [ep[0], ep[1], ep[2] - DOWN_DIST];
         let down = cm.trace(

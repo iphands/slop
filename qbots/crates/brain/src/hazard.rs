@@ -212,6 +212,11 @@ pub fn escape_from_lava(cm: &CollisionModel, pos: Vec3) -> Option<Vec3> {
                 continue; // inside the pool wall at this range — try farther out
             }
             let bot = [p.x, p.y, pos.z - 64.0];
+            // Plan 75 T7 — MASK_SOLID on purpose, same reasoning as the other bed probe in
+            // this file: this one classifies the floor under a pool, and a clip brush over
+            // lava must not read as survivable ground. The occupancy check just above IS
+            // MASK_PLAYERSOLID — "can the bot be here" and "what is under here" are
+            // different questions and must not share a mask.
             let t = cm.trace(&top, &bot, &zero, &zero, MASK_SOLID);
             if t.startsolid || t.fraction >= 1.0 {
                 continue; // no floor in the band — still over the pool

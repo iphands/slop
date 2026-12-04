@@ -2923,6 +2923,12 @@ async fn main() -> ExitCode {
                         center[1] + dir[1] * RAY,
                         center[2],
                     ];
+                    // Plan 75 T7 — deliberately MASK_SOLID. This command is a map-GEOMETRY
+                    // bounds dump: it prints `WALL`/`clear` per ray beside `point_contents`
+                    // and `is_solid()`, both of which are MASK_SOLID predicates, and it has
+                    // no hull trace and no `pt-CLEAR` column to stay consistent with. It
+                    // answers "what geometry is here", not "can a hull pass" — for the
+                    // latter use the edge inspector, whose three columns DO share a mask.
                     let t = cm.trace(&center, &end, &[0.0; 3], &[0.0; 3], world::MASK_SOLID);
                     tracing::info!(
                         "  dir ({:+.1},{:+.1}): frac={:.3}  hit at {:.0} units  {}",
