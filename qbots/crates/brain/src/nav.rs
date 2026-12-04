@@ -20,6 +20,13 @@ const GIVEUP_BLACKLIST_MAX: usize = 32;
 /// Ledge blacklist cap: persistent within a goal attempt; can be larger because
 /// ledge nodes are confirmed false-edge targets, not just transient obstacles.
 const LEDGE_BLACKLIST_MAX: usize = 64;
+/// Fell-off-ledge EDGE blacklist cap (Plan 75 T15). Its own const, not a reuse of
+/// `LEDGE_BLACKLIST_MAX`: the two lists have different eviction policies and will
+/// diverge, exactly as `GIVEUP_BLACKLIST_MAX` (32) is separate from this one.
+/// Eviction is LRU — see `NavigationDriver::blacklist_edge`. Only bites after 64
+/// *distinct* edges have dropped this bot, which on a Q2 DM map is already
+/// pathological; before T15 the list had NO cap at all and was never cleared.
+const EDGE_BLACKLIST_MAX: usize = 64;
 /// Desperate-requery guard (Plan 08 T3): if a risk-weighted path is more than
 /// this many × the straight-line distance, the whole region is hot and we drop
 /// the overlay rather than pay an absurd detour ("desperate re-query with W_d=0").
@@ -95,7 +102,13 @@ pub struct NavigationDriver {
     /// Specific (prev, dest) edges confirmed to cause falls. More surgical than
     /// node blacklisting: lets A* still reach `dest` via other incoming edges
     /// (different approach directions) while avoiding the exact dangerous path.
-    edge_blacklist: HashSet<(usize, usize)>,
+    ///
+    /// A `VecDeque`, not the `HashSet` this was before T15, so insertion order is
+    /// available for LRU eviction at `EDGE_BLACKLIST_MAX`. Membership tests go through
+    /// `edge_blacklist_set()`, derived per replan exactly as `blacklist_set()` already
+    /// is for the node lists — one storage structure, so there is no set/deque
+    /// agreement invariant to break.
+    edge_blacklist: std::collections::VecDeque<(usize, usize)>,
 }
 
 impl NavigationDriver {
@@ -113,7 +126,7 @@ impl NavigationDriver {
             prev_waypoint: None,
             waypoint_blacklist: std::collections::VecDeque::new(),
             ledge_blacklist: std::collections::VecDeque::new(),
-            edge_blacklist: HashSet::new(),
+            edge_blacklist: std::collections::VecDeque::new(),
         }
     }
 
@@ -206,48 +219,100 @@ impl NavigationDriver {
             .collect()
     }
 
+    /// Build the edge-blacklist lookup set for A*. Derived per call, mirroring
+    /// `blacklist_set()` above: ≤ `EDGE_BLACKLIST_MAX` entries, rebuilt at replan
+    /// frequency (`set_goal` only re-runs A* when the goal changes), not per tick.
+    /// A single source of truth beats a cached set plus an invalidation path.
+    fn edge_blacklist_set(&self) -> HashSet<(usize, usize)> {
+        self.edge_blacklist.iter().copied().collect()
+    }
+
+    /// Blacklist the directed edge `from → to` that dropped the bot.
+    ///
+    /// **LRU, not FIFO.** The geometry that caused a fall does not expire — an old fall
+    /// is not a stale fall, it is just an old fall. What *should* expire is an edge the
+    /// bot has stopped falling off, because it has demonstrably found another way. So a
+    /// repeat fall refreshes the entry to the back and eviction at the cap drops the
+    /// least recently triggered edge.
+    ///
+    /// The `retain` is what makes this safe to call repeatedly: the field used to be a
+    /// `HashSet`, whose `insert` is idempotent, and a bare `push_back` is not. Without
+    /// this guard, repeated falls over one edge would consume up to `EDGE_BLACKLIST_MAX`
+    /// slots with duplicates and evict *distinct* dangerous edges. O(cap) and only runs
+    /// at fall time.
+    fn blacklist_edge(&mut self, from: usize, to: usize) {
+        let key = (from, to);
+        self.edge_blacklist.retain(|k| *k != key);
+        self.edge_blacklist.push_back(key);
+        if self.edge_blacklist.len() > EDGE_BLACKLIST_MAX {
+            self.edge_blacklist.pop_front();
+        }
+    }
+
     /// Plan a path `start → target`, applying the risk overlay (Plan 08 T3) with
     /// a desperate fallback: weighted A\* first; if that yields no path or a
     /// degenerate (absurdly long) detour — the whole region is hot — re-query
     /// with the overlay dropped ("desperate re-query with W_d=0").
     /// Also applies the waypoint blacklist to avoid repeatedly-stuck nodes.
+    ///
+    /// **Both blacklists are applied in every arm** (Plan 75 T15 / F16). Before T15 only
+    /// the no-overlay arm passed `edge_blacklist`: the two overlay arms called
+    /// `path_weighted`, which has no edge parameter at all, and the degeneracy fallback
+    /// called `path_excluding`, node-only. Since `main.rs` installs an overlay at 10 Hz,
+    /// that meant a fell-off-ledge edge was re-crossed on the next replan almost every
+    /// time — the blacklist was honoured in the one arm that rarely runs.
     fn plan_path(&self, start: usize, target: usize) -> Option<Vec<usize>> {
         let bl = self.blacklist_set();
-        // No overlay → blacklist-only A* (with edge blacklist applied).
+        // Derived once, shared by the query and the fallback below.
+        let ebl = self.edge_blacklist_set();
+        // No overlay → blacklist-only A*. Deliberately left on its own entry point so
+        // this arm's routing loop is bit-for-bit what it was before T15; the two arms
+        // are unified in a follow-up commit so that behaviour change has its own
+        // attribution instead of riding along with the bug fix.
         let Some(overlay) = self.risk_overlay.as_deref() else {
             return self
                 .nav_graph
-                .path_excluding_edges(start, target, &bl, &self.edge_blacklist);
+                .path_excluding_edges(start, target, &bl, &ebl);
         };
-        // Weighted path with blacklist penalty already embedded in the overlay.
-        // Build a combined overlay: overlay[n] + PENALTY for blacklisted nodes.
-        let path = if bl.is_empty() {
-            self.nav_graph.path_weighted(start, target, overlay)?
-        } else {
-            const PENALTY: f32 = 1_000_000.0;
-            let combined: Vec<f32> = overlay
-                .iter()
-                .enumerate()
-                .map(|(i, &v)| if bl.contains(&i) { v + PENALTY } else { v })
-                .collect();
-            self.nav_graph.path_weighted(start, target, &combined)?
-        };
-        // Degeneracy guard.
-        let straight = Vec3::from(self.nav_graph.nodes[start])
-            .distance(Vec3::from(self.nav_graph.nodes[target]));
-        if straight > DEGEN_MIN_STRAIGHT {
-            let len = self.nav_graph.path_len(&path);
-            if len > straight * DEGEN_FACTOR {
-                tracing::debug!(
-                    straight,
-                    len,
-                    "risk-weighted path degenerate; retrying unweighted"
-                );
-                return self.nav_graph.path_excluding(start, target, &bl);
-            }
+        // Overlay active → weighted A\* that HONOURS the edge blacklist. The node
+        // blacklist is passed as `node_bl` rather than baked into the overlay, so both
+        // arms get the same additive treatment instead of one of them hand-rolling it.
+        let path = self
+            .nav_graph
+            .path_weighted_excluding_edges(start, target, overlay, &bl, &ebl)?;
+        // Degeneracy guard — overlay arm only, as it always was. With no overlay this
+        // would re-run the *same* query and log a detour blamed on a risk weighting
+        // that was never applied.
+        if self.is_degenerate(start, target, &path) {
+            let straight = Vec3::from(self.nav_graph.nodes[start])
+                .distance(Vec3::from(self.nav_graph.nodes[target]));
+            tracing::debug!(
+                straight,
+                len = self.nav_graph.path_len(&path),
+                "risk-weighted path degenerate; retrying unweighted"
+            );
+            // Desperate re-query: overlay DROPPED, **both blacklists KEPT**. The empty
+            // overlay here is deliberate, not an oversight — `&[]` means "no risk
+            // weighting", and carrying the blacklists across is the entire point.
+            return self
+                .nav_graph
+                .path_weighted_excluding_edges(start, target, &[], &bl, &ebl);
         }
         tracing::debug!("nav path found (weighted): {} nodes", path.len());
         Some(path)
+    }
+
+    /// True when the plan detours further than `DEGEN_FACTOR`× the straight line, and
+    /// the straight line is long enough for the ratio to mean anything.
+    ///
+    /// `path_len` sums **base** node distances, not the penalised A\* costs, so a
+    /// PENALTY never inflates `len`: this fires on geometric detours only, never on a
+    /// path that is merely expensive. Worth knowing before anyone "fixes" it to use the
+    /// A\* cost — a blacklisted-but-short route would then trip the guard forever.
+    fn is_degenerate(&self, start: usize, target: usize, path: &[usize]) -> bool {
+        let straight = Vec3::from(self.nav_graph.nodes[start])
+            .distance(Vec3::from(self.nav_graph.nodes[target]));
+        straight > DEGEN_MIN_STRAIGHT && self.nav_graph.path_len(path) > straight * DEGEN_FACTOR
     }
 
     /// Store the path and set the first *meaningful* waypoint (skip the start node,
@@ -647,7 +712,7 @@ impl NavigationDriver {
                             // Only fall back to node-blacklisting when prev is unknown
                             // (bot fell from the very first path node with no predecessor).
                             if let Some(prev_idx) = prev_in_path {
-                                self.edge_blacklist.insert((prev_idx, wp_idx));
+                                self.blacklist_edge(prev_idx, wp_idx);
                             } else if !self.ledge_blacklist.contains(&wp_idx) {
                                 self.ledge_blacklist.push_back(wp_idx);
                                 if self.ledge_blacklist.len() > LEDGE_BLACKLIST_MAX {
@@ -730,7 +795,14 @@ impl NavigationDriver {
                         self.prev_waypoint = Some(wp_idx);
                         self.current_waypoint = Some(next_wp);
                     } else {
-                        // Reached the goal; clear both blacklists.
+                        // Reached the goal; clear both NODE blacklists. `edge_blacklist`
+                        // is deliberately NOT cleared (Plan 75 T15): a node is only stuck
+                        // *relative to the route we were taking*, but an edge that dropped
+                        // us is dangerous regardless of whether we reached a goal in
+                        // between. Clearing it here would let the next goal route straight
+                        // back over the same staircase — the bug T15 fixes, reintroduced on
+                        // a timer. It is bounded by LRU + `EDGE_BLACKLIST_MAX` instead, so
+                        // it self-drains. Do not "make these three lists consistent".
                         self.waypoint_blacklist.clear();
                         self.ledge_blacklist.clear();
                         self.prev_waypoint = None;
@@ -1019,6 +1091,181 @@ mod tests {
             nav.current_waypoint(),
             Some(1),
             "cleared overlay returns to B"
+        );
+    }
+
+    // ── Plan 75 T15 (F16): the edge blacklist must survive every arm of `plan_path` ──
+    //
+    // `plan_path` had three arms and honoured `edge_blacklist` in exactly one: the
+    // no-overlay early return at `:217-221`. The two overlay arms (`:225`, `:233`) called
+    // `path_weighted`, which has no edge parameter at all, and the degeneracy fallback
+    // (`:246`) called `path_excluding`, node-only. So whenever a risk overlay was active —
+    // the normal case, since `main.rs:1815` sets one at 10 Hz — a fell-off-ledge edge was
+    // re-crossed on the very next replan.
+    //
+    // These are the tests that should have existed: `path_excluding_edges` itself had
+    // zero coverage workspace-wide, which is why the bug survived.
+
+    /// The overlay arm must honour the edge blacklist. Diamond: A→C is 200u via B and
+    /// 282u via D, so blacklisting A→B has to cost the detour. The overlay is neutral
+    /// (all zeros) so the ONLY thing that can change the route is the blacklist — and
+    /// `DEGEN_MIN_STRAIGHT` is 256 while the straight line here is 200, so the degeneracy
+    /// guard never runs and cannot mask the result.
+    #[test]
+    fn edge_blacklist_is_honoured_under_a_risk_overlay() {
+        use std::sync::Arc;
+        let g = Arc::new(NavGraph::from_raw(
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 100.0, 0.0],
+                [0.0, 200.0, 0.0],
+                [100.0, 100.0, 0.0],
+            ],
+            vec![
+                vec![(1, 100.0), (3, 141.0)],
+                vec![(0, 100.0), (2, 100.0)],
+                vec![(1, 100.0), (3, 141.0)],
+                vec![(0, 141.0), (2, 141.0)],
+            ],
+        ));
+        let mut nav = NavigationDriver::new(Arc::clone(&g));
+
+        // Control: no overlay, no blacklist → the short route via B.
+        nav.set_goal(NavGoal::Waypoint(2), Vec3::new(0.0, 0.0, 0.0));
+        assert_eq!(
+            nav.current_waypoint(),
+            Some(1),
+            "control: unweighted picks B"
+        );
+
+        // Overlay ACTIVE and neutral, A→B blacklisted → must detour via D.
+        nav.set_risk_overlay(vec![0.0; 4]);
+        nav.blacklist_edge(0, 1);
+        nav.force_replan();
+        nav.set_goal(NavGoal::Waypoint(2), Vec3::new(0.0, 0.0, 0.0));
+        assert_eq!(
+            nav.current_waypoint(),
+            Some(3),
+            "the overlay arm dropped the edge blacklist and re-crossed A→B"
+        );
+    }
+
+    /// A graph whose weighted route is a geometric detour, so the degeneracy guard at
+    /// `:238-248` actually fires. `path_len` sums **base** node distances, not the
+    /// penalised costs, so the guard measures geometry: straight 0→3 is 300 (> the 256
+    /// floor) and the detour is 1700 (> 5 × 300).
+    ///
+    ///   0=(0,0,0) 1=(100,0,0) 2=(200,0,0) 3=(300,0,0) goal — direct, 300u
+    ///   4=(0,700,0) 5=(300,700,0) — detour, 700+300+700 = 1700u
+    ///
+    /// Overlay [+5000] on nodes 1 and 2 makes the direct route cost 10300 against the
+    /// detour's 1700, so the weighted arm returns the detour and the guard fires. All
+    /// nodes are at z=0, so `vpen` is zero throughout and cannot interfere.
+    fn degeneracy_fixture() -> Arc<NavGraph> {
+        Arc::new(NavGraph::from_raw(
+            vec![
+                [0.0, 0.0, 0.0],
+                [100.0, 0.0, 0.0],
+                [200.0, 0.0, 0.0],
+                [300.0, 0.0, 0.0],
+                [0.0, 700.0, 0.0],
+                [300.0, 700.0, 0.0],
+            ],
+            vec![
+                vec![(1, 100.0), (4, 700.0)],
+                vec![(0, 100.0), (2, 100.0)],
+                vec![(1, 100.0), (3, 100.0)],
+                vec![(2, 100.0), (5, 700.0)],
+                vec![(0, 700.0), (5, 300.0)],
+                vec![(4, 300.0), (3, 700.0)],
+            ],
+        ))
+    }
+
+    /// Control for the test below: the guard fires and the fallback drops the overlay, so
+    /// the committed path is the SHORT direct route. Passes today — it pins the guard.
+    #[test]
+    fn the_degeneracy_fallback_drops_the_overlay() {
+        let g = degeneracy_fixture();
+        let mut nav = NavigationDriver::new(Arc::clone(&g));
+        nav.set_risk_overlay(vec![0.0, 5000.0, 5000.0, 0.0, 0.0, 0.0]);
+        nav.set_goal(NavGoal::Waypoint(3), Vec3::new(0.0, 0.0, 0.0));
+        assert_eq!(
+            nav.current_waypoint(),
+            Some(1),
+            "guard fired, overlay dropped, direct route 0-1-2-3 committed"
+        );
+    }
+
+    /// The degeneracy fallback must keep the EDGE blacklist even though it drops the
+    /// overlay. Same fixture: without this, the fallback is `path_excluding` (node-only),
+    /// so blacklisting 1→2 is ignored and the bot walks straight back over the edge that
+    /// dropped it. Expect the detour (waypoint 4); today it returns the direct route (1).
+    #[test]
+    fn the_degeneracy_fallback_keeps_the_edge_blacklist() {
+        let g = degeneracy_fixture();
+        let mut nav = NavigationDriver::new(Arc::clone(&g));
+        nav.set_risk_overlay(vec![0.0, 5000.0, 5000.0, 0.0, 0.0, 0.0]);
+        nav.blacklist_edge(1, 2);
+        nav.force_replan();
+        nav.set_goal(NavGoal::Waypoint(3), Vec3::new(0.0, 0.0, 0.0));
+        assert_eq!(
+            nav.current_waypoint(),
+            Some(4),
+            "the fallback dropped the edge blacklist and re-crossed 1→2"
+        );
+    }
+
+    /// The bound and the eviction policy. Edges here are arbitrary tuples — this tests the
+    /// storage structure, not routing, so the 2-node graph is only there to build a driver.
+    #[test]
+    fn edge_blacklist_is_bounded_and_deduplicates() {
+        use std::sync::Arc;
+        let g = Arc::new(NavGraph::from_raw(
+            vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]],
+            vec![vec![(1, 100.0)], vec![(0, 100.0)]],
+        ));
+        let mut nav = NavigationDriver::new(Arc::clone(&g));
+        for i in 0..EDGE_BLACKLIST_MAX {
+            nav.blacklist_edge(i, i + 1);
+        }
+        assert_eq!(
+            nav.edge_blacklist.len(),
+            EDGE_BLACKLIST_MAX,
+            "the list is capped"
+        );
+
+        // A repeat fall must REFRESH, not append. Refresh a **middle** edge on purpose:
+        // refreshing the front is indistinguishable from "appended a duplicate and the
+        // cap popped the front", because the duplicate lands at the back and the oldest
+        // — which is the same edge — leaves at the front. That made the first draft of
+        // this assertion vacuous: deleting `retain` entirely still passed it.
+        nav.blacklist_edge(5, 6);
+        assert_eq!(
+            nav.edge_blacklist.iter().filter(|&&k| k == (5, 6)).count(),
+            1,
+            "a repeat fall refreshes the entry instead of appending a duplicate"
+        );
+        assert_eq!(
+            nav.edge_blacklist.front(),
+            Some(&(0, 1)),
+            "(0,1) is now the least recently triggered; (5,6) moved to the back"
+        );
+
+        // One past the cap evicts exactly one — under LRU the LEAST RECENTLY TRIGGERED,
+        // not the oldest inserted. This is the assertion that pins the deviation from the
+        // plan's FIFO: (0,1) was inserted first but refreshed... it was NOT refreshed, so
+        // it is both oldest and least-recently-used here, and (1,2) is what survives it.
+        nav.blacklist_edge(EDGE_BLACKLIST_MAX, EDGE_BLACKLIST_MAX + 1);
+        assert_eq!(nav.edge_blacklist.len(), EDGE_BLACKLIST_MAX, "still capped");
+        assert_eq!(
+            nav.edge_blacklist.front(),
+            Some(&(1, 2)),
+            "(0,1) was evicted as the least recently triggered edge"
+        );
+        assert!(
+            nav.edge_blacklist.contains(&(5, 6)),
+            "the refreshed edge survived — LRU does not expire an edge on age alone"
         );
     }
 

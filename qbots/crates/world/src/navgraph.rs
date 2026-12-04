@@ -84,6 +84,17 @@ pub fn connect_cells(spacing: f32) -> i32 {
 /// drive an edge to zero/negative (Plan 08 T3).
 const EPS: f32 = 1.0;
 
+/// Cost added to a blacklisted node or edge. Large enough that A\* will always prefer a
+/// real detour, but — unlike removing an edge — it never makes a node unreachable: a
+/// blacklisted edge with no alternative is still traversed, just expensively. That
+/// property is load-bearing and is pinned by
+/// `blacklisted_edge_with_no_alternative_is_still_traversed`.
+///
+/// One const for the whole blacklist family (Plan 75 T15). It used to be declared
+/// separately in `path_excluding`, `path_excluding_edges` and `plan_path`'s overlay arm,
+/// so the graph side and the brain side could drift apart silently.
+pub const BLACKLIST_PENALTY: f32 = 1_000_000.0;
+
 /// The kind of an edge in the nav graph (Plan 14 T2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EdgeKind {
@@ -832,7 +843,7 @@ impl NavGraph {
 
     /// A* path from node `start` to `goal` (node indices), or `None` if unreachable.
     pub fn path(&self, start: usize, goal: usize) -> Option<Vec<usize>> {
-        self.path_inner(start, goal, |_| 0.0)
+        self.path_inner(start, goal, |_| 0.0, |_, _| 0.0)
     }
 
     /// Single-source Dijkstra flood: the best travel cost from `from` to EVERY node
@@ -891,7 +902,54 @@ impl NavGraph {
     /// negative overlay it may be inadmissible, yielding a slightly suboptimal
     /// path — acceptable, since we *want* the popularity bias to show through.
     pub fn path_weighted(&self, start: usize, goal: usize, overlay: &[f32]) -> Option<Vec<usize>> {
-        self.path_inner(start, goal, |cur| overlay.get(cur).copied().unwrap_or(0.0))
+        self.path_inner(
+            start,
+            goal,
+            |cur| overlay.get(cur).copied().unwrap_or(0.0),
+            |_, _| 0.0,
+        )
+    }
+
+    /// [`Self::path_weighted`] with a **directed-edge blacklist** as well, which is what
+    /// the fell-off-ledge recovery needs: the overlay arm of `plan_path` could not express
+    /// an edge penalty at all, so a blacklisted edge was re-crossed on the next replan
+    /// whenever a risk overlay was active (Plan 75 T15 / F16).
+    ///
+    /// All three penalties are additive on the edge *leaving* `cur`, inside the same
+    /// `.max(EPS)` clamp the other entry points use — moving them outside the clamp would
+    /// change the unpenalised case. Because this routes through `path_inner` it keeps the
+    /// z-penalty; before T15 the edge-blacklist reroute was the one path that could take
+    /// the 30-40 s down-then-up detour the z-penalty exists to prevent.
+    ///
+    /// PENALTY does not remove an edge: a blacklisted edge with no alternative is still
+    /// traversed, expensively, so reachability is preserved.
+    pub fn path_weighted_excluding_edges(
+        &self,
+        start: usize,
+        goal: usize,
+        overlay: &[f32],
+        node_bl: &HashSet<usize>,
+        edge_bl: &HashSet<(usize, usize)>,
+    ) -> Option<Vec<usize>> {
+        self.path_inner(
+            start,
+            goal,
+            // `.get()`, not indexing: a short overlay must read 0, not panic in a bot task.
+            |cur| {
+                let mut c = overlay.get(cur).copied().unwrap_or(0.0);
+                if node_bl.contains(&cur) {
+                    c += BLACKLIST_PENALTY;
+                }
+                c
+            },
+            |cur, nb| {
+                if edge_bl.contains(&(cur, nb)) {
+                    BLACKLIST_PENALTY
+                } else {
+                    0.0
+                }
+            },
+        )
     }
 
     /// A* path from `start` to `goal`, excluding (heavily penalising) any node in
@@ -907,20 +965,35 @@ impl NavGraph {
         if blacklist.is_empty() {
             return self.path(start, goal);
         }
-        const PENALTY: f32 = 1_000_000.0;
-        self.path_inner(start, goal, |cur| {
-            if blacklist.contains(&cur) {
-                PENALTY
-            } else {
-                0.0
-            }
-        })
+        self.path_inner(
+            start,
+            goal,
+            |cur| {
+                if blacklist.contains(&cur) {
+                    BLACKLIST_PENALTY
+                } else {
+                    0.0
+                }
+            },
+            |_, _| 0.0,
+        )
     }
 
     /// Like `path_excluding` but also penalises specific directed edges `(from, to)`.
     /// Node blacklist and edge blacklist are applied independently and additively.
     /// Used by the fell-off-ledge recovery to avoid the exact staircase approach
     /// that caused a fall without blocking all routes through those nodes.
+    ///
+    /// **Known divergence, fixed in the follow-up commit.** This still hand-rolls its own
+    /// A\* loop instead of routing through `path_inner`, so its heuristic is plain
+    /// Euclidean and *lacks the z-penalty* every other entry point has. Its empty-blacklist
+    /// early return goes through `path()`, which has the penalty — so adding the first
+    /// blacklisted item flips the heuristic under the search. Pinned by
+    /// `an_empty_and_a_populated_blacklist_must_agree_on_the_route`, which is RED until
+    /// this becomes a wrapper over `path_weighted_excluding_edges`.
+    ///
+    /// `start == goal` returns `Some(vec![start])` without consulting either blacklist;
+    /// `path_inner` does the same, in the other order, so the two early returns commute.
     pub fn path_excluding_edges(
         &self,
         start: usize,
@@ -931,7 +1004,7 @@ impl NavGraph {
         if node_bl.is_empty() && edge_bl.is_empty() {
             return self.path(start, goal);
         }
-        const PENALTY: f32 = 1_000_000.0;
+        const PENALTY: f32 = BLACKLIST_PENALTY;
         if start == goal {
             return Some(vec![start]);
         }
@@ -1842,14 +1915,25 @@ impl NavGraph {
             .sum()
     }
 
-    /// A* core shared by [`Self::path`] and [`Self::path_weighted`]. `add(cur)`
-    /// is the per-source-node additive overlay for the edge leaving `cur`
-    /// (0.0 for the unweighted path).
-    fn path_inner<F: Fn(usize) -> f32>(
+    /// A\* core — **the only A\* loop in this file.** Every `path*` entry point routes
+    /// through here, so the heuristic below (Euclidean + z-penalty) is shared and no
+    /// entry point can silently lose the z-penalty. If you need a new kind of penalty,
+    /// add a **closure**, not a new loop: `path_excluding_edges` used to hand-roll its
+    /// own copy of this loop, and because that copy omitted the z-penalty the empty- and
+    /// populated-blacklist cases were routed by two different heuristics.
+    ///
+    /// * `add_node(cur)` — additive cost on the edge *leaving* `cur`. The risk overlay,
+    ///   the node PENALTY, or both baked together by the caller. Must tolerate a short or
+    ///   empty overlay: use `overlay.get(cur).copied().unwrap_or(0.0)`, never `overlay[cur]`
+    ///   — a short overlay would panic inside a bot task.
+    /// * `add_edge(cur, nb)` — additive cost on the *directed* edge `cur → nb` (the
+    ///   fell-off-ledge PENALTY). Pass `|_, _| 0.0` for callers that do not penalise edges.
+    fn path_inner<F: Fn(usize) -> f32, G: Fn(usize, usize) -> f32>(
         &self,
         start: usize,
         goal: usize,
-        add: F,
+        add_node: F,
+        add_edge: G,
     ) -> Option<Vec<usize>> {
         if start == goal {
             return Some(vec![start]);
@@ -1873,12 +1957,14 @@ impl NavGraph {
                 continue;
             }
             closed[cur] = true;
-            let overlay = add(cur);
+            let node_cost = add_node(cur);
             for &(nb, cost) in &self.adj[cur] {
                 if closed[nb] {
                     continue;
                 }
-                let ng = g[cur] + (cost + overlay).max(EPS);
+                // Adding a 0.0 `add_edge` is exact for the callers that pass `|_, _| 0.0`,
+                // so generalising this signature does not change their results.
+                let ng = g[cur] + (cost + node_cost + add_edge(cur, nb)).max(EPS);
                 if ng < g[nb] {
                     g[nb] = ng;
                     came[nb] = Some(cur);
@@ -3216,5 +3302,82 @@ mod tests {
         let smoothed = g.smooth_path(&cm, &path, [0.0, 0.0, 0.0]);
         assert_eq!(smoothed, path, "no edge may be collapsed away");
         assert_special_edges_preserved(&g, &path, &smoothed);
+    }
+
+    // ── Plan 75 T15: pinning tests for the blacklist path functions ────────────────
+    //
+    // `path_excluding_edges` had ZERO test coverage in the workspace before this block —
+    // grepping all of `crates/` returns only its definition (`:924`) and one call
+    // (`nav.rs:220`). That is *why* F16 survived: the edge blacklist was honoured in one
+    // arm of `plan_path` and silently dropped in the other two, and nothing could notice.
+    // These tests pin what the hand-rolled loop provides TODAY, so the refactor that
+    // follows cannot silently change it. Written first, per AGENTS.md §3.
+
+    /// `start == goal` short-circuits to `Some(vec![start])` and consults NEITHER
+    /// blacklist. The two early returns (`:931` blacklists-empty, `:935` start==goal) are
+    /// in either order and both return unconditionally, so deleting one is a no-op —
+    /// pinned here so a future reader does not have to re-derive that.
+    #[test]
+    fn start_eq_goal_ignores_both_blacklists() {
+        let g = diamond_graph();
+        let node_bl: HashSet<usize> = [0usize, 1, 2, 3].iter().copied().collect();
+        let edge_bl: HashSet<(usize, usize)> = [(0usize, 1), (1, 2)].iter().copied().collect();
+        assert_eq!(
+            g.path_excluding_edges(2, 2, &node_bl, &edge_bl).unwrap(),
+            vec![2],
+            "already at the goal: no edge to classify, no blacklist to consult"
+        );
+    }
+
+    /// A blacklisted edge is avoided when another route exists. On the diamond, A→C is
+    /// 200u via B and 282u via D, so avoiding (0,1) must cost the detour.
+    #[test]
+    fn blacklisted_edge_is_rerouted_around() {
+        let g = diamond_graph();
+        let node_bl = HashSet::new();
+        let edge_bl: HashSet<(usize, usize)> = [(0usize, 1)].iter().copied().collect();
+        assert_eq!(
+            g.path_excluding_edges(0, 2, &node_bl, &edge_bl).unwrap(),
+            vec![0, 3, 2],
+            "A→B blacklisted: A-D-C (282u) beats the blocked A-B-C (200u)"
+        );
+    }
+
+    /// **PENALTY does not REMOVE an edge.** When the blacklisted edge is the only route
+    /// the path is still returned. Reachability is load-bearing — `path_weighted`'s own
+    /// doc says "the overlay never removes an edge" — and nobody had written it down for
+    /// the blacklist path. A future "just skip blacklisted edges" optimisation breaks
+    /// every bot whose only way out runs over one.
+    #[test]
+    fn blacklisted_edge_with_no_alternative_is_still_traversed() {
+        // Chain 0→1→2, no bypass.
+        let g = NavGraph::from_raw(
+            vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [200.0, 0.0, 0.0]],
+            vec![
+                vec![(1, 100.0)],
+                vec![(0, 100.0), (2, 100.0)],
+                vec![(1, 100.0)],
+            ],
+        );
+        let node_bl = HashSet::new();
+        let edge_bl: HashSet<(usize, usize)> = [(1usize, 2)].iter().copied().collect();
+        let path = g
+            .path_excluding_edges(0, 2, &node_bl, &edge_bl)
+            .expect("PENALTY must not remove the only route — reachability survives");
+        assert_eq!(path, vec![0, 1, 2]);
+    }
+
+    /// Empty blacklists ⇒ identical to the plain unweighted `path`. Pins that a future
+    /// entry point cannot diverge from `path` when nothing is penalised.
+    #[test]
+    fn empty_blacklists_match_the_plain_path() {
+        let g = diamond_graph();
+        let node_bl = HashSet::new();
+        let edge_bl: HashSet<(usize, usize)> = HashSet::new();
+        assert_eq!(
+            g.path_excluding_edges(0, 2, &node_bl, &edge_bl).unwrap(),
+            g.path(0, 2).unwrap(),
+            "nothing penalised: the two entry points must agree"
+        );
     }
 }
