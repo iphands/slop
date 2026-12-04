@@ -220,6 +220,8 @@ Checked 2026-12-04 by reading the cited lines unless marked otherwise.
 - *unconfirmed — confirm in T6*: whether swim, ride or ladder nodes (which do not rest 24 u above
   a floor) reach the loop in `detect_jump_edges`.
 - *unconfirmed — confirm in T24*: whether `BrainOutput` already exposes the recovery action.
+  **Confirmed 2026-12-04: it did not** — F8a (`8d90f78aa`) adds `recovery_active` and wires it
+  from all 7 brain impls (8 construction sites; jev delegates to its inner q3).
 
 ### Rejected Claims
 
@@ -1452,6 +1454,16 @@ false; a `RunTesterBrain` tick in hard-stuck recovery sets the recorder's `R`.
 
 **Commit**: `task(T24): scenario batch — fleet qport base, LOW POWER matches the doc, R flag live`
 
+**Landed 2026-12-04** — three commits, one per fix: F35 `7e6f2dd21`, F5 `22b2601f7`,
+F8a `8d90f78aa` (the subject differs from the single-commit suggestion above; the plan's
+"one commit each is fine" governs). Deviations from the prescriptions above: F35 landed as a
+`fleet_qport(base, i)` helper + `default_qport()` deletion + four routed call sites (the plan
+named only the batch anchor); F5 renamed to `batch_low_power` (name collision) with
+fraction-pinning tests and the `ed`-is-the-denominator clarification (no AGENTS.md edit);
+F8a's `recovery_active` required a q3 parity-golden re-record, mutation-proven cosmetic.
+All recorded in the tracker's Deviations. Verify filters now match: `low_power` → 1 (was 0),
+`recorder` → 11. Gate 812/0.
+
 ### T25: `generate-map-cache` fails loudly (F4, N10, F41h)
 
 **Files**: `crates/qbots/src/main.rs`, `crates/world/src/navgraph.rs`
@@ -1780,16 +1792,16 @@ Real, lower value, or needing a decision. Each was checked in the review.
       at `j == commit_idx+1` the entering edge *is* the apex's leaving edge, so guarding it leaves
       the destroying round's edge unchecked. Mutation-proven — 3 tests fail on the plan's version.
       Ladders are `EdgeKind::Ride` + `RideInfo.ladder`, so `!Walk` covers them. Gate **767/0**.
-- [ ] T15: blacklisted edge avoided with an overlay set; blacklist capped; not cleared on goal-reached
-- [ ] T16: no `update(pos, None)` left in `crates/brain/src/brains` outside tests
-- [ ] T17: prediction committed before the run; band and smoke recorded
-- [ ] T18: `"Killer\\male/grunt"` → `Killer`
-- [ ] T19: non-ASCII names do not panic; only `PRINT_MEDIUM` attributes a death; victim is the prefix
-- [ ] T20: `health_event` covers damage, death, heal, unchanged
-- [ ] T21: a given-up pad is not the next pick
-- [ ] T22: ride latch cleared on death and map change; item memory fresh per map; arrival is 3D
-- [ ] T23: the life record at a level change carries the ended map's slug
-- [ ] T24: scenario qport cannot overflow; LOW POWER at fewer than two thirds; `R` appears in a scenario log
+- [x] T15: blacklisted edge avoided with an overlay set; blacklist capped; not cleared on goal-reached
+- [x] T16: no `update(pos, None)` left in `crates/brain/src/brains` outside tests
+- [x] T17: prediction committed before the run; band and smoke recorded
+- [x] T18: `"Killer\\male/grunt"` → `Killer`
+- [x] T19: non-ASCII names do not panic; only `PRINT_MEDIUM` attributes a death; victim is the prefix
+- [x] T20: `health_event` covers damage, death, heal, unchanged
+- [x] T21: a given-up pad is not the next pick
+- [x] T22: ride latch cleared on death and map change; item memory fresh per map; arrival is 3D
+- [x] T23: the life record at a level change carries the ended map's slug
+- [x] T24: scenario qport cannot overflow; LOW POWER at fewer than two thirds; `R` appears in a scenario log — wired + unit-proven (`8d90f78aa`); first REAL-log appearance pending, tracker T24-c
 - [ ] T25: `--jobs 0` and `--spacing 0` are usage errors; a worker panic is a non-zero exit
 - [ ] T26: each tool exits non-zero with a message on the listed bad inputs
 - [ ] T27: pitfalls and brain notes on disk; `CLAUDE.md` change proposed, not made silently

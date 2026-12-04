@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 78% complete (21/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T21, T22, T23. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch; T9 measured — the band gate-form proposal is the human's call via T27)
+- Status: 81% complete (22/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T21, T22, T23, T24. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch; T9 measured — the band gate-form proposal is the human's call via T27)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -61,7 +61,7 @@
 | 21 | T21: jev patrol give-up moves on (F27) | `brains/jev/policy.rs` | **done** | `0024b87f7` — one commit (both reviewers: splitting leaves a half-fixed intermediate): `patrol_goal` merges arrived/give-up into one mark-then-clear block; `on_stall` marks before clearing; `on_map_change` clears `patrol_target`+`visited` (neckbeard HIGH — per-map indices vs the now-real mark). 3 tests: give-up (walked at 20 u/s to dodge q3's stall detector — neckbeard MED, conflict resolved on disk), stall + exhaustion → `Waypoint(4)`, arrival guard (hoodie; passes pre/post). RED captured (`left: Position(512)`). Verify `cargo test -p brain patrol`: 1→**4 passed**. Gate **793/0**. No tracing (jev log-free by convention). Residual: legit >20 s trips cost a 30 s slot elsewhere (accepted; a shorter tier is Plan-76-shaped). See Deviations. |
 | 22 | T22: Resets on death / map change (N15, N16) | `brain/src/traverse.rs`, brains, `jev/policy.rs` | **done** | `6aa0b7544` — one commit. `TraversalExecutor::reset()` = `*self = Self::default()` + `EVT traverse reset` debug line; the plan named 4 fields, default clears **all 7** (ride latch, `exit_ticks`, lift phase/timer, air clock, EVT flag — a hand-written reset rots on the next field). Called from `on_death` **and** `set_map` in **all five owners** (main, q3, xon, **runtester**, zb2 — zb2 was the fifth owner found in review; my first "zb2 owns none" audit was a `head -8`-truncated grep, the plan's file list was right). main/xon `set_map` also replaces `ItemMemory` (old-map taken marks hid new-map items; jev's `set_map_facts` already did — `ItemMemory::new()` precedent). jev `arrived` was XY-only at **three** sites, not two (plan said `:446`/`:500`; the third is `track_obj_window`'s journalled `ObjectiveOutcome.arrived`) — one `within_arrive_radius` predicate + `ARRIVE_Z_TOL=64`, deliberately separate from `ARRIVE_RADIUS` (a 3-D check would tighten horizontal too). `on_death` clears `patrol_target` **without** the T21 mark (death relocates; marking burns the pad 30 s; `visited` stays). 14 new tests, RED captured for the 4 discriminating ones; gate **807/0**. Verify filters: `reset` 13→24, `arrived` 0→2, `patrol` 4→6. Fleet-path only — harness calls no `on_death` (**T22-e** filed). See Deviations. |
 | 23 | T23: Life record keeps the ended map (F9) | `qbots/src/main.rs` | **done** | One commit (code + bookkeeping, per hoodie's verify-round condition). The plan's line refs (:1412/:1437) predate T20's shifts — re-anchored on disk: clear at :1529, `life.end` read at :1560, bug live exactly as filed. Fix = plan's hunk: `let ended_map = MapId::from_name(&beacon_map).slug();` hoisted before the clear (slug is `&'static str` — zero-cost, borrow-clean); `life.end(…, false, ended_map)`. Review found: the `map_loaded` write set closes the double-rotation worry (block can't re-enter with a stale/empty beacon_map; `"maps/.bsp"`→empty is the only pathological case, honest, not special-cased); all six beacon_map sites accounted; Died arm (:1785) unaffected — no clear before it. **Verification: read-back per the plan's clause** (no test seam — the bug is statement ordering in the inline conn loop, and a `from_name` unit test would be tautological). **Read-back of a live rotation is PENDING until the next server rotation** — the specific check: grep the journal for `"kind":"life"` lines with `"died":false` and assert `"map"` is a real slug, not `"other"`. Note: `MapId` is a closed q2dm1–8 table (state.rs:229-241), so non-DM maps journal `"other"` on every life end by design — not a re-report. Gate **807/0** (no new tests). Journal-visible change: `life_report`'s `arm@<map>` rows split per map instead of pooling rotation-ended lives under `@other`; no consumer keys on `"other"` (hoodie grep). See pitfalls.md. |
-| 24 | T24: Scenario batch honesty (F35, F5, F8a) | `qbots/src/{main,scenario}.rs`, `brains/core.rs` | pending | up to three commits |
+| 24 | T24: Scenario batch honesty (F35, F5, F8a) | `qbots/src/{main,scenario}.rs`, `brains/core.rs`, all brains | **done** | Three commits, one per fix (the plan: "one commit each is fine"). **F35** `7e6f2dd21`: `pub(crate) fn fleet_qport(base, i) = base.wrapping_add(i)` — two-arg so the test is deterministic — `default_qport()` deleted, all **four** derivations routed through the helper (batch loop, single-scenario base, `supervisor.rs:389`, competition `:769`; the plan named only the batch anchor). Honest 1/256 residual-tradeoff comment at the helper; `config.rs` `qport_base` doc corrected to "seed only". **F5** `22b2601f7`: `batch_low_power(ed, total)` = `ed > 0 && ed*3 < total*2`, named `LOW_POWER_NUM/DEN` — the doc's two-thirds **denominator floor**, not the old half-rule; renamed from `low_power` (`jev/journal.rs` has a private same-named fn). Message keeps concrete `{ed}`/`{total}` + the AGENTS.md pointer, drops the hardcoded "24-bot". Tests pin the **fraction**: (15,24)/(16,24) per the plan **plus** (7,12) true / (8,12) false — a hardcoded `ed < 16` regression passes the 24-pair and fails the 12-pair (neckbeard verify find); arithmetic RED: (7,12) is false under the old `ed*2 < total`. **`ed` is the denominator** (usable runs, scenario.rs:217) — a clean 13–15/24 batch has ed=24 and never warns; **no AGENTS.md edit needed** (neckbeard's MED retracted on disk; my own "T20's 14/24 would now warn" note was wrong for the same reason). **F8a** `8d90f78aa`: `BrainOutput.recovery_active` — scenario.rs:799's hardcoded `false` + stale "no recovery in scenario mode" comment deleted (recovery ran every tick; the `R` flag was a dead input). Wired from every Brain impl: **7 impls, 8 construction sites** (jev delegates to inner q3; a naive `impl Brain for` grep undercounts — q3 is `impl<P: GoalPolicy + Send> Brain for`, main is `impl crate::brains::core::Brain for`). zb2 uses `action.is_active()` — the same predicate as the other brains (hoodie: a `label()`-derived variant is guarded only by a cross-file comment invariant). Field doc states the S/P/L exclusion invariant (verify-round find: the first draft had the `R`+`L` direction **backwards** — a ladder is a `RideInfo` kind, so `L` ⇒ `ride_active` ⇒ recovery suspended on the same frame; hoodie's caveat, resolved against scenario.rs:782-785 + traverse.rs:165). Tests: `recovery_maps_to_r` (renderer leg); `hard_stuck_tick_reports_recovery_active` (behavior leg — fixture trap: `StubNav::default()` has `pursue: None`, which short-circuits `Recovery::evaluate` before the StuckDetector ticks, so `pursue: Some(...)` is load-bearing; asserts first-tick false, true-within-80, **clears again** — per-tick signal not a latch, neckbeard MED, mechanism confirmed at recover.rs:296-299 — and replans>0 with the BoxedIn-can't-fire-in-open_cm reasoning); `no_nav_early_return_reports_no_recovery` (early-return leg). **q3 parity golden re-recorded**: the field changed `BrainOutput`'s Debug string → `q3_parity_golden` failed → re-recorded via `Q3_PARITY_RECORD=1`, proven cosmetic by sed-stripping `, recovery_active: (true|false)` from **both** goldens → byte-identical 200/200 (a one-sided strip false-alarms on the residual comma); 73/200 ticks now report true — the golden carries recovery signal it never had. Gate **808→809→812/0** across the three commits. Verify: `low_power` → 1 (was 0), `recorder` → 11, `recovery_active` → 1, `no_nav` → 1. Follow-ups **T24-a** (recovery_frames SUMMARY counter — hoodie), **T24-b** (gated swim/ride suspension leg untested — neckbeard), **T24-c** (R/H co-occurrence — first real scenario log — hoodie). See Deviations. |
 | 25 | T25: `generate-map-cache` fails loudly (F4, N10, F41h) | `qbots/src/main.rs`, `world/src/navgraph.rs` | pending | |
 | 26 | T26: Tools exit with usage errors (F45) | `tools/src/bin/*.rs` | pending | |
 | 27 | T27: Findings written down; close | `context/pitfalls.md`, `brain_notes.md`, `SERIES.md` | pending | `CLAUDE.md` band edit: propose, ask |
@@ -71,7 +71,7 @@
 | Gate | After | Condition | Result |
 |---|---|---|---|
 | W1 | T4 | `just all` green; T4 observed, or `blocked` with notes untouched | **met 2026-12-04 on the `blocked` branch.** `just all` exit **0** — fmt-check, clippy `--all-targets --all-features -D warnings`, **737 passed / 0 failed**, build — on rustc/clippy 1.100.1, after T3 (`ca4bb7041`). T4 is `blocked` on the human's go-ahead and `pitfalls.md`, `brain_notes.md` and the `main.rs` (anchor: "QBOTS_OBSERVE_MOVERS set, log MOVING") comment are **untouched**, which is exactly what this gate's second branch allows. W2 proceeds; T4 stays open and must be re-run before W3's band means anything about movers. |
-| W3 | T9 | T8: 8/8 maps connected. T9: inside or above the band, or the regression written up and decided | |
+| W3 | T9 | T8: 8/8 maps connected. T9: inside or above the band, or the regression written up and decided | **met 2026-12-04 on the measurement; the gate-form adjudication is deferred to the human (T27).** T8: 8/8 ok, `in_largest == total_spawns` on every map (Evidence T8). T9: 8 clean batches, HEAD 12.60 ± 4.22 vs baseline 13.57 ± 0.98 → 0.51 SE, **indistinguishable** — no regression to write up, but the single-batch "<13" gate fires ~45% of the time on a process sitting AT baseline, so the gate-form re-proposal is the human's call (Evidence T9 + Deviations). |
 | W5 | T17 | no worse than T9 (same conditions), or written up and decided | **met 2026-12-04.** Band 16/24 vs T9's HEAD mean 12.60 (sd 4.22): the plan gate "≥ T9 − 2" (10.60) passes, AGENTS.md "<13" not fired; 16 is +0.81σ — within run-to-run noise, so **no regression, improvement not demonstrated** (n=1 cannot resolve a <2-point delta). Fleet smoke: 0 panics/aborts; T16's wall branch fired 12× over 11 distinct waypoints. Confounds filed, not hidden: combat-strafe timeouts may contribute to the 12 (→ T16-f), `Some(false)` conflates clear-vs-embedded (→ T16-e; the T16 comment claiming "genuinely clear" was wrong and is corrected). See Evidence T17 + Deviations. |
 
 ## Evidence
@@ -371,8 +371,10 @@ not the edge delta.
   `carried` (0 matches) and T3's `health` (8 unrelated, one a tautology): `cargo test -p qbots
   session_end` matched **0** before this commit, and `cargo test -p qbots health_event` (T20) and
   `cargo test -p qbots low_power` (T24) **also match 0 today**. So four of this plan's five
-  filter-based Verify steps match zero and the fifth matches 8 unrelated. T20's and T24's are left
-  for their own tasks; → Follow-up T3-g2 for the inventory, T3-g for T27's `pitfalls.md` entry.
+  filter-based Verify steps match zero and the fifth matches 8 unrelated. T20's and T24's were left
+  for their own tasks and both are now fixed there (`health_event` → **3 passed** at T20,
+  `low_power` → **1 passed** at T24 — the count is the assertion); → Follow-up T3-g2 for the
+  inventory, T3-g for T27's `pitfalls.md` entry.
 - **`ErrorKind::Uncategorized` is not nameable on stable 1.100.1** (`io_error_uncategorized`), so
   the panic-path test obtains it the way the caller does — `std::io::Error::other(...).kind()` —
   rather than naming the variant. Worth knowing for any future test that wants it.
@@ -1216,3 +1218,40 @@ not the edge delta.
   exactly those 3, restored by context-anchored edits, both reviewers read all three back as
   semantically original. Exhaustive by mechanism: unneeded `mut` = `unused_mut` (clippy, gated),
   needed `mut` removed = E0596 (compile, gated) — no third outcome exists.
+- **2026-12-04, T24 — three deviations from the plan's inline prescriptions, all recorded.**
+  (1) **F35 landed as a helper, not the plan's inline expression.** The plan said
+  `default_fleet_qport_base().wrapping_add(i as u16)` at the batch anchor; landed as
+  `pub(crate) fn fleet_qport(base, i)` + deletion of `default_qport()` + **four** routed call
+  sites (batch loop, single-scenario base, `supervisor.rs:389`, competition `:769`) — grep found
+  derivations the plan didn't name, and the helper is the one shape where the deterministic test
+  and the residual-tradeoff comment live together. (2) **F5's rule is the denominator floor and
+  no AGENTS.md edit is needed.** neckbeard's verify-round MED claimed a clean 14/24 batch would
+  now warn; retracted on disk — `ed` is the DENOMINATOR (usable runs, scenario.rs:217), so a
+  clean batch has ed=24 and never trips `ed*3 < total*2`. My own "T20's 14/24 would now warn"
+  note was wrong for the same reason. (3) **F8a's record corrections came from the verify
+  rounds, not the first draft.** Site count is **7 impls / 8 construction sites**, not "6 brains
+  / 9 sites" (two impls are spelled differently — a naive `impl Brain for` grep undercounts by
+  two; jev delegates, zero sites). The parity golden proves **q3 Debug-snapshot parity only** —
+  five of the six recovery brains have zero golden coverage; theirs is construction-site
+  exhaustiveness (the compiler) + unit tests. And the field-doc's first draft claimed `R`+`L`
+  "structurally can" co-occur — **backwards**: a ladder is a `RideInfo` kind, `L` ⇒
+  `ride_active` ⇒ gates suspend recovery on the same frame (hoodie's caveat, resolved against
+  scenario.rs:782-785 + traverse.rs:165; fixed before commit).
+- **2026-12-04, T24 — verify-round fixes landed before the F8a commit (both reviewers' lists).**
+  neckbeard MED: the behavior test pinned only "true at some tick" — added `false_after_true`
+  (a latch regression, e.g. a future struct-field hoist, now fails; the mechanism is real —
+  `Recovery::evaluate` resets the detector on Hard when `!engaging`, recover.rs:296-299).
+  neckbeard LOW: the replans comment overclaimed BackOffThenRepath (BoxedIn also calls
+  `force_replan`) — rewritten with the open_cm exclusion reasoning; the no-nav early return is
+  now pinned by `no_nav_early_return_reports_no_recovery`. hoodie: zb2's `label().is_some()` →
+  `action.is_active()` (one predicate across all brains); the field doc gained the S/P/L
+  exclusion invariant. Timing note resolved: StuckLevel docs (recover.rs:28-31) confirm ~1 s /
+  ~5 s; the 8 s window is ~8× the Hard threshold — margin note added to the test comment.
+  Follow-ups: **T24-a** recovery_frames SUMMARY counter (hoodie; mirrors `hindered_frames`
+  exactly; pre-check done: zero SUMMARY parsers in `crates/tools` — key=value readers unaffected,
+  no line-exact golden exists there; its own task per RULES.md, not folded into T24).
+  **T24-b** the gated swim/ride suspension leg has no test (a brain could set R while S/P hold
+  and nothing would notice — the leg a traversal refactor would break first; neckbeard).
+  **T24-c** whether R and H co-occur is UNVERIFIED, not broken (runtester writes
+  `intent_forward` only in the movement chain's third branch, which backoff ticks skip) — check
+  on the first real scenario log, not from a unit test (hoodie).

@@ -702,8 +702,17 @@ by 1 → bases 256 apart → disjoint for any sane fleet size. (A naïve `pid & 
 starves.) `run --qport-base <u16>` pins it for reproducibility. The server's
 `fixing up a translated port` spam is the tell that two clients share an `(ip, qport)`.
 
+**The same class bit again inside one process** (Plan 75 T24/F35): four independent
+derivations handed out qports — the batch loop (`default_qport() + i`), the single-scenario
+base, `supervisor.rs:389`, and the competition path (`:769`) — so a base change could move one
+and not another, and the batch loop's `+ i as u16` overflowed in debug near 65535. Fixed by
+routing all four through one `fleet_qport(base, i) = base.wrapping_add(i)` helper (two-arg so
+the test is deterministic); the residual 1/256 collision across processes whose bases differ
+by <256 is documented at the helper, not hidden. Rule of thumb: **one derivation site per
+addressable quantity** — if two places compute "the qport for bot i", they will drift.
+
 ## Sources
-- qbots: `crates/qbots/src/supervisor.rs` (`run_fleet`), `crates/qbots/src/main.rs` (`default_qport`)
+- qbots: `crates/qbots/src/supervisor.rs` (`run_fleet`), `crates/qbots/src/main.rs` (`fleet_qport` — formerly `default_qport`, deleted in Plan 75 T24/F35)
 - vendor: `yquake2/src/server/sv_main.c:225` (`SV_ReadPackets` qport/base-addr match)
 
 # OOB `status` map key is `mapname`, not `map`
@@ -2029,3 +2038,25 @@ honest value for unmapped inputs — don't widen the vocabulary to "fix" those.
 ## Sources
 - qbots: crates/qbots/src/main.rs (level-change block, `beacon_map.clear()` + `life.end`), Plan 75 T23
 - qbots: crates/brain/src/jev/state.rs (`MapId::from_name`/`slug` — closed table)
+
+# Re-recording a Debug-snapshot golden is not verification
+
+Adding a field to a public, `Debug`-derived struct changed its Debug string and broke a
+200-tick behaviour snapshot (`q3_parity_golden` in qbots — `BrainOutput` per tick for the q3
+brain, with a built-in `Q3_PARITY_RECORD=1` re-record mode). Re-recording made the test pass,
+which proves nothing: if the change had altered *behaviour*, the re-recorded golden would
+enshrine the new behaviour and the test would still pass. And checking the re-record against
+the old file with a **one-sided** `sed` strip (strip the new field from the new file only)
+produced a false alarm — 200/200 lines "differing", because the strip left the field's
+preceding comma on every line (`intent_forward: 1.0, }` vs `intent_forward: 1.0 }`).
+
+**Fix / How to avoid.** Normalise **both** files identically before diffing: strip
+`, recovery_active: (true|false)` from old AND new, then `diff` — empty means the re-record
+is byte-identical apart from the field, i.e. cosmetic. State what the check does NOT prove:
+the golden covered q3 only; the other brains were covered by construction-site exhaustiveness
+(the compiler) + unit tests. And count the new field's values in the re-record (73/200 true
+here) — a golden that never exercises the new signal is weaker than one that does.
+
+## Sources
+- qbots: `crates/brain/src/brains/q3/mod.rs` (`q3_parity_golden`, `parity_trace`),
+  `crates/brain/src/brains/q3/testdata/parity_200.txt` (Plan 75 T24/F8a, `8d90f78aa`)
