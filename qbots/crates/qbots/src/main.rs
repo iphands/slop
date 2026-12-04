@@ -920,6 +920,44 @@ fn note_active(was_active: &mut bool, stats: &supervisor::FleetStats, name: &str
     }
 }
 
+/// Classify one tick's health transition (Plan 75 T20 / F22). Pure so the
+/// ordering bug it fixes can't hide inside it: `bot_task` classifies ONCE per
+/// tick — before the first block writes `last_health` — and both consumers
+/// match on the result.
+///
+/// `prev` is the health as of the END of the previous tick: `None` = never
+/// seen (first frame), `Some(<= 0)` = already dead (block 2 stores the dead
+/// value unconditionally). The `> 0` filter is a best-effort respawn exclusion
+/// — it only holds when block 2 ran on the death tick (Active && !intermission);
+/// a death outside that window leaves a stale alive `prev` and can book a
+/// phantom `Healed` on respawn (pre-existing; filed, not fixed here).
+///
+/// Amounts saturate: wire health is i16 (`PlayerState::stats`, playerstate.rs),
+/// so `prev - cur` cannot overflow i32 in practice; saturation keeps the fn
+/// total regardless.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HealthEvent {
+    Damaged(i32),
+    Died,
+    Healed(i32),
+    Unchanged,
+}
+
+fn health_event(prev: Option<i32>, cur: i32) -> HealthEvent {
+    let Some(p) = prev.filter(|p| *p > 0) else {
+        return HealthEvent::Unchanged;
+    };
+    if cur <= 0 {
+        HealthEvent::Died
+    } else if cur < p {
+        HealthEvent::Damaged(p.saturating_sub(cur))
+    } else if cur > p {
+        HealthEvent::Healed(cur.saturating_sub(p))
+    } else {
+        HealthEvent::Unchanged
+    }
+}
+
 /// Wrapper that adds signal handling for graceful shutdown.
 /// Sends a disconnect packet before teardown when SIGINT/SIGTERM received.
 /// One bot's connection → frames → brain loop. Shares the nav graph via
@@ -1384,27 +1422,41 @@ pub(crate) async fn bot_task(
                         let me = view.self_state();
                         life.alive(life_t0.elapsed().as_secs_f32(), me.held_weapon, me.frags);
                     }
+                    // Load-bearing guard (Plan 51): `dmg_this_tick` stays 0 on the
+                    // death tick — hoisting the match out would accumulate fatal
+                    // damage into the stall monitor's sample and change stall
+                    // verdicts. Do not "simplify".
                     if current_health > 0 {
                         if let Some(prev) = last_health {
-                            if prev > 0 && current_health < prev {
-                                let damage = prev - current_health;
-                                dmg_this_tick = damage;
-                                tracing::info!(
-                                    health_before = prev,
-                                    health_after = current_health,
-                                    damage = damage,
-                                    "being hit"
-                                );
-                                if current_health <= 0 {
-                                    tracing::error!(health = 0, "bot death detected");
+                            // T20/F22: one classifier, called BEFORE the
+                            // `last_health` write below. `Died` is structurally
+                            // unreachable under this guard — that is what the
+                            // deleted `if current_health <= 0` log (nested inside
+                            // it, hence dead) meant to say; the Active path owns
+                            // the death tick.
+                            match health_event(last_health, current_health) {
+                                HealthEvent::Damaged(damage) => {
+                                    dmg_this_tick = damage; // Plan 51 stall monitor
+                                    tracing::info!(
+                                        health_before = prev,
+                                        health_after = current_health,
+                                        damage = damage,
+                                        "being hit"
+                                    );
                                 }
-                            } else if current_health > prev && prev > 0 {
-                                // A health gain while alive is a pickup by definition in
-                                // stock DM (no regen); respawns are excluded by `prev > 0`
-                                // and megahealth rot is a decrease (Plan 67).
-                                let healed = current_health - prev;
-                                tracing::debug!(kind = "health", amount = healed, "EVT pickup");
-                                stats.record_health_pickup(name, healed as u64);
+                                HealthEvent::Healed(healed) => {
+                                    // A health gain while alive is a pickup by definition in
+                                    // stock DM (no regen); respawns are excluded by the
+                                    // `prev > 0` filter in health_event and megahealth rot
+                                    // is a decrease (Plan 67).
+                                    tracing::debug!(
+                                        kind = "health",
+                                        amount = healed,
+                                        "EVT pickup"
+                                    );
+                                    stats.record_health_pickup(name, healed as u64);
+                                }
+                                HealthEvent::Died | HealthEvent::Unchanged => {}
                             }
                             // Same rule for armor: only pickups increase it while alive
                             // (damage absorption + the respawn reset are decreases).
@@ -3341,6 +3393,58 @@ mod tests {
     use std::time::Duration;
 
     const FLUSH: Duration = Duration::from_secs(5);
+
+    // ---- T20: health_event (the F22 classifier) ----
+    // Named `health_event_*` so the plan's Verify line
+    // (`cargo test -p qbots health_event`) matches — T3-g2 filed that it
+    // matched ZERO before T20.
+
+    #[test]
+    fn health_event_classifies_transitions() {
+        // The plan's four cases + equal + overkill.
+        assert_eq!(health_event(Some(100), 80), HealthEvent::Damaged(20));
+        // health == 0 IS death in this codebase — this case must be Died, not
+        // Damaged(80) (kills the `cur <= 0` → `cur < 0` mutation).
+        assert_eq!(health_event(Some(80), 0), HealthEvent::Died);
+        assert_eq!(health_event(Some(60), 85), HealthEvent::Healed(25));
+        assert_eq!(health_event(None, 100), HealthEvent::Unchanged);
+        assert_eq!(health_event(Some(80), 80), HealthEvent::Unchanged);
+        // Overkill: Died is checked BEFORE Damaged (kills the order mutation).
+        assert_eq!(health_event(Some(80), -20), HealthEvent::Died);
+        // Megahealth: nothing assumes a 0..=100 domain.
+        assert_eq!(health_event(Some(100), 150), HealthEvent::Healed(50));
+    }
+
+    #[test]
+    fn health_event_ignores_dead_and_first_frames() {
+        // The operationally critical class: a false Healed here calls
+        // record_health_pickup and inflates pickup telemetry.
+        // (Some(0), 100) and (Some(0), -5) kill the `filter(> 0)` →
+        // `filter(>= 0)` mutation from both directions; (None, 0) kills
+        // "None ≡ treat as 0".
+        assert_eq!(health_event(None, 100), HealthEvent::Unchanged);
+        assert_eq!(health_event(None, 0), HealthEvent::Unchanged);
+        assert_eq!(health_event(Some(0), 100), HealthEvent::Unchanged);
+        assert_eq!(health_event(Some(0), -5), HealthEvent::Unchanged);
+        assert_eq!(health_event(Some(-5), 100), HealthEvent::Unchanged);
+    }
+
+    #[test]
+    fn health_event_amounts_are_signed() {
+        // Payloads, not just variants — needs PartialEq. Wire health is i16
+        // (`PlayerState::stats`), so the widest real swing is 65535 and
+        // saturating_sub keeps the fn total. (The draft's
+        // `(Some(32767), -32768) → Damaged(65535)` was wrong: `cur <= 0`
+        // classifies Died first — that is the overkill extreme, tested below.)
+        assert_eq!(health_event(Some(32767), 1), HealthEvent::Damaged(32766));
+        assert_eq!(health_event(Some(32767), -32768), HealthEvent::Died);
+        assert_eq!(health_event(Some(1), 32767), HealthEvent::Healed(32766));
+        assert_eq!(
+            health_event(Some(-32768), 0),
+            HealthEvent::Unchanged,
+            "dead prev is filtered, not compared"
+        );
+    }
 
     #[test]
     fn competition_roster_conflicts_with_matrix_switches() {
