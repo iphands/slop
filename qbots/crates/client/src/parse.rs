@@ -1,11 +1,13 @@
 //! Parsing server→client (`svc_*`) messages.
 //!
-//! Handles the connection-phase messages the handshake needs (`serverdata`,
-//! `configstring`, `stufftext`, `print`, `disconnect`/`reconnect`/`nop`). Frame-level
-//! ops (`playerinfo`, `packetentities`, `frame`) and `spawnbaseline` are returned as
-//! [`SvcEvent::Unhandled`]; full decode lands in Plan 04 (it needs the entity_state
-//! delta decoder). The caller stops at the first `Unhandled` — enough to reach the
-//! "bot connected" milestone while staying alive via `clc_move`.
+//! Handles the connection-phase messages (`serverdata`, `configstring`, `stufftext`,
+//! `print`, `disconnect`/`reconnect`/`nop`) and `spawnbaseline`, whose decoded state
+//! [`Conn`](`crate::conn::Conn`) keeps as the delta source for entities new to a frame
+//! (Plan 75 T1; `sv_entities.c:108-113` sends one relative to `sv.baselines[newnum]`).
+//! Everything else — the remaining frame-level ops (`playerinfo`, `packetentities`) and
+//! `frame` — comes back as [`SvcEvent::Unhandled`] and stops the caller's parse loop;
+//! `svc_frame` is the one `Unhandled` op [`Conn`](`crate::conn::Conn`) decodes itself
+//! rather than stopping on.
 
 use q2proto::{DecodeError, EntityState, Reader, SvcOp};
 
@@ -122,9 +124,15 @@ pub enum SvcEvent {
     },
     Disconnect,
     Reconnect,
+    /// `svc_spawnbaseline`: one full entity state, delta'd from zero
+    /// (`CL_ParseBaseline`, `cl_parse.c:956-966`). The caller stores it as the delta
+    /// source for entities new to a frame — the server omits every field of a new
+    /// entity that still equals its baseline (`sv_entities.c:108-113`).
+    Spawnbaseline(EntityState),
     Nop,
-    /// An opcode we don't yet decode (frame/spawnbaseline/playerinfo/…) — stop parsing
-    /// this payload here. Carries the raw opcode byte.
+    /// An opcode we don't decode here (frame/playerinfo/packetentities/sound/…) — stop
+    /// parsing this payload here. Carries the raw opcode byte. `svc_frame` is the one op
+    /// the caller decodes instead of stopping on.
     Unhandled(u8),
 }
 
@@ -164,13 +172,20 @@ pub fn parse_message(r: &mut Reader) -> Result<SvcEvent, DecodeError> {
             }
         }
         SvcOp::Spawnbaseline => {
-            // Parse and discard: the bot gets all entity state from game frames.
-            // We still need to advance the cursor so we don't miss the "precache"
-            // stufftext that comes after the last baseline batch.
+            // A full state, delta'd from zero (`CL_ParseBaseline`, `cl_parse.c:956-966`).
+            // The frame decoder needs it: the server omits every field of a new entity
+            // that still equals its baseline (`sv_entities.c:108-113`).
+            //
+            // No end sentinel to handle. `SV_AddBaselines` writes ONE opcode byte per
+            // baseline (`sv_user.c:194-195`) and then a `svc_stufftext` — `precache N`
+            // when the batch fit, `cmd baselines N i` when it did not (`:213-220`) — so
+            // each baseline is one message and this loop sees them one at a time, exactly
+            // as the discarded version did. Index 0 is never sent: `SV_CreateBaseline`
+            // starts at `entnum = 1` (`sv_init.c:161`), which leaves `sv.baselines[0]`
+            // zeroed and the `modelindex || sound || effects` filter skipping it.
             let null = EntityState::default();
             let (number, bits) = EntityState::parse_bits(r)?;
-            EntityState::read_delta(r, &null, number, bits)?;
-            SvcEvent::Nop
+            SvcEvent::Spawnbaseline(EntityState::read_delta(r, &null, number, bits)?)
         }
         // Sound, frame, and other non-handshake ops stop the parse loop.
         other => {
@@ -247,6 +262,48 @@ mod tests {
             SvcEvent::StuffText(s) => assert_eq!(s, "precache"),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    /// `svc_spawnbaseline` carries a FULL state, delta'd from zero
+    /// (`CL_ParseBaseline`, `cl_parse.c:956-966`). Plan 75 T1 stopped discarding it:
+    /// the frame decoder needs it as the delta source for entities new to a frame.
+    ///
+    /// Wire bytes for entity 5, `modelindex = 7`, `origin = (100,200,300)`.
+    /// `bits = U_MODEL | U_ORIGIN1 | U_ORIGIN2 | U_ORIGIN3 = 0xA03`; bit 11 needs one
+    /// MOREBITS byte (`movemsg.c:363-366`), so the prefix is `0x83, 0x0a`. No
+    /// `U_NUMBER16`, so the number is a byte. The fields then follow in
+    /// [`EntityState::read_delta`]'s read order: model, origin1, origin2, origin3.
+    #[test]
+    fn parses_spawnbaseline_as_a_full_state() {
+        use q2proto::ops::{U_MODEL, U_ORIGIN1, U_ORIGIN2, U_ORIGIN3};
+        let bits = U_MODEL | U_ORIGIN1 | U_ORIGIN2 | U_ORIGIN3;
+        assert_eq!(
+            bits, 0xA03,
+            "the hand-written prefix below assumes these bits"
+        );
+
+        let mut w = Writer::new();
+        w.write_u8(SvcOp::Spawnbaseline as u8);
+        w.write_u8(0x83); // U_MOREBITS1 | U_ORIGIN2 | U_ORIGIN1
+        w.write_u8(0x0a); // U_MODEL (bit 11)
+        w.write_u8(5); // entity number
+        w.write_u8(7); // U_MODEL → modelindex
+        w.write_coord(100.0); // U_ORIGIN1
+        w.write_coord(200.0); // U_ORIGIN2
+        w.write_coord(300.0); // U_ORIGIN3
+        let b = w.freeze();
+
+        let mut r = reader_of(&b);
+        match parse_message(&mut r).unwrap() {
+            SvcEvent::Spawnbaseline(es) => {
+                assert_eq!(es.number, 5);
+                assert_eq!(es.modelindex, 7);
+                assert_eq!(es.origin, [100.0, 200.0, 300.0]);
+                assert_eq!(es.event, 0, "no U_EVENT on the wire");
+            }
+            other => panic!("expected Spawnbaseline, got {other:?}"),
+        }
+        assert_eq!(r.remaining(), 0);
     }
 
     #[test]

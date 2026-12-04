@@ -15,6 +15,13 @@ pub const PROTOCOL_VERSION: i32 = 34;
 pub const UPDATE_BACKUP: usize = 16;
 pub const UPDATE_MASK: usize = UPDATE_BACKUP - 1;
 
+/// Hard protocol limit on edict numbers (`common/header/shared.h:185` — "must change
+/// protocol to increase more"). The server never baselines an edict above it, and
+/// `SV_AllocBaseline` grows `sv.numbaselines` as a power of two from the edict numbers
+/// it sees (`sv_init.c:44-58`). Used to bound [`crate::frame::Baselines`] against a
+/// malformed stream; see that type for why the bound is parity-exact.
+pub const MAX_EDICTS: i32 = 1024;
+
 // =============================== server → client ===============================
 
 /// Server→client message opcodes. Ports `enum svc_ops_e` (`common.h:199`).

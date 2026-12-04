@@ -2,8 +2,8 @@
 
 ## Overview
 
-- Status: 0% complete (0/27 tasks)
-- Start date: — (set when T1 starts)
+- Status: 4% complete (1/27 tasks)
+- Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
   is self-contained and does not depend on that file surviving).
@@ -38,7 +38,7 @@
 
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
-| 1 | T1: Keep spawn baselines; delta new entities from them (F13) | `q2proto/src/frame.rs`, `client/src/{parse,conn}.rs` | pending | red test: new entity with only `U_OLDORIGIN` |
+| 1 | T1: Keep spawn baselines; delta new entities from them (F13) | `q2proto/src/frame.rs`, `client/src/{parse,conn}.rs` | done | red captured twice (see Evidence); `Baselines` capped at `MAX_EDICTS`; accessor is `#[cfg(test)]`; 7 new tests |
 | 2 | T2: Zero `event` on carried-through entities (N12) | `q2proto/src/frame.rs` | pending | both carry-through loops |
 | 3 | T3: No health goal at full health (N6) | `brain/src/{fsm,items}.rs` | pending | three pickers; stimpack/mega loss accepted |
 | 4 | T4: Live — movers carry their modelindex; correct the notes | `context/pitfalls.md`, `qbots/src/main.rs` comment, `brain_notes.md` | pending | **live**; notes untouched if the observation fails |
@@ -80,6 +80,7 @@ Numbers and live checks. Predictions go in **before** the run.
 
 | Task | What | Prediction (written first) | Result |
 |---|---|---|---|
+| T1 | red→green captures, offline, no server | — (deterministic; the plan marks only test 1 "fails today") | **RED** q2proto `new_entity_decodes_from_baseline`: `modelindex left: 0, right: 7`, 46 passed / 1 failed (delta source temporarily reverted to `EntityState::default()` with the final-API test in place — a 2-arg red could only pin the bug, not the fix). **RED** client, store arm disabled: `baselines_are_stored_and_used_as_the_delta_source` + `serverdata_empties_the_baseline_table`, `left: None, right: Some(7)`, 33 passed / 2 failed. **GREEN** after: q2proto 47 passed, client 35 passed; `just all` exit **0**, **729 passed / 0 failed** on rustc/clippy 1.100.1. |
 | T4 | `QBOTS_OBSERVE_MOVERS=1 connect-one`, ~1 min | movers log `mi > 0` and `*N`, not `mi=0` / `*?(brush)` | |
 | T7 | `MASK_SOLID` uses switched / kept, per file | — | |
 | T8 | per map: ok, nodes, edges, jump edges, warnings, spawns connected (v26 → v28) | 8/8 ok, 0 warnings; q2dm1 jump edges ≈ 48,250 → ≈ 13,000 | |
@@ -89,4 +90,55 @@ Numbers and live checks. Predictions go in **before** the run.
 
 ## Deviations
 
-(none yet)
+- **2026-12-04, pre-T1 — the gate was red on arrival, and the plan said it was not.** `just all`
+  failed on `clippy --all-targets --all-features -D warnings` with two lints:
+  `manual_range_contains` at `q2proto/src/frame.rs:132` (T1's own cap guard) and
+  `needless_range_loop` at `q2proto/src/playerstate.rs:142` (pre-existing at HEAD, byte-identical
+  per `git show HEAD:`). The plan's Key Fact claimed clippy exit 0 on cargo **1.98.1**;
+  `rust-toolchain.toml` pins `channel = "stable"`, not a version, and it resolves here to
+  **1.100.1** (2026-11-25) — 1.98.1 is not installed. Rule A forbids marking a task done with
+  warnings outstanding and W1 is gated on `just all` after T4, so this reddened all 27 tasks:
+  critical path, not hygiene. The pre-existing lint is cleared in **`a3ca74417`** as its own
+  non-task commit, mirroring **`8acd93bf4`** (the same class of failure before Plan 72's T6,
+  recorded at `completed/72_jev_decision_brain_tracker.md:239-243`). The falsified Key Fact and
+  the Rejected Claim that instructed later passes *not* to fix it are corrected in **`c4bfc3dfe`**.
+- **`playerstate.rs:142` allowed, not rewritten.** Clippy's `iter_mut().enumerate()` form is
+  behaviour-identical today (`MAX_STATS = 32`, `stats: [i16; MAX_STATS]`) but moves the loop bound
+  from the protocol constant to `stats.len()`; a future reshape of `stats` would then silently
+  change how many `read_i16()` calls are consumed off the wire — a desync surfacing many frames
+  later, not a compile error. Kept the transcription of `cl_parse.c:670-679` with a scoped
+  `#[allow]` and the citation. Precedent for the allow: `world/src/navmesh/heightfield.rs:84`.
+- **`Baselines` capped at `MAX_EDICTS = 1024` (`shared.h:185`), not 4096 and not unbounded.**
+  Parity-exact rather than merely safe: `sv.numbaselines` never exceeds the protocol limit and
+  `sv_entities.c:112` passes `NULL` as the delta source above it, so ignoring a number at or above
+  the cap reproduces what the server sends. Bounds a malformed stream's growth at ~94 KB per
+  `Conn` instead of ~3 MB (`parse_bits` yields a signed 16-bit number). Backed by a lazily grown
+  `Vec`, like the reference client's own `Z_Realloc(NextPow2gt(entnum))` (`cl_main.c:137-144`) —
+  *not* a fixed `[Option<EntityState>; MAX_EDICTS]`; the plan's `MAX_EDICTS` Key Fact is the
+  server's bound, the client's is `MAX_CL_ENTNUM == SHRT_MAX` (`client/header/client.h:342`).
+  Declined the suggested `tracing::warn`: q2proto's only dependency is `bytes`, and adding tracing
+  to a pure codec crate is not this task's call. → Follow-up T1-d.
+- **Reviewer claim refuted — recorded so it is not relitigated.** "The baseline batch ends with a
+  `MSG_WriteShort(0)` sentinel, so the terminator arrives as a `Spawnbaseline` with `number == 0`
+  and stores a phantom baseline that makes `is_empty()` permanently false." There is no sentinel:
+  `SV_AddBaselines` (`sv_user.c:168-221`) writes **one `svc_spawnbaseline` opcode byte per
+  baseline** (`:194`) and then a `svc_stufftext` — `precache N`, or `cmd baselines N i` when the
+  buffer ran out (`:213-220`). The cited `sv_entities.c:150` sentinel ends
+  `SV_WriteEntitiesToClient`, the *packetentities* merge loop, which `frame.rs:91` already models.
+  Index 0 is never sent either: `SV_CreateBaseline` starts at `entnum = 1` (`sv_init.c:161`),
+  leaving `sv.baselines[0]` zeroed so the `modelindex || sound || effects` filter skips it.
+  `CL_ParseBaseline` adds no guard, so adding one would break parity to handle a case the vendor
+  cannot produce. (The related transient-gap reasoning was also corrected: a buffer-full break is
+  *not* a permanent gap — `cmd baselines N i` resumes the pull and `on_payload`'s generic `"cmd "`
+  forward already handles it. The airtight argument for `None → default` is `sv_entities.c:112`.)
+- **`Conn::baselines()` is `#[cfg(test)]`**, following the `cmd_window` precedent at `conn.rs:529`.
+  No consumer outside `client` reads baselines yet; promote it when one appears.
+- **`Baselines` lives in `frame.rs`**, per the plan's Critical Files, not a new `baselines.rs`
+  despite the crate's one-type-per-module convention.
+- **Declined as scope creep** past the plan's explicit After snippet, recorded as Follow-ups
+  T1-a and T1-b: both clone observations on the delta-source path. T1 does not regress them —
+  today's old-entity path already clones twice — but the plan's snippet adds a third clone site.
+- **T4 will need `main.rs:1545-1546` deleted**, not just corrected: that comment states the bug as
+  fact ("Brush models … arrive with modelindex=0 (our delta-decode drops it)"), so it becomes a
+  lie the moment T1 lands. Also note its filter (`moved && nonzero`) means a *static* mover never
+  logs — a quiet log is not evidence that `mi` is still 0.

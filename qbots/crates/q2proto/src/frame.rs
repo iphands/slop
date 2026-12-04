@@ -5,7 +5,7 @@
 //! (`CL_ParsePacketEntities:363`). Folds Plan 04 T2 (ring + header) and T3 (snapshot).
 
 use crate::entitystate::EntityState;
-use crate::ops::{SvcOp, UPDATE_BACKUP, UPDATE_MASK, U_REMOVE};
+use crate::ops::{SvcOp, MAX_EDICTS, UPDATE_BACKUP, UPDATE_MASK, U_REMOVE};
 use crate::playerstate::PlayerState;
 use crate::{DecodeError, Reader};
 
@@ -76,11 +76,105 @@ impl Default for FrameRing {
     }
 }
 
+// ============================== spawn baselines ================================
+
+/// The server's spawn baselines: one full [`EntityState`] per edict, delivered as
+/// `svc_spawnbaseline` messages in the level-load reliable block, before `precache`.
+///
+/// Port of `cl_entities[n].baseline`. [`CL_ParseBaseline`] (`cl_parse.c:956-966`) is
+/// `CL_ParseEntityBits` + `CL_AllocEntity(newnum)` + `CL_ParseDelta(NULL,
+/// &ent->baseline, newnum, bits)` — a full state decoded from zero.
+///
+/// The frame decoder needs them. The server creates a baseline for every in-use edict
+/// with a model, sound or effect (`SV_CreateBaseline`, `sv_init.c:155-186`) and sends a
+/// *new* entity as a delta **from its baseline** (`sv_entities.c:108-113`:
+/// `(newnum < sv.numbaselines) ? &sv.baselines[newnum] : NULL`), so every field still
+/// equal to the baseline is left off the wire. Decoding such an entity from
+/// [`EntityState::default`] instead yields `modelindex = 0, origin = [0,0,0]` — the
+/// symptom recorded without its cause in `context/pitfalls.md:807-809` (movers "arrive
+/// with modelindex=0") and `context/brain_notes.md:364-365` ("many null `[0,0,0]` world
+/// entities").
+///
+/// A number with no stored baseline is therefore **not** an error: above
+/// `sv.numbaselines` the server itself passes `NULL` as the delta source
+/// (`sv_entities.c:112`), so `None` → [`EntityState::default`] is exact parity, not a
+/// tolerance.
+///
+/// Backed by a lazily grown `Vec`, like the reference client's own
+/// `Z_Realloc(NextPow2gt(entnum))` (`cl_main.c:137-144`) — not a fixed
+/// `[Option<EntityState>; MAX_EDICTS]`. Growth is bounded at [`MAX_EDICTS`]: a
+/// legitimate `sv.numbaselines` never exceeds it, and numbers at or above it are
+/// ignored so a malformed stream cannot drive a multi-megabyte allocation per
+/// connection (`parse_bits` yields a signed 16-bit number, so unbounded growth would
+/// be ~3 MB per `Conn`). [`Baselines::set`] runs once per baseline during level load,
+/// never in the frame loop; [`Baselines::get`] is the per-frame call and allocates
+/// nothing. [`Baselines::clear`] keeps the capacity, so a level's high-water mark
+/// survives a map change — bounded by the same cap, and one alloc per level either way.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Baselines {
+    ents: Vec<Option<EntityState>>,
+}
+
+impl Baselines {
+    /// An empty table: every entity decodes from zero, as before baselines existed.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Store the baseline just decoded for `e.number`.
+    ///
+    /// A negative number is ignored: `CL_AllocEntity` returns `NULL` for it and the
+    /// reference client decodes into a discarded dummy (`cl_main.c:128-147`,
+    /// `cl_parse.c:297-302`). Numbers at or above [`MAX_EDICTS`] are ignored for the
+    /// bound described on [`Baselines`].
+    pub fn set(&mut self, e: &EntityState) {
+        let n = e.number;
+        if !(0..MAX_EDICTS).contains(&n) {
+            return;
+        }
+        let idx = n as usize;
+        if self.ents.len() <= idx {
+            self.ents.resize(idx + 1, None);
+        }
+        self.ents[idx] = Some(e.clone());
+    }
+
+    /// The baseline for `number`, or `None` when none is stored — including a number
+    /// outside `0..MAX_EDICTS`, which the server treats as `NULL` too.
+    pub fn get(&self, number: i32) -> Option<&EntityState> {
+        let slot = usize::try_from(number)
+            .ok()
+            .and_then(|i| self.ents.get(i))?
+            .as_ref()?;
+        debug_assert_eq!(
+            slot.number, number,
+            "a baseline must be stored at the index of its own entity number"
+        );
+        Some(slot)
+    }
+
+    /// Drop the whole table. A new level's baselines replace the old one: the
+    /// reference client frees `cl_entities` outright in `CL_ClearState`
+    /// (`cl_main.c:394-405`), which `CL_ParseServerData` calls first (`cl_parse.c:899`).
+    pub fn clear(&mut self) {
+        self.ents.clear();
+    }
+
+    /// `true` when no baseline is stored. **Not** a "the level loaded its baselines"
+    /// check — a table can be non-empty and still miss the entity you are looking for.
+    pub fn is_empty(&self) -> bool {
+        self.ents.is_empty()
+    }
+}
+
 /// `CL_ParsePacketEntities(oldframe, newframe)`: decode the entity merge loop, terminated
-/// by a zero entity number. `old` is the delta source's entity slice (or `None`).
+/// by a zero entity number. `old` is one of three delta sources — the matching entity of
+/// a held frame, that entity's spawn baseline from `baselines`, or a zeroed state when
+/// it has none (`sv_entities.c:108-113`).
 pub fn parse_packet_entities(
     r: &mut Reader,
     old: Option<&[EntityState]>,
+    baselines: &Baselines,
 ) -> Result<Vec<EntityState>, DecodeError> {
     let old_ents = old.unwrap_or(&[]);
     let mut out: Vec<EntityState> = Vec::new();
@@ -107,13 +201,16 @@ pub fn parse_packet_entities(
             old_idx += 1;
         }
 
-        // Delta source: the matching old entity, or a null baseline for a new entity.
+        // Delta source: the matching old entity, else this entity's spawn baseline
+        // (`sv_entities.c:108-113` sends a new entity relative to `sv.baselines[newnum]`;
+        // `cl_parse.c:501-513` decodes against it), else zero when it has none — which is
+        // what the server sends too, above `sv.numbaselines` (`sv_entities.c:112`).
         let from = if old_idx < old_ents.len() && old_ents[old_idx].number == newnum {
             let e = old_ents[old_idx].clone();
             old_idx += 1;
             e
         } else {
-            EntityState::default()
+            baselines.get(newnum).cloned().unwrap_or_default()
         };
 
         if bits & U_REMOVE != 0 {
@@ -137,8 +234,12 @@ pub fn parse_packet_entities(
 }
 
 /// `CL_ParseFrame`: parse the frame body (the `svc_frame` opcode has been consumed)
-/// using `ring` to resolve the delta source.
-pub fn parse_frame(r: &mut Reader, ring: &FrameRing) -> Result<Frame, DecodeError> {
+/// using `ring` to resolve the delta source and `baselines` for entities new to it.
+pub fn parse_frame(
+    r: &mut Reader,
+    ring: &FrameRing,
+    baselines: &Baselines,
+) -> Result<Frame, DecodeError> {
     let serverframe = r.read_i32()?;
     let deltaframe = r.read_i32()?;
     let _surpress_count = r.read_u8()?;
@@ -172,7 +273,7 @@ pub fn parse_frame(r: &mut Reader, ring: &FrameRing) -> Result<Frame, DecodeErro
     ) {
         return Err(DecodeError::Invalid("expected svc_packetentities"));
     }
-    let entities = parse_packet_entities(r, old.map(|f| f.entities.as_slice()))?;
+    let entities = parse_packet_entities(r, old.map(|f| f.entities.as_slice()), baselines)?;
 
     Ok(Frame {
         serverframe,
@@ -205,6 +306,198 @@ mod tests {
         w.write_u8(0);
         w.write_u8(0);
         w.freeze().to_vec()
+    }
+
+    /// Encode one entity delta the way `MSG_WriteDeltaEntity` does: the `U_*` bits as a
+    /// MOREBITS-chained prefix, then the entity number (byte, or short under
+    /// `U_NUMBER16`), then the flagged fields in [`EntityState::read_delta`]'s read
+    /// order. `body` writes exactly the fields `bits` flags.
+    ///
+    /// The prefix mirrors the vendor's all-at-once rule (`movemsg.c:352-368`): the
+    /// highest bit set decides how many MOREBITS flags go in. (Chaining them per byte
+    /// is provably equivalent — MOREBITS1 iff any bit >= 8, MOREBITS2 iff any bit >= 16,
+    /// MOREBITS3 iff any bit >= 24 — but mirroring the source keeps a fixture from
+    /// carrying a prefix no server would emit.)
+    fn write_entity_delta(
+        w: &mut Writer,
+        bits_in: u32,
+        number: i32,
+        body: impl FnOnce(&mut Writer),
+    ) {
+        use crate::ops::{U_MOREBITS1, U_MOREBITS2, U_MOREBITS3, U_NUMBER16};
+        let extra = if bits_in & 0xff00_0000 != 0 {
+            3
+        } else if bits_in & 0x00ff_0000 != 0 {
+            2
+        } else if bits_in & 0x0000_ff00 != 0 {
+            1
+        } else {
+            0
+        };
+        let mut bits = bits_in;
+        if extra == 3 {
+            bits |= U_MOREBITS3 | U_MOREBITS2 | U_MOREBITS1;
+        } else if extra == 2 {
+            bits |= U_MOREBITS2 | U_MOREBITS1;
+        } else if extra == 1 {
+            bits |= U_MOREBITS1;
+        }
+        w.write_u8((bits & 0xff) as u8);
+        for shift in [8u32, 16, 24].into_iter().take(extra) {
+            w.write_u8(((bits >> shift) & 0xff) as u8);
+        }
+        if bits & U_NUMBER16 != 0 {
+            w.write_i16(number as i16);
+        } else {
+            w.write_u8(number as u8);
+        }
+        body(w);
+    }
+
+    /// F13 (Plan 75 T1): the server deltas a NEW entity from its spawn baseline
+    /// (`sv_entities.c:108-113`) and omits every field that still equals it, so the
+    /// baseline must be the decode source. A map-placed item that has not moved since
+    /// level start arrives carrying nothing but its server-stamped `old_origin`
+    /// (`movemsg.c:348-351` sets `U_OLDORIGIN` whenever `newentity` is true).
+    #[test]
+    fn new_entity_decodes_from_baseline() {
+        use crate::ops::U_OLDORIGIN;
+        let mut baselines = Baselines::new();
+        baselines.set(&EntityState {
+            number: 5,
+            modelindex: 7,
+            origin: [100.0, 200.0, 300.0],
+            ..Default::default()
+        });
+
+        let mut w = Writer::new();
+        write_entity_delta(&mut w, U_OLDORIGIN, 5, |w| w.write_pos([-1.0, -2.0, -3.0]));
+        w.write_u8(0); // end sentinel: MSG_WriteShort(0)
+        w.write_u8(0);
+        let b = w.freeze();
+
+        let mut r = Reader::new(&b);
+        let out = parse_packet_entities(&mut r, None, &baselines).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].number, 5);
+        assert_eq!(
+            out[0].modelindex, 7,
+            "modelindex must come from the baseline, not from zero"
+        );
+        assert_eq!(
+            out[0].origin,
+            [100.0, 200.0, 300.0],
+            "origin must come from the baseline, not from zero"
+        );
+        assert_eq!(out[0].old_origin, [-1.0, -2.0, -3.0]);
+        assert!(out[0].old_origin_explicit);
+        assert_eq!(
+            r.remaining(),
+            0,
+            "the end sentinel must be consumed exactly"
+        );
+    }
+
+    /// `sv_entities.c:112` passes `NULL` as the delta source above `sv.numbaselines`, so
+    /// "no baseline stored" must stay today's behaviour: decode from zero. Pins the
+    /// fallback so a later pass cannot turn it into a panic or a wrong-entity read.
+    #[test]
+    fn new_entity_without_baseline_decodes_from_zero() {
+        use crate::ops::U_OLDORIGIN;
+        let mut w = Writer::new();
+        write_entity_delta(&mut w, U_OLDORIGIN, 5, |w| w.write_pos([1.0, 2.0, 3.0]));
+        w.write_u8(0);
+        w.write_u8(0);
+        let b = w.freeze();
+
+        let mut r = Reader::new(&b);
+        let out = parse_packet_entities(&mut r, None, &Baselines::new()).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].modelindex, 0);
+        assert_eq!(out[0].origin, [0.0, 0.0, 0.0]);
+        assert_eq!(out[0].old_origin, [1.0, 2.0, 3.0]);
+    }
+
+    /// Regression guard: an entity present in the held frame must still delta from THAT
+    /// entity, never from its baseline — otherwise a refactor could silently prefer
+    /// baselines and lose mid-frame updates (a moving plat would snap back to its spawn
+    /// origin every frame).
+    #[test]
+    fn entity_in_old_frame_deltas_from_the_old_frame_not_its_baseline() {
+        use crate::ops::U_MODEL;
+        let mut baselines = Baselines::new();
+        baselines.set(&EntityState {
+            number: 5,
+            modelindex: 7,
+            origin: [10.0, 20.0, 30.0],
+            ..Default::default()
+        });
+        let old = EntityState {
+            number: 5,
+            modelindex: 9,
+            origin: [10.0, 20.0, 30.0],
+            ..Default::default()
+        };
+
+        let mut w = Writer::new();
+        write_entity_delta(&mut w, U_MODEL, 5, |w| w.write_u8(11));
+        w.write_u8(0);
+        w.write_u8(0);
+        let b = w.freeze();
+
+        let mut r = Reader::new(&b);
+        let out =
+            parse_packet_entities(&mut r, Some(std::slice::from_ref(&old)), &baselines).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].modelindex, 11, "the wire wins over both sources");
+        assert_eq!(
+            out[0].origin,
+            [10.0, 20.0, 30.0],
+            "an omitted field comes from the old entity, never from the baseline"
+        );
+    }
+
+    /// `CL_AllocEntity` returns `NULL` outside `0..=MAX_CL_ENTNUM` (`cl_main.c:128-147`)
+    /// and the reference client decodes into a discarded dummy (`cl_parse.c:297-302`);
+    /// [`MAX_EDICTS`] bounds OUR table so a malformed stream cannot drive a multi-megabyte
+    /// allocation per connection. A gap must read as "no baseline".
+    #[test]
+    fn baseline_table_ignores_out_of_range_numbers_and_has_gaps() {
+        let mut b = Baselines::new();
+        b.set(&EntityState {
+            number: -1,
+            ..Default::default()
+        });
+        b.set(&EntityState {
+            number: MAX_EDICTS,
+            ..Default::default()
+        });
+        b.set(&EntityState {
+            number: i32::MAX,
+            ..Default::default()
+        });
+        assert!(
+            b.is_empty(),
+            "out-of-range numbers must not grow the table at all"
+        );
+        assert!(b.get(-1).is_none());
+        assert!(b.get(MAX_EDICTS).is_none());
+
+        b.set(&EntityState {
+            number: 5,
+            modelindex: 7,
+            ..Default::default()
+        });
+        assert!(!b.is_empty());
+        assert_eq!(b.get(5).map(|e| e.modelindex), Some(7));
+        assert!(
+            b.get(4).is_none() && b.get(6).is_none(),
+            "a gap reads as none"
+        );
+
+        b.clear();
+        assert!(b.is_empty());
+        assert!(b.get(5).is_none());
     }
 
     /// `U_OLDORIGIN` on the wire marks `old_origin` as the server's one-tick value;
@@ -240,7 +533,9 @@ mod tests {
         b.write_i16(0); // end sentinel: bits=0, number=0
         let b = b.freeze();
         let mut r = Reader::new(&b);
-        let out = parse_packet_entities(&mut r, Some(std::slice::from_ref(&from))).unwrap();
+        let out =
+            parse_packet_entities(&mut r, Some(std::slice::from_ref(&from)), &Baselines::new())
+                .unwrap();
         assert_eq!(out.len(), 1);
         assert!(!out[0].old_origin_explicit);
         assert_eq!(out[0].old_origin, out[0].origin);
@@ -274,7 +569,7 @@ mod tests {
         let body = minimal_frame_body(10, -1);
         let mut r = Reader::new(&body);
         let ring = FrameRing::new();
-        let f = parse_frame(&mut r, &ring).unwrap();
+        let f = parse_frame(&mut r, &ring, &Baselines::new()).unwrap();
         assert_eq!(f.serverframe, 10);
         assert!(f.valid); // deltaframe <= 0 → uncompressed
         assert!(f.entities.is_empty());
@@ -287,13 +582,13 @@ mod tests {
         // store a base frame at serverframe 5, then delta from it
         let base_body = minimal_frame_body(5, -1);
         let mut r = Reader::new(&base_body);
-        let base = parse_frame(&mut r, &FrameRing::new()).unwrap();
+        let base = parse_frame(&mut r, &FrameRing::new(), &Baselines::new()).unwrap();
         ring.store(base);
 
         // a delta frame referencing deltaframe 5
         let body = minimal_frame_body(6, 5);
         let mut r = Reader::new(&body);
-        let f = parse_frame(&mut r, &ring).unwrap();
+        let f = parse_frame(&mut r, &ring, &Baselines::new()).unwrap();
         assert_eq!(f.serverframe, 6);
         assert!(f.valid); // resolved delta from frame 5
     }
@@ -304,7 +599,7 @@ mod tests {
         let body = minimal_frame_body(7, 99);
         let mut r = Reader::new(&body);
         let ring = FrameRing::new();
-        let f = parse_frame(&mut r, &ring).unwrap();
+        let f = parse_frame(&mut r, &ring, &Baselines::new()).unwrap();
         assert!(!f.valid);
     }
 }

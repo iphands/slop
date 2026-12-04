@@ -1,6 +1,6 @@
 # Plan 75 — Reviewed bug fixes: spawn baselines, fleet shutdown, nav-graph truth, aim pitch, edge kinds, obituaries
 
-> **Status**: pending
+> **Status**: in-progress
 > **Created**: 2026-12-04
 > **Depends on**: N/A (touches code shipped by Plans 03, 08, 14, 53, 64, 65, 74 — all done)
 > **Goal**: Land the bug fixes that survived the 2026-12-04 code review, in an order where each routing or perception change is measured before the next one lands.
@@ -1283,13 +1283,22 @@ Real, lower value, or needing a decision. Each was checked in the review.
 | F23, F24 | Skill ratchet; blaster chase/retreat tie | Behaviour changes that need a decision |
 | F38–F43, F46–F50 | Hardening, dead API, stale docs | Fix when next in the file; see Rejected Claims for the fixes not to copy |
 | Health classes | Split `ItemHealth` so stimpack/mega are takeable at full health | Risk 8 |
+| T1-a | The delta source is cloned twice: `frame.rs` clones the old entity (or the baseline) into `from`, then `read_delta` clones `from` again. Bind a borrow instead — `Baselines::source(n) -> &EntityState` against a `BLANK` const whose field list the compiler rejects if `EntityState` grows — and both the new and the pre-existing clone disappear | Beyond the plan's After snippet; T1 does not regress it (the old-entity path already cloned twice). Reviewer: hoodie |
+| T1-b | `from` is computed before the `bits & U_REMOVE` check discards it; hoist the `U_REMOVE` test above the delta-source computation, keeping only the `old_idx += 1` consumption | Pre-existing shape on lines T1 rewrites. Reviewer: neckbeard |
+| T1-c | `MAX_STATS` (32) is not tied to the 32-bit `statbits` mask — `1u32 << i` at `i >= 32` is a shift overflow (debug panic, release masking, and bits 32+ cannot be represented in the long at all). A `debug_assert!(MAX_STATS <= 32)` or a sentence on the const | Unrelated to T1; both reviewers said do not widen that diff. T27 harvests |
+| T1-d | No runtime signal that a level loaded its baselines. One `tracing::info!` at level load with the count separates "table empty" from "entity genuinely has no model" in a future bug report — the cheapest lever for the seven tasks downstream of T1 | Not in T1's file list, and the home is `qbots`, not `q2proto` (whose only dependency is `bytes`). Reviewers: both |
+| T1-e | Two pre-existing merge-loop divergences from the vendor, found while checking T1's parity: (i) the vendor `Com_Error`s on `newnum > MAX_CL_ENTNUM` with an **unsigned** compare, so negatives drop too, where we `DecodeError` on negatives only — same outcome, different mechanism; (ii) the vendor's `U_REMOVE` arm does `oldindex++` **unconditionally**, even when `oldnum != newnum` (it prints a complaint), ours consumes only on a match — ours is the more defensible reading, do NOT "fix" it to match | Not T1's job; a `pitfalls.md` note at T27. Reviewer: neckbeard |
+| T1-f | Toolchain drift is systemic, not a one-off: `rust-toolchain.toml` pins `channel = "stable"`, so any stable bump that adds or promotes a lint reddens the gate for everyone with zero code change. It has already done so twice — `8acd93bf4` before Plan 72's T6 (clippy 0.1.98), `a3ca74417` before T1 (clippy 1.100.1). Suggest minor-pinning `channel = "1.100"` and/or a `just` recipe that stamps `rustc -V; cargo -V; cargo clippy -V` before every gate run | Repo-wide, outside Plan 75 — the human decides. Reviewer: hoodie |
 
 ---
 
 ## Verification Checklist
 
-- [ ] T1: `new_entity_decodes_from_baseline` fails before the change and passes after
-- [ ] T1: a level reset and a new `ServerData` both empty the baseline table
+- [x] T1: `new_entity_decodes_from_baseline` fails before the change and passes after
+      — RED `modelindex left: 0, right: 7` (46 passed / 1 failed), GREEN after (q2proto 47). Tracker Evidence.
+- [x] T1: a level reset and a new `ServerData` both empty the baseline table
+      — `serverdata_empties_the_baseline_table` + the `changing` assertion inside
+      `baselines_are_stored_and_used_as_the_delta_source` (client 35 passed). Tracker Evidence.
 - [ ] T2: a carried-through entity has `event == 0`
 - [ ] T3: no picker returns `ItemHealth` at health 100
 - [ ] T4: live log shows movers with `mi > 0`; `pitfalls.md` and the `main.rs` comment corrected — or `blocked` with the notes untouched

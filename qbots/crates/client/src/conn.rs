@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use q2proto::{
-    build_clc_move, is_oob, oob_payload, parse_frame, tokenize, write_oob, ClcOp, Frame, FrameRing,
-    Reader, SvcOp, Usercmd, Writer, PROTOCOL_VERSION,
+    build_clc_move, is_oob, oob_payload, parse_frame, tokenize, write_oob, Baselines, ClcOp, Frame,
+    FrameRing, Reader, SvcOp, Usercmd, Writer, PROTOCOL_VERSION,
 };
 use tokio::net::UdpSocket;
 use tokio::time;
@@ -93,6 +93,15 @@ pub struct Conn {
     model_revision: u64,
     pub serverdata: Option<ServerData>,
     ring: FrameRing,
+    /// The level's spawn baselines, the delta source for entities new to a frame
+    /// (`sv_entities.c:108-113`). Filled from `svc_spawnbaseline` in [`Conn::on_payload`],
+    /// cleared by [`Conn::reset_level_state`] and on every `svc_serverdata` — the parity
+    /// point is `CL_ParseServerData` → `CL_ClearState` → `CL_ClearEntities`
+    /// (`cl_parse.c:899`, `cl_main.c:394-405`), which frees `cl_entities` and with it
+    /// every baseline. Cleared on `ServerData` and not only on a level reset because it
+    /// is the recovery that stops level N's baselines poisoning level N+1's frames if a
+    /// `reconnect` stufftext is ever missed.
+    baselines: Baselines,
     /// Most recently decoded server frame (our state + visible world).
     pub frame: Option<Frame>,
     begin_queued: bool,
@@ -136,6 +145,7 @@ impl Conn {
             model_revision: 0,
             serverdata: None,
             ring: FrameRing::new(),
+            baselines: Baselines::new(),
             frame: None,
             begin_queued: false,
             prints: Vec::new(),
@@ -254,6 +264,14 @@ impl Conn {
             match parse_message(&mut r) {
                 Ok(SvcEvent::ServerData(sd)) => {
                     self.serverdata = Some(sd.clone());
+                    // A new level's baselines replace the old one. The reference client
+                    // frees `cl_entities` right here — `CL_ParseServerData` →
+                    // `CL_ClearState` → `CL_ClearEntities` (`cl_parse.c:899`,
+                    // `cl_main.c:394-405`) — and the server sends `serverdata` BEFORE the
+                    // baseline block, so clearing here can never drop a live baseline.
+                    // It is also the recovery that stops level N's baselines poisoning
+                    // level N+1's frames if a `reconnect` stufftext is ever missed.
+                    self.baselines.clear();
                     // YamagiQ2 sends "cmd configstrings N 0" in this same reliable block.
                     // We respond via StuffText handling and only send "begin" on "precache".
                     self.state = ConnState::Active;
@@ -313,6 +331,13 @@ impl Conn {
                         self.prints.drain(0..drop_n);
                     }
                 }
+                Ok(SvcEvent::Spawnbaseline(state)) => {
+                    // Level-load block only. The frame decoder needs these: the server
+                    // omits every field of a new entity that still equals its baseline
+                    // (`sv_entities.c:108-113`). One message per baseline, no end
+                    // sentinel — see the arm in `parse.rs` for the vendor citation.
+                    self.baselines.set(&state);
+                }
                 Ok(SvcEvent::Nop) => {}
                 Ok(SvcEvent::Disconnect) => {
                     // The reason (if any) rides as svc_print in the same or an earlier
@@ -338,10 +363,11 @@ impl Conn {
                     self.state = ConnState::Connecting;
                     return Some(oob_line("getchallenge\n"));
                 }
-                // svc_frame → decode the full snapshot (Plan 04); other un-handled ops
-                // (spawnbaseline, sound, …) still stop the payload parse here.
+                // svc_frame → decode the full snapshot (Plan 04), using this level's
+                // baselines as the delta source for entities new to it (Plan 75 T1);
+                // other un-handled ops (sound, playerinfo, …) stop the parse here.
                 Ok(SvcEvent::Unhandled(op)) if SvcOp::from_u8(op) == Some(SvcOp::Frame) => {
-                    match parse_frame(&mut r, &self.ring) {
+                    match parse_frame(&mut r, &self.ring, &self.baselines) {
                         Ok(frame) => {
                             self.ring.store(frame.clone());
                             self.frame = Some(frame);
@@ -406,15 +432,23 @@ impl Conn {
         self.state = ConnState::Connected;
     }
 
-    /// Drop the per-level snapshot state (frame history + spawn latch) when the server
-    /// changes levels. Stale [`FrameRing`] entries would poison delta decode against the
-    /// new level's frames, and `begin_queued` must re-arm so the next `precache`
-    /// stufftext queues a fresh `begin <servercount>`.
+    /// Drop the per-level snapshot state (frame history + baselines + spawn latch) when
+    /// the server changes levels. Stale [`FrameRing`] entries would poison delta decode
+    /// against the new level's frames, and so would stale [`Baselines`]: a level N
+    /// entity number reused by level N+1 would delta against the wrong level's state.
+    /// `begin_queued` must re-arm so the next `precache` stufftext queues a fresh
+    /// `begin <servercount>`.
+    ///
+    /// The single clearing site for all three level-change paths (stufftext `changing`,
+    /// stufftext `reconnect`, `svc_reconnect`); the `ServerData` arm clears
+    /// `baselines` again, which is idempotent and is the recovery for a missed
+    /// `reconnect`.
     fn reset_level_state(&mut self) {
         self.begin_queued = false;
         self.new_pending = false;
         self.frame = None;
         self.ring = FrameRing::new();
+        self.baselines.clear();
     }
 
     /// The exact triple `build_clc_move` wants: the two cmds already in the window
@@ -494,6 +528,14 @@ impl Conn {
     #[cfg(test)]
     fn cmd_window(&self) -> [Usercmd; 3] {
         self.cmd_window
+    }
+
+    /// The baseline table, for tests (stored / cleared-on-reset assertions). Same
+    /// `#[cfg(test)]` discipline as [`Conn::cmd_window`]: no consumer outside `client`
+    /// reads baselines yet, so it is not public API. Promote it when one appears.
+    #[cfg(test)]
+    fn baselines(&self) -> &Baselines {
+        &self.baselines
     }
 
     /// Build a heartbeat frame. Once Active, send a real `clc_move` with a
@@ -882,6 +924,50 @@ mod tests {
         let mut w = Writer::new();
         w.write_u8(SvcOp::Stufftext.into());
         w.write_string(text);
+        w.freeze()
+    }
+
+    /// A `svc_spawnbaseline` for entity 5: `modelindex = 7`, `origin = (100,200,300)`.
+    /// Mirrors `SV_AddBaselines` → `MSG_WriteDeltaEntity(NULL, base, …, true, true)`
+    /// (`sv_user.c:194-195`); the byte-by-byte breakdown is in the parse.rs test.
+    fn baseline_payload() -> Bytes {
+        let mut w = Writer::new();
+        w.write_u8(SvcOp::Spawnbaseline as u8);
+        w.write_u8(0x83); // U_MOREBITS1 | U_ORIGIN2 | U_ORIGIN1
+        w.write_u8(0x0a); // U_MODEL (bit 11)
+        w.write_u8(5); // entity number (byte; no U_NUMBER16)
+        w.write_u8(7); // modelindex
+        w.write_coord(100.0);
+        w.write_coord(200.0);
+        w.write_coord(300.0);
+        w.freeze()
+    }
+
+    /// An UNCOMPRESSED frame (`deltaframe = -1` → `old == None`, so every entity takes
+    /// the baseline branch — the level-start case F13 is about) in which entity 5 says
+    /// nothing but its server-stamped `old_origin`. The prefix `80 80 80 01` is
+    /// `U_OLDORIGIN` (bit 24) with all three MOREBITS flags set at once
+    /// (`movemsg.c:352-368`); `U_OLDORIGIN` is always present on a new entity
+    /// (`movemsg.c:348-351`).
+    fn mover_frame_payload(serverframe: i32, old_origin: [f32; 3]) -> Bytes {
+        let mut w = Writer::new();
+        w.write_u8(SvcOp::Frame.into()); // opcode; `parse_frame` takes it as consumed
+        w.write_i32(serverframe);
+        w.write_i32(-1); // deltaframe: uncompressed
+        w.write_u8(0); // surpressCount
+        w.write_u8(0); // areabits len = 0
+        w.write_u8(SvcOp::Playerinfo as u8);
+        w.write_i16(0); // player_state flags = 0
+        w.write_i32(0); // stats bitmask = 0
+        w.write_u8(SvcOp::Packetentities as u8);
+        w.write_u8(0x80); // U_MOREBITS1
+        w.write_u8(0x80); // U_MOREBITS2
+        w.write_u8(0x80); // U_MOREBITS3
+        w.write_u8(0x01); // U_OLDORIGIN (bit 24)
+        w.write_u8(5); // entity number
+        w.write_pos(old_origin);
+        w.write_u8(0); // end sentinel: MSG_WriteShort(0)
+        w.write_u8(0);
         w.freeze()
     }
 
@@ -1363,5 +1449,77 @@ mod tests {
         assert_eq!(c.state(), ConnState::Connecting);
         // it emits a fresh getchallenge
         assert!(out.is_some() && is_oob(&out.unwrap()));
+    }
+
+    /// Plan 75 T1 / F13: a baselined entity that arrives saying nothing but its
+    /// `old_origin` must keep its baseline's `modelindex` and `origin`. Before T1 the
+    /// client parsed `svc_spawnbaseline` and discarded it, so this decoded to
+    /// `modelindex = 0, origin = [0,0,0]` — the symptom recorded without its cause in
+    /// `pitfalls.md:807-809` and `brain_notes.md:364-365`.
+    #[test]
+    fn baselines_are_stored_and_used_as_the_delta_source() {
+        let mut c = active_conn();
+
+        // Level load: the baseline block — one message per baseline, no sentinel
+        // (`SV_AddBaselines`, `sv_user.c:194-220`).
+        c.on_recv(&server_frame(4, 3, &baseline_payload()));
+        assert_eq!(c.baselines().get(5).map(|e| e.modelindex), Some(7));
+
+        // A frame in which entity 5 is new to us and carries nothing else.
+        c.on_recv(&server_frame(
+            5,
+            4,
+            &mover_frame_payload(100, [8.0, 9.0, 10.0]),
+        ));
+        let f = c.frame.as_ref().expect("frame decoded");
+        let e = f
+            .entities
+            .iter()
+            .find(|e| e.number == 5)
+            .expect("entity 5 in the frame");
+        assert_eq!(
+            e.modelindex, 7,
+            "F13: a baselined entity must keep its modelindex"
+        );
+        assert_eq!(e.origin, [100.0, 200.0, 300.0]);
+        assert_eq!(e.old_origin, [8.0, 9.0, 10.0]);
+
+        // A level reset empties the table (CL_ClearState → CL_ClearEntities).
+        c.on_recv(&server_frame(6, 5, &stufftext_payload("changing\n")));
+        assert!(c.baselines().is_empty());
+        assert!(
+            c.baselines().get(5).is_none(),
+            "a gap reads as no baseline, not as a zeroed state"
+        );
+    }
+
+    /// The `ServerData` clear is the recovery for a missed `reconnect` stufftext: level
+    /// N's baselines must not delta-decode level N+1's frames. Parity:
+    /// `CL_ParseServerData` calls `CL_ClearState` first (`cl_parse.c:899`), and the
+    /// server sends `serverdata` BEFORE the baseline block, so this can never drop a
+    /// live baseline.
+    #[test]
+    fn serverdata_empties_the_baseline_table() {
+        let mut c = active_conn();
+        c.on_recv(&server_frame(4, 3, &baseline_payload()));
+        assert!(!c.baselines().is_empty());
+
+        // A NEW level's serverdata (servercount 4343) + its precache.
+        let mut w = Writer::new();
+        w.write_u8(SvcOp::Serverdata.into());
+        w.write_i32(34); // protocol
+        w.write_i32(4343); // servercount
+        w.write_u8(0); // attractloop
+        w.write_string("baseq2");
+        w.write_i16(0); // playernum
+        w.write_string("q2dm3");
+        let mut sd = w.freeze().to_vec();
+        sd.extend_from_slice(&stufftext_payload("precache 4343\n"));
+        c.on_recv(&server_frame(5, 4, &sd));
+
+        assert!(
+            c.baselines().is_empty(),
+            "a new level's serverdata must drop the previous level's baselines"
+        );
     }
 }
