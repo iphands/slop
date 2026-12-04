@@ -982,11 +982,20 @@ impl NavGraph {
     /// blocked candidate commits the last-visible node as the new apex. Repeat until
     /// the goal is reached. Returns a new node-index sequence (subset of `path`).
     ///
-    /// Uses a zero-size (point) trace — individual edges already have hull clearance
-    /// from `generate()`; the string-pull only checks whether the intermediate nodes
-    /// can be skipped (line-of-sight), which the half-space/BSP visibility model handles
-    /// exactly. This is the "Simple Stupid Funnel Algorithm" via successive LOS tests
-    /// (distilled §9).
+    /// Uses a **hull** trace at the bot's own WIDTH/DEPTH (`SMOOTH_MINS`/`SMOOTH_MAXS`,
+    /// ±16/±24 under `MASK_PLAYERSOLID`) — not a zero-size point trace, as this comment
+    /// previously claimed. A point trace clears an inside corner the bot's body cannot, which
+    /// is the wall-bumping the hull sizes exist to prevent; individual edges already have
+    /// clearance from `generate()`, and the string-pull only checks whether the intermediate
+    /// nodes can be skipped. This is the "Simple Stupid Funnel Algorithm" via successive LOS
+    /// tests (distilled §9).
+    ///
+    /// **Contract (Plan 75 T14, F44c):** a commit never collapses over a non-`Walk` edge.
+    /// Both endpoints of every `Jump`/`Swim`/`Ride`/`Teleport` edge in `path` remain adjacent
+    /// in the result — ladders included, since a ladder is `EdgeKind::Ride` with
+    /// `RideInfo.ladder`. Consequence for callers: on a path containing such an edge the
+    /// smoothed result may be no shorter than `path`. Smoothing is only a shortcut — nothing
+    /// here can make a path unreachable, because the unsmoothed `path` is always available.
     pub fn smooth_path(&self, cm: &CollisionModel, path: &[usize], from: [f32; 3]) -> Vec<usize> {
         if path.len() <= 2 {
             return path.to_vec();
@@ -1039,6 +1048,33 @@ impl NavGraph {
                 // ledge edges at full speed before it can correct course.
                 let hdist2 = (candidate[0] - apex[0]).powi(2) + (candidate[1] - apex[1]).powi(2);
                 if hdist2 > MAX_SMOOTH_HDIST * MAX_SMOOTH_HDIST {
+                    break;
+                }
+                // F44c (Plan 75 T14): never collapse across an edge that is not `Walk`.
+                //
+                // Committing index `f` replaces every edge `(c,c+1) … (f-1,f)` with one
+                // chord, so the edges DESTROYED by a commit are exactly those — and the
+                // follower reads an edge's kind from the two nodes it joins. Candidate `j`'s
+                // *entering* edge is `(j-1, j)`; at `j == commit_idx + 1` that is the apex's
+                // own leaving edge, which is why this check must run for EVERY scanned `j`
+                // and not be guarded by `j > commit_idx + 1`. Guarding it leaves the one edge
+                // the round that destroys it never consulted.
+                //
+                // A Jump/Swim/Ride/Teleport edge is an instruction, not geometry: losing it
+                // means the bot walks off the ledge, misses the train, or strolls past a
+                // teleport pad it can no longer target. Ladders are `EdgeKind::Ride` with
+                // `RideInfo.ladder`, so they are covered here too.
+                //
+                // Breaking (not `continue`-ing or skipping) is what makes this complete: the
+                // scan stops, `furthest` stays where it was, and when nothing was committable
+                // the `else` branch below advances exactly one node — which is precisely
+                // "commit `commit_idx + 1`", keeping both ends of the non-Walk edge.
+                //
+                // Placed after the cheap geometric gates and before `cm.trace`: a hull trace
+                // dominates the hash probes `edge_kind` costs, so this slot skips the trace
+                // for non-Walk candidates without paying the probes for geometrically
+                // infeasible ones. Same shape as `brains/zb2.rs`'s per-candidate `Walk` test.
+                if !matches!(self.edge_kind(path[j - 1], node_idx), EdgeKind::Walk) {
                     break;
                 }
                 let t = cm.trace(
@@ -2401,6 +2437,10 @@ impl UnionFind {
 mod tests {
     use super::*;
 
+    /// `from_raw`'s adjacency argument: one `Vec` of `(neighbour, cost)` per node. Named so
+    /// fixture signatures stay readable (clippy's `type_complexity` otherwise fires on it).
+    type Adj = Vec<Vec<(usize, f32)>>;
+
     /// Two waypoints on flat ground, connected; A* finds the direct path.
     #[test]
     fn path_between_neighbors() {
@@ -2982,5 +3022,199 @@ mod tests {
         let path = vec![0, 1];
         let smoothed = g.smooth_path(&cm, &path, [0.0, 0.0, 0.0]);
         assert_eq!(smoothed, path, "length-2 path is returned as-is");
+    }
+
+    /// A minimal vertical-lift `RideInfo` for fixtures. The geometry fields are unused by
+    /// `smooth_path` (which only consults `edge_kind`), so they are set to the edge's own
+    /// endpoints rather than invented.
+    fn fixture_ride_info(a: [f32; 3], b: [f32; 3]) -> RideInfo {
+        RideInfo {
+            board: a,
+            far: b,
+            dismount: b,
+            model_index: 7,
+            vertical: true,
+            board_ent: a,
+            far_ent: b,
+            ladder: false,
+            stand_offset: [0.0; 3],
+        }
+    }
+
+    /// **The property F44c is really about:** every non-`Walk` edge of `orig` must survive
+    /// smoothing as a *consecutive pair* in `smoothed`.
+    ///
+    /// Smoothing commits a chord and drops the nodes between, so an edge can be destroyed
+    /// rather than merely re-routed. The follower reads an edge's kind from the two nodes it
+    /// joins (`edge_kind`), so a destroyed Jump/Swim/Ride/Teleport edge is not "a shorter
+    /// path" — it is a lost instruction: the bot walks off the ledge instead of jumping,
+    /// misses the train, or strolls past a teleport pad it can no longer target. Ladders are
+    /// `EdgeKind::Ride` with `RideInfo.ladder: true` (`traverse.rs` branches on it), so they
+    /// are covered by the same rule and need no separate case.
+    ///
+    /// This is a *complement* to the exact-`Vec` asserts, not a substitute: the exact assert
+    /// pins the whole result, this one names the invariant when a future fixture changes
+    /// geometry and the exact expectation moves with it.
+    fn assert_special_edges_preserved(g: &NavGraph, orig: &[usize], smoothed: &[usize]) {
+        for w in orig.windows(2) {
+            let kind = g.edge_kind(w[0], w[1]);
+            if matches!(kind, EdgeKind::Walk) {
+                continue;
+            }
+            let kept = smoothed.windows(2).any(|s| s[0] == w[0] && s[1] == w[1]);
+            assert!(
+                kept,
+                "special edge ({}, {}) = {:?} was destroyed by smoothing: {} -> {}",
+                w[0],
+                w[1],
+                kind,
+                orig.len(),
+                smoothed.len()
+            );
+        }
+    }
+
+    /// The shared A–B–C–D fixture: 50u spacing, all z=0, so A→D ≈ 112u is inside the 120u
+    /// `MAX_SMOOTH_HDIST` cap and an all-`Walk` graph collapses to `[A, D]` (the existing
+    /// `smooth_path_l_shape_open_collapses` asserts exactly that). Making one interior edge
+    /// special is the only variable.
+    fn smoothing_fixture() -> (Vec<[f32; 3]>, Adj) {
+        (
+            vec![
+                [0.0, 0.0, 0.0],    // A
+                [50.0, 0.0, 0.0],   // B
+                [50.0, 50.0, 0.0],  // C
+                [50.0, 100.0, 0.0], // D
+            ],
+            vec![
+                vec![(1, 50.0)],
+                vec![(0, 50.0), (2, 50.0)],
+                vec![(1, 50.0), (3, 50.0)],
+                vec![(2, 50.0)],
+            ],
+        )
+    }
+
+    /// F44c: a **Ride** edge mid-path keeps both of its ends.
+    #[test]
+    fn smooth_path_preserves_ride_edge() {
+        let (nodes, adj) = smoothing_fixture();
+        let mut g = NavGraph::from_raw(nodes, adj);
+        g.add_ride_edge(
+            1,
+            2,
+            50.0,
+            fixture_ride_info([50.0, 0.0, 0.0], [50.0, 50.0, 0.0]),
+        );
+
+        // Fixture sanity BEFORE the code under test — T13's lesson. `edge_kind` returns
+        // `Walk` for any unknown pair, so without this assert a graph that silently lost the
+        // ride edge would make every assertion below pass for the wrong reason.
+        assert!(
+            matches!(g.edge_kind(1, 2), EdgeKind::Ride),
+            "fixture: B→C must read back as Ride"
+        );
+
+        let cm = CollisionModel::half_space([1.0, 0.0, 0.0], -10000.0); // all-clear
+        let path = vec![0, 1, 2, 3];
+        let smoothed = g.smooth_path(&cm, &path, [0.0, 0.0, 0.0]);
+        assert_eq!(
+            smoothed,
+            vec![0, 1, 2, 3],
+            "the Ride edge B→C must keep both ends adjacent"
+        );
+        assert_special_edges_preserved(&g, &path, &smoothed);
+    }
+
+    /// F44c: a **Jump** edge mid-path keeps both of its ends.
+    ///
+    /// Mandatory alongside Ride because `edge_kind` consults `jump_yaws` FIRST. `matches!`
+    /// against `Walk` is safe for that; a hand-rolled `!swim && !ride && !teleport` would
+    /// silently drop Jump. This test is what pins it.
+    #[test]
+    fn smooth_path_preserves_jump_edge() {
+        let (nodes, adj) = smoothing_fixture();
+        let g = NavGraph::from_raw_with_jumps(nodes, adj, vec![(1, 2, 90.0)]);
+        assert!(
+            matches!(g.edge_kind(1, 2), EdgeKind::Jump { .. }),
+            "fixture: B→C must read back as Jump"
+        );
+
+        let cm = CollisionModel::half_space([1.0, 0.0, 0.0], -10000.0);
+        let path = vec![0, 1, 2, 3];
+        let smoothed = g.smooth_path(&cm, &path, [0.0, 0.0, 0.0]);
+        assert_eq!(
+            smoothed,
+            vec![0, 1, 2, 3],
+            "the Jump edge B→C must keep both ends"
+        );
+        assert_special_edges_preserved(&g, &path, &smoothed);
+    }
+
+    /// F44c: a **Teleport** edge mid-path keeps both of its ends — the highest-stakes of the
+    /// four, because a chord across a teleport pair reads `Walk` *and* disables
+    /// `teleport_pad_target`, so the bot walks straight past a trigger volume it can no
+    /// longer aim at.
+    ///
+    /// Teleport is one-way by design (Q2 `trigger_teleport`), so only the direction the path
+    /// actually travels is asserted special; the reverse pair must NOT be.
+    #[test]
+    fn smooth_path_preserves_teleport_edge() {
+        let (nodes, adj) = smoothing_fixture();
+        let mut g = NavGraph::from_raw(nodes, adj);
+        g.add_teleport_edge(1, 2, 50.0);
+        assert!(
+            matches!(g.edge_kind(1, 2), EdgeKind::Teleport),
+            "fixture: B→C must read back as Teleport"
+        );
+        assert!(
+            matches!(g.edge_kind(2, 1), EdgeKind::Walk),
+            "teleport is one-way: the reverse pair must not be special"
+        );
+
+        let cm = CollisionModel::half_space([1.0, 0.0, 0.0], -10000.0);
+        let path = vec![0, 1, 2, 3];
+        let smoothed = g.smooth_path(&cm, &path, [0.0, 0.0, 0.0]);
+        assert_eq!(
+            smoothed,
+            vec![0, 1, 2, 3],
+            "the Teleport edge B→C must keep both ends"
+        );
+        assert_special_edges_preserved(&g, &path, &smoothed);
+    }
+
+    /// The pathological case: **every** edge special. Smoothing may commit nothing at all,
+    /// but it must TERMINATE and return the path intact. This is where a future "helpful"
+    /// guard in the not-LOS-clear `else` branch would wedge the loop.
+    #[test]
+    fn smooth_path_all_special_edges_terminates() {
+        let nodes = vec![
+            [0.0, 0.0, 0.0],
+            [50.0, 0.0, 0.0],
+            [100.0, 0.0, 0.0],
+            [150.0, 0.0, 0.0],
+        ];
+        let adj = vec![
+            vec![(1, 50.0)],
+            vec![(0, 50.0), (2, 50.0)],
+            vec![(1, 50.0), (3, 50.0)],
+            vec![(2, 50.0)],
+        ];
+        let g =
+            NavGraph::from_raw_with_jumps(nodes, adj, vec![(0, 1, 0.0), (1, 2, 0.0), (2, 3, 0.0)]);
+        for w in [(0usize, 1usize), (1, 2), (2, 3)] {
+            assert!(
+                matches!(g.edge_kind(w.0, w.1), EdgeKind::Jump { .. }),
+                "fixture: edge ({},{}) must be special",
+                w.0,
+                w.1
+            );
+        }
+
+        let cm = CollisionModel::half_space([1.0, 0.0, 0.0], -10000.0);
+        let path = vec![0, 1, 2, 3];
+        let smoothed = g.smooth_path(&cm, &path, [0.0, 0.0, 0.0]);
+        assert_eq!(smoothed, path, "no edge may be collapsed away");
+        assert_special_edges_preserved(&g, &path, &smoothed);
     }
 }
