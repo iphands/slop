@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 26% complete (7/27 tasks done: T1, T2, T3, T5, T6, T7, T10. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
+- Status: 30% complete (8/27 tasks done: T1, T2, T3, T5, T6, T7, T10, T11. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -48,7 +48,7 @@
 | 8 | T8: Regenerate 8 maps, record counts | Evidence | pending | stop if a map loses spawn connectivity |
 | 9 | T9: Band after world fixes | Evidence | pending | **live**, q2dm1 parked; prediction first |
 | 10 | T10: Real fire pitch; GL lob up (N3, F21) | `brain/src/aim.rs`, `brains/q3/aim.rs` | **done** | `MAX_VIEW_PITCH_DEG=89` (server limit, `pmove.c:1260-1266`); lob subtracted; **only 2 of 5 tests asserted the bug**, 3 were vacuous — see Evidence |
-| 11 | T11: Dodge yields to traversal (F25) | `brain/src/brains/main.rs` (+ q3/zb2 if same shape) | pending | |
+| 11 | T11: Dodge yields to traversal (F25) | `brain/src/brains/main.rs` | **done** | predicate `apply().is_some()`, not `gates.any()`; **main.rs only** — zb2 has no projectile dodge, xon is **already gated** (`:544`), q3 filed as T11-b |
 | 12 | T12: Only rockets trigger the dodge jump (F26) | `brain/src/danger.rs` | pending | |
 | 13 | T13: `prev_waypoint` reset with the path (N5, F19) | `brain/src/nav.rs` | pending | `commit_path`, `force_replan`, `smooth_with_cm` |
 | 14 | T14: Smoothing keeps non-walk edge ends (F44c) | `world/src/navgraph.rs` | pending | no cache bump (runtime only) |
@@ -504,3 +504,46 @@ Numbers and live checks. Predictions go in **before** the run.
   round-trips −89 and +89 at `delta_angles` −1000/0/+12345 to −88.99/+88.99 in every combination,
   because `angle_short` subtracts the delta and the server adds it back. Recorded so nobody
   re-investigates it; no new test, since a test would only re-derive the same identity.
+- **2026-12-04, T11 — I claimed a bug from a partial read, twice, in the same session.** I reported
+  that xon's projectile dodge was ungated. It is gated: `xon/mod.rs:544` reads
+  `if dodge_vec != Vec3::ZERO && !traversing`. I had read the *computation* site (`:434`) and never
+  followed the value to its *consumption*. That is the same failure as the Eraser search earlier the
+  same day — I stopped three levels short of the file and concluded it did not exist. Two instances
+  in one day is a pattern, not a slip: **when a value is produced in one place and consumed in
+  another, the review is not finished until the consumption site is read.** Recorded because the
+  wrong claim would have widened T11 to three brains for no reason.
+- **2026-12-04, T11 — a reviewer inverted my reasoning about the predicate, and was right.** I argued
+  `.is_some()` preserves dodging "mid-approach to a train". It does not: `current_edge_is_ride()` is
+  `edge_kind(prev,cur) == Ride`, true for the **whole approach leg**, not just once boarded. So the
+  veto starts at the approach walk. That is still the correct behaviour — the hop onto the deck and
+  the dismount jump have the identical failure mode — but my *reason* was wrong, and a test written
+  from it would have asserted something false. Corrected before writing, not after.
+- **2026-12-04, T11 — checked the degenerate case instead of hedging against it.** Both reviewers
+  flagged `ride_active && no RideInfo` as a possible hole. Rather than add a belt-and-braces clause I
+  traced every writer of `ride_edges`: `add_ride_edge` (`:608`) writes `ride_info` for **both**
+  directions and `set_rides` writes both, so the maps never diverge through the public API. Better
+  still, in that state there is no `RideInfo` — no train geometry to be carried by — so the executor
+  correctly declines and dodging is *right*. The predicate is semantically correct, not merely cheap.
+- **2026-12-04, T11 — `side == 0` is not a falsifiable assertion.** The plan's test wanted
+  "boarded ride → `side == 0`, no jump". But `apply_swim` leaves `mv.side = steer_side`, not 0, and a
+  stub that never enters a traversal also yields `side == 0`. Asserting it alone would pass on the
+  unfixed tree. The test now runs **two cases on one fixture**: case 1 proves the dodge fires at all
+  (`forward == 0.0`, `jump`), case 2 proves the veto (`forward != 0.0`, `!jump`). Mutation run:
+  discarding the `apply` result fails case 2 while **case 1 still passes** — which is precisely what
+  makes case 2 mean something. The swim leg stands in for a ride because `StubNav.swim_edge` already
+  exists and `apply_swim` returns `Some` unconditionally: no stub plumbing, and the suppression is
+  leg-independent by construction.
+- **2026-12-04, T11 — an invisible veto is an unverifiable veto.** The suppression logs
+  `EVT dodge_suppressed` with the traversal kind, matching `traverse.rs:151-156`. Without it, T17
+  cannot distinguish "vetoed" from "never threatened", and the whole verification story for the fix
+  is a log that looks identical either way. Standing rule for any future override-gating: **gate and
+  log in the same commit.**
+- **2026-12-04, T11 — declined three reviewer suggestions, each with a reason recorded rather than
+  silence.** (i) **Lava escape** (`:840-861`) is a second, unclosed entry point into F25 — filed as
+  **T11-a** rather than fixed, because lava escape is documented as outranking combat/dodge/route and a
+  bot standing *in* lava that does nothing is worse than one that leaps off a train. Decide on T17
+  evidence, not intuition. (ii) **q3's random dodge** filed as **T11-b**: different mechanism, needs a
+  signature change, and bundling it confounds the T17 A/B. (iii) **The hazard mirror-or-zero ladder**
+  is copy-pasted three times — filed as **T11-c**, same A/B reason. (iv) No `boarded: bool` on
+  `TraversalApply` to recover approach-dodging: `TraversalApply` already carries `flag`, so it is a
+  nice-to-have, not T11.
