@@ -2007,3 +2007,25 @@ keep the old behaviour alive somewhere you didn't look.
 - qbots: crates/brain/src/traverse.rs (`reset`, the `ride_active` fixed point), commit `6aa0b7544`
 - qbots: crates/brain/src/brains/jev/policy.rs (`within_arrive_radius`, `on_death`)
 - qbots: crates/brain/src/items.rs (`ItemMemory` — taken marks are index-keyed)
+
+# Journal the state you're about to clear — capture the identity before the reset
+
+**Problem (qbots, Plan 75 T23/F9).** A per-map reset block cleared `beacon_map` (the current map
+name, cleared deliberately so telemetry stays silent until the new map is known), and *later in
+the same block* read it to journal the ended life's map. The read saw the empty string, so every
+rotation's life record was journaled `"other"` and per-map death attribution silently died. The
+shape is common: a reset block that both (a) erases state and (b) reports on what it just erased.
+
+**Fix.** Capture the identity first — `let ended_map = MapId::from_name(&beacon_map).slug();` —
+then clear, then journal the captured value. The slug is `&'static str`, so the capture is
+zero-cost and borrow-clean. No unit test is possible or meaningful here (the bug is statement
+ordering in an inline loop, not the mapping); the guard is a comment naming the invariant.
+
+**Avoid.** In any reset/clear block, list what the block *reports* before you write what it
+*erases* — if a report reads state the block clears, hoist the read above the clear and say why
+in a comment. Also: a closed identity table (q2dm1–8 here) makes `"other"`/`"unknown"` the
+honest value for unmapped inputs — don't widen the vocabulary to "fix" those.
+
+## Sources
+- qbots: crates/qbots/src/main.rs (level-change block, `beacon_map.clear()` + `life.end`), Plan 75 T23
+- qbots: crates/brain/src/jev/state.rs (`MapId::from_name`/`slug` — closed table)

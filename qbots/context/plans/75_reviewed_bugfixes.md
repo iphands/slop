@@ -1420,6 +1420,16 @@ hunk back and say so in the tracker. Then `just all`.
 
 **Commit**: `task(T23): life records at a level change name the map that ended`
 
+**Revised at landing (2026-12-04)** — the plan's line refs (:1412/:1437) predate T20's shifts;
+re-anchored on disk: clear at :1529, `life.end` read at :1560, bug live exactly as filed. Landed
+as the plan's hunk (slug hoisted before the clear; `&'static str` — zero-cost). Verification:
+**read-back per the clause above** — no test seam exists (the bug is statement ordering in the
+inline conn loop; a `from_name` unit test would be tautological), and the live-rotation grep
+check (`"kind":"life"` + `"died":false` → real slug) is pending in the tracker until the next
+server rotation. Review added: the `map_loaded` write set proves the block can't re-enter with a
+stale beacon_map; Died arm unaffected; `MapId` is a closed q2dm1–8 table, so non-DM maps journal
+`"other"` by design. Gate 807/0. Pitfalls entry filed.
+
 ### T24: Scenario batch honesty (F35, F5, F8a)
 
 **Files**: `crates/qbots/src/main.rs`, `crates/qbots/src/scenario.rs`, `crates/brain/src/brains/core.rs`

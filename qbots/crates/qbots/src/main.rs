@@ -1526,6 +1526,10 @@ pub(crate) async fn bot_task(
                     // been re-parsed yet. Publishing them against the OLD map name would make
                     // qctrl attribute the new map's age to the previous map — so say nothing
                     // until we know where we are. `encode` skips a beacon with no map.
+                    // T23/F9: journal the map that is ENDING before the clear below —
+                    // encode stays silent until the new map is known, but the life record
+                    // must name it or every rotation's life is journaled "other".
+                    let ended_map = brain::jev::state::MapId::from_name(&beacon_map).slug();
                     beacon_map.clear();
                     nav_driver = None;
                     collision = None;
@@ -1554,11 +1558,7 @@ pub(crate) async fn bot_task(
                     brain.on_death();
                     if let (Some(sink), Some(rec)) = (
                         &lives,
-                        life.end(
-                            life_t0.elapsed().as_secs_f32(),
-                            false,
-                            brain::jev::state::MapId::from_name(&beacon_map).slug(),
-                        ),
+                        life.end(life_t0.elapsed().as_secs_f32(), false, ended_map),
                     ) {
                         sink.record(&rec);
                     }
