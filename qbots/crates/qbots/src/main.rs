@@ -2192,10 +2192,21 @@ fn nav_debug(cfg: &Config, map: &str, pairs: usize) -> ExitCode {
         //     `jump_edge_count()` is the length of a `HashSet<(usize, usize)>`. Do not
         //     expect `jump_edges <= edges` to mean anything.
         //  2. It is NOT a count of undirected pairs. The insert sites are not canonicalised:
-        //     `detect_jump_edges` and `rescue_stranded_spawns` insert `(a, b)` / `(from, to)`
-        //     while `bridge_components_via_jump` and the rescue path insert `(hi, lo)`. One
-        //     pair can therefore occupy two keys, and `edge_kind` looks `jump_yaws` up by
-        //     exact key — so orientation is functional, not cosmetic. (Filed separately.)
+        //     `detect_jump_edges` inserts `(a, b)` in node-INDEX order, while
+        //     `bridge_components_via_jump` and `rescue_stranded_spawns` insert `(hi, lo)` in
+        //     Z-HEIGHT order (`if a[2] >= b[2]`). So this is a count of distinct KEYS.
+        //     In practice no pair occupies two keys, and that rests on two structural guards
+        //     worth knowing before anyone "simplifies" either:
+        //       (a) every pass pushes `adj` in exactly the orientation it stores the key in
+        //           (`adj[a].push((b,…))` with `(a,b)`; `adj[hi].push((lo,…))` with `(hi,lo)`),
+        //           and A* traverses `adj` — so a path step can only ever present the
+        //           inserted orientation, and `edge_kind` (which looks `jump_yaws` up by exact
+        //           key) always resolves it. A misread needs a hand-reversed pair.
+        //       (b) the bridge pass seeds its union-find from `components()` computed AFTER
+        //           detect has pushed into `adj`, and skips any candidate with
+        //           `uf.find(hi) == uf.find(lo)` — so a pair detect already linked is
+        //           same-component and can never be re-added in the other orientation.
+        //     NEITHER GUARD IS PINNED BY A TEST. That is the open item, not a live bug.
         //  3. It is not "what `detect_jump_edges` produced". Jump edges come from THREE passes
         //     (`detect_jump_edges`, then `bridge_components_via_jump`, then
         //     `rescue_stranded_spawns` — the latter two insert into the same set), so this is a
@@ -2552,10 +2563,12 @@ fn generate_map_cache(
                             //    bridge and rescue passes push into `adj` as well, so this
                             //    is not independent of the jump change.
                             //  - `jump_edges` is `jump_edges.len()`: the number of DISTINCT
-                            //    KEYS in the set, NOT a count of undirected pairs. The
-                            //    insert sites are not canonicalised — detect and rescue
-                            //    insert `(a, b)`, bridge and rescue insert `(hi, lo)` — so
-                            //    one pair can occupy two keys.
+                            //    KEYS in the set, NOT a count of undirected pairs. The insert
+                            //    sites are not canonicalised — detect uses node-index order
+                            //    `(a, b)`, bridge and rescue use Z-height order `(hi, lo)` — so
+                            //    the two orderings could in principle put one pair in two keys.
+                            //    They do not, for the two structural reasons spelled out at the
+                            //    `nav-debug` site; neither is pinned by a test.
                             //  - `added_jumps` is `detect_jump_edges` alone, before the
                             //    bridge and rescue passes, so it is always <= `jump_edges`.
                             //    (It reads 0 on the cache-load path, which never emits this

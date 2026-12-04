@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 41% complete (11/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
+- Status: 44% complete (12/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -50,8 +50,8 @@
 | 10 | T10: Real fire pitch; GL lob up (N3, F21) | `brain/src/aim.rs`, `brains/q3/aim.rs` | **done** | `MAX_VIEW_PITCH_DEG=89` (server limit, `pmove.c:1260-1266`); lob subtracted; **only 2 of 5 tests asserted the bug**, 3 were vacuous — see Evidence |
 | 11 | T11: Dodge yields to traversal (F25) | `brain/src/brains/main.rs` | **done** | predicate `apply().is_some()`, not `gates.any()`; **main.rs only** — zb2 has no projectile dodge, xon is **already gated** (`:544`), q3 filed as T11-b |
 | 12 | T12: Only rockets trigger the dodge jump (F26) | `brain/src/danger.rs` | **done** | rule is `rocket_in_play`, **not** the plan's "winning threat" (the argmax compares across different maxima, 300 vs 256); `DodgeAction` carries `rocket_in_play` so the log can name the threat |
-| 13 | T13: `prev_waypoint` reset with the path (N5, F19) | `brain/src/nav.rs` | **done** | **four** stale sites, not one (the plan named one): `commit_path`, `smooth_with_cm` (both branches), `force_replan`, and the fell-off-ledge skip `:625` found in review. One `reanchor_prev()` helper. `smooth_with_cm` fixed but **untested** — see Evidence |
-| 14 | T14: Smoothing keeps non-walk edge ends (F44c) | `world/src/navgraph.rs` | pending | no cache bump (runtime only) |
+| 13 | T13: `prev_waypoint` reset with the path (N5, F19) | `brain/src/nav.rs` | **done** | **four** stale sites, not one (the plan named one): `commit_path`, `smooth_with_cm` (both branches), `force_replan`, and the fell-off-ledge skip `:625` found in review. One `reanchor_prev()` helper. `smooth_with_cm` fixed but **untested** — see Deviations |
+| 14 | T14: Smoothing keeps non-walk edge ends (F44c) | `world/src/navgraph.rs` | **done** | The plan's snippet was **insufficient** — its `j > commit_idx + 1` guard leaves the one edge the destroying round never consults. Mutation B proves it (3 tests fail on the plan's version). 4 new tests, all fixture-sanity-asserted first. Gate **767/0**. |
 | 15 | T15: Edge blacklist under overlay, capped (F16) | `brain/src/nav.rs`, `world/src/navgraph.rs` | pending | no clear on goal-reached |
 | 16 | T16: `nav.update(pos, cm)` in main/q3/xon (N8) | `brains/{main.rs,q3/mod.rs,xon/mod.rs}` | pending | 5 call sites |
 | 17 | T17: Band + 5-min fleet smoke after routing fixes | Evidence | pending | **live**; compare with T9 |
@@ -736,3 +736,51 @@ not the edge delta.
   What survives is only a naming caveat — the keys follow two different ordering conventions — and that is now
   written into the three comments that assert it. This is the first reviewer finding this session I declined
   after checking rather than after being told, and the check cost four greps.
+- **2026-12-04, T14 — the plan's snippet was insufficient, and the mutation run is what proves it.** The plan
+  guards the new check with `j > commit_idx + 1`. At `j == commit_idx + 1` the *entering* edge
+  `(path[j-1], path[j])` **is** the apex's own leaving edge `(path[c], path[c+1])` — so the guard suppresses
+  the check in exactly the round whose commit destroys it. Removing the guard makes one condition cover the
+  whole run: every scanned `j` is tested, and the not-LOS-clear `else` branch already implements "commit
+  exactly `c+1`", which is what keeps both ends of a non-Walk leaving edge. **MUTATION B re-adds the guard
+  and 3 of 7 tests fail**; A (remove the check) and C (`break`→`continue`) each fail 4 and 3. A pass count
+  could not have shown any of this.
+- **2026-12-04, T14 — I predicted the Red values wrong, and running Red first is why that cost nothing.** I told
+  you the Ride fixture "collapses to `[A,B,D]`". It collapses to `[A,D]` = `[0,3]`, because A→D is 112u and
+  inside the 120u `MAX_SMOOTH_HDIST` cap — the same geometry the existing `smooth_path_l_shape_open_collapses`
+  already pins. The all-special-edge fixture gave `[0,2,3]`, not the path intact, so even "every edge is
+  special" was unsafe today. A reviewer said "verify your collapse claim before writing it" and that one
+  instruction turned two wrong predictions into measured ones.
+- **2026-12-04, T14 — ladders ARE on the `EdgeKind` path; the plan's framing and my own review premise were both
+  wrong.** A ladder is `EdgeKind::Ride` with `RideInfo.ladder: true` (`navgraph.rs:135-138`), and `traverse.rs`
+  branches on `info.ladder` to pick the `'L'` climb. So `!matches!(.., Walk)` covers ladders — safe, but for a
+  reason nobody had written down. Without the note in the code, the next reader will "fix" it by adding a
+  ladder branch that can never fire. Related correction: `edge_kind` is **one `HashMap` get** (`jump_yaws`)
+  plus three `HashSet` contains, not four HashSets, and it short-circuits.
+- **2026-12-04, T14 — the plan's test line cites are worse than stale.** It says "the existing smoothing tests
+  at `:2516,2549,2757`". Those lines land inside an unrelated swim/A\* test, inside the `diamond_graph()`
+  fixture, and inside `detect_jump_edges_adds_ledge_drop` — offsets +83/+72/+219, not one insertion, so the
+  triple came from a different revision. The real smoothing tests are `smooth_path_straight_run_collapses`,
+  `smooth_path_l_shape_open_collapses`, `smooth_path_short_path_unchanged`. Re-derive by symbol. This is the
+  citation convention earning its keep: the anchor wins over the line number.
+- **2026-12-04, T14 — `smooth_path`'s doc comment described a trace the code does not perform.** It claimed a
+  "zero-size (point) trace" while the call passes `SMOOTH_MINS`/`SMOOTH_MAXS` = ±16/±24 under
+  `MASK_PLAYERSOLID` — a hull, and the inline comment at the constant says so. A point trace clears an inside
+  corner the bot's body cannot, which is exactly the wall-bumping the hull sizes exist to prevent. Corrected
+  while adding the T14 contract, because leaving a contradiction next to new text is worse than either.
+- **2026-12-04, T14 — T8's commit shipped two statements I had already disproved, and I fixed them here.**
+  `86742ec0c`'s comment said one jump pair "can therefore occupy two keys" and "(Filed separately.)". I had
+  since verified neither: every pass pushes `adj` in the orientation it stores the key in, and the bridge pass
+  seeds its union-find from `components()` computed *after* detect ran, so a detect pair is never re-added
+  reversed — and I filed nothing. Both comments now state the guards and say plainly that **neither is pinned
+  by a test**. That gap is **T8-a**, filed as a regression guard rather than a bug.
+- **2026-12-04, T14 — the risk to T9's band is structurally nil, and it is worth writing down before the run.**
+  `smooth_path` has exactly one production caller (`nav.rs:853`) and `smooth_with_cm` commits the result only
+  when `smoothed.len() < current_path.len()` (`nav.rs:854`). T14 can only make `smoothed` longer or equal, so
+  on a path with a special edge the assignment is skipped and the bot follows the raw A\* path — the worst case
+  is "revert to the unsmoothed path", which A\* already certified reachable. **T9 on q2dm1 should therefore
+  show ~zero delta; if the band moves there, the fix is wrong, not "legitimately longer".** That is the
+  discriminator to use before bisecting anything.
+- **2026-12-04, T14 — T13's Progress row pointed at an Evidence row that does not exist.** Fixed to "see
+  Deviations". The Evidence table only carries rows for tasks the plan gives a prediction (T1–T9, T17,
+  T25/T26); deterministic code tasks record their Red/Green/mutation evidence in the Progress row and here.
+  Worth knowing before adding rows, or the table's shape looks arbitrary.
