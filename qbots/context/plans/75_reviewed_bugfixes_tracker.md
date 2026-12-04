@@ -41,7 +41,7 @@
 | 1 | T1: Keep spawn baselines; delta new entities from them (F13) | `q2proto/src/frame.rs`, `client/src/{parse,conn}.rs` | done | red captured twice (see Evidence); `Baselines` capped at `MAX_EDICTS`; accessor is `#[cfg(test)]`; 7 new tests |
 | 2 | T2: Zero `event` on carried-through entities (N12) | `q2proto/src/frame.rs` | done | both carry-through loops; exact vendor parity; 1 test covering **both** loops + the delta path |
 | 3 | T3: No health goal at full health (N6) | `brain/src/{fsm,items,perception}.rs`, `brains/jev/pads.rs` | done | **four** guard sites, not three; `health_wanted()` + `DEFAULT_MAX_HEALTH` in `perception.rs`; jev re-exports; stimpack/mega loss accepted |
-| 4 | T4: Live — movers carry their modelindex; correct the notes | `context/pitfalls.md`, `qbots/src/main.rs` comment, `brain_notes.md` | pending | **live**; notes untouched if the observation fails |
+| 4 | T4: Live — movers carry their modelindex; correct the notes | `context/pitfalls.md`, `qbots/src/main.rs` comment, `brain_notes.md` | **blocked** | Needs the human's go-ahead (spec: "needs the human's go-ahead"). A server *is* available — the spec accepts "q2dm3 as parked" for T4, unlike T9/T17 which need q2dm1 — so this is one approval away, not a map change. **Notes left untouched** per the W1 gate. Prediction already written (plan `:Expected observation`): moving brush entities log `mi > 0` and `*N`, not `mi=0` / `*?(brush)`; if they still log `mi=0`, T1 is wrong and the notes must NOT be edited. W1 is closed on the `blocked` branch — see Gates. |
 | 5 | T5: Reached-Active bots are never "never joined" (N2, F2) | `qbots/src/{stats,main,supervisor}.rs` | pending | pure `classify_session_end` + tests |
 | 6 | T6: Jump edges need a real drop (N1) | `world/src/{navgraph,mapcache}.rs` | pending | cache **v27**; check non-floor node kinds first |
 | 7 | T7: `MASK_PLAYERSOLID` for movement (F15) | `world/src/collision.rs` + movement trace sites | pending | cache **v28**; LOS/shot stay `MASK_SOLID`; per-file counts → Evidence |
@@ -70,7 +70,7 @@
 
 | Gate | After | Condition | Result |
 |---|---|---|---|
-| W1 | T4 | `just all` green; T4 observed, or `blocked` with notes untouched | |
+| W1 | T4 | `just all` green; T4 observed, or `blocked` with notes untouched | **met 2026-12-04 on the `blocked` branch.** `just all` exit **0** — fmt-check, clippy `--all-targets --all-features -D warnings`, **737 passed / 0 failed**, build — on rustc/clippy 1.100.1, after T3 (`ca4bb7041`). T4 is `blocked` on the human's go-ahead and `pitfalls.md`, `brain_notes.md` and the `main.rs:1543-1548` comment are **untouched**, which is exactly what this gate's second branch allows. W2 proceeds; T4 stays open and must be re-run before W3's band means anything about movers. |
 | W3 | T9 | T8: 8/8 maps connected. T9: inside or above the band, or the regression written up and decided | |
 | W5 | T17 | no worse than T9 (same conditions), or written up and decided | |
 
