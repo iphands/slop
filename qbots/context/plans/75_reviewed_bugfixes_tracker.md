@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 11% complete (3/27 tasks)
+- Status: 15% complete (4/27 tasks done: T1, T2, T3, T5. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -42,7 +42,7 @@
 | 2 | T2: Zero `event` on carried-through entities (N12) | `q2proto/src/frame.rs` | done | both carry-through loops; exact vendor parity; 1 test covering **both** loops + the delta path |
 | 3 | T3: No health goal at full health (N6) | `brain/src/{fsm,items,perception}.rs`, `brains/jev/pads.rs` | done | **four** guard sites, not three; `health_wanted()` + `DEFAULT_MAX_HEALTH` in `perception.rs`; jev re-exports; stimpack/mega loss accepted |
 | 4 | T4: Live — movers carry their modelindex; correct the notes | `context/pitfalls.md`, `qbots/src/main.rs` comment, `brain_notes.md` | **blocked** | Needs the human's go-ahead (spec: "needs the human's go-ahead"). A server *is* available — the spec accepts "q2dm3 as parked" for T4, unlike T9/T17 which need q2dm1 — so this is one approval away, not a map change. **Notes left untouched** per the W1 gate. Prediction already written (plan `:Expected observation`): moving brush entities log `mi > 0` and `*N`, not `mi=0` / `*?(brush)`; if they still log `mi=0`, T1 is wrong and the notes must NOT be edited. W1 is closed on the `blocked` branch — see Gates. |
-| 5 | T5: Reached-Active bots are never "never joined" (N2, F2) | `qbots/src/{stats,main,supervisor}.rs` | pending | pure `classify_session_end` + tests |
+| 5 | T5: Reached-Active bots are never "never joined" (N2, F2) | `qbots/src/{stats,main,supervisor}.rs` | done | pure `classify_session_end` + `SessionWhy`; **three** mark sites behind one guarded `note_active` helper, not two; `joined: Arc<Mutex<HashSet>>` on `FleetStats`, not a `BotTally` field; 11 new tests |
 | 6 | T6: Jump edges need a real drop (N1) | `world/src/{navgraph,mapcache}.rs` | pending | cache **v27**; check non-floor node kinds first |
 | 7 | T7: `MASK_PLAYERSOLID` for movement (F15) | `world/src/collision.rs` + movement trace sites | pending | cache **v28**; LOS/shot stay `MASK_SOLID`; per-file counts → Evidence |
 | 8 | T8: Regenerate 8 maps, record counts | Evidence | pending | stop if a map loses spawn connectivity |
@@ -70,7 +70,7 @@
 
 | Gate | After | Condition | Result |
 |---|---|---|---|
-| W1 | T4 | `just all` green; T4 observed, or `blocked` with notes untouched | **met 2026-12-04 on the `blocked` branch.** `just all` exit **0** — fmt-check, clippy `--all-targets --all-features -D warnings`, **737 passed / 0 failed**, build — on rustc/clippy 1.100.1, after T3 (`ca4bb7041`). T4 is `blocked` on the human's go-ahead and `pitfalls.md`, `brain_notes.md` and the `main.rs:1543-1548` comment are **untouched**, which is exactly what this gate's second branch allows. W2 proceeds; T4 stays open and must be re-run before W3's band means anything about movers. |
+| W1 | T4 | `just all` green; T4 observed, or `blocked` with notes untouched | **met 2026-12-04 on the `blocked` branch.** `just all` exit **0** — fmt-check, clippy `--all-targets --all-features -D warnings`, **737 passed / 0 failed**, build — on rustc/clippy 1.100.1, after T3 (`ca4bb7041`). T4 is `blocked` on the human's go-ahead and `pitfalls.md`, `brain_notes.md` and the `main.rs` (anchor: "QBOTS_OBSERVE_MOVERS set, log MOVING") comment are **untouched**, which is exactly what this gate's second branch allows. W2 proceeds; T4 stays open and must be re-run before W3's band means anything about movers. |
 | W3 | T9 | T8: 8/8 maps connected. T9: inside or above the band, or the regression written up and decided | |
 | W5 | T17 | no worse than T9 (same conditions), or written up and decided | |
 
@@ -83,7 +83,8 @@ Numbers and live checks. Predictions go in **before** the run.
 | T1 | red→green captures, offline, no server | — (deterministic; the plan marks only test 1 "fails today") | **RED** q2proto `new_entity_decodes_from_baseline`: `modelindex left: 0, right: 7`, 46 passed / 1 failed (delta source temporarily reverted to `EntityState::default()` with the final-API test in place — a 2-arg red could only pin the bug, not the fix). **RED** client, store arm disabled: `baselines_are_stored_and_used_as_the_delta_source` + `serverdata_empties_the_baseline_table`, `left: None, right: Some(7)`, 33 passed / 2 failed. **GREEN** after: q2proto 47 passed, client 35 passed; `just all` exit **0**, **729 passed / 0 failed** on rustc/clippy 1.100.1. |
 | T2 | red→green captures, offline, no server | — (deterministic) | **RED ×2**, one per line, so neither is dead code: inner loop only removed → `the INNER carry-through must zero the event (was 1)`, `left: 1, right: 0`; trailing only removed → `the TRAILING carry-through must zero the event (was 2)`, `left: 2, right: 0`. **GREEN** after both: `just all` exit **0**, **730 passed / 0 failed**. The plan's `cargo test -p q2proto carried` matched **zero** tests before this commit (a 0-test run exits 0 — false green); it now matches 1, so that Verify step is meaningful. |
 | T3 | red→green captures, offline, no server | — (deterministic) | **RED**, all four guards disabled at once (two `let wants_health = true;` in `fsm.rs`, two `.filter(\|_e\| true)` in `items.rs`), 361 passed / 3 failed: `health_pack_only_at_full_health_is_not_a_goal` → `left: Some(ItemHealth), right: None` (**the assertion that catches a "zero the val instead of filter" implementation**); `roam_targets_health_only_when_the_server_will_take_it` → `left: Vec3(200,0,0), right: Vec3(500,0,0)`; `flee_stops_pointing_at_health_once_the_server_refuses_it` → `left: Some(Position(Vec3(300,0,0))), right: None`. The three control tests (`hurt_bot_still_targets_a_health_pack`, `armor_is_never_refused_at_full_health`, `low_health_triggers_flee`) passed **with the guards off**, which is what makes the set discriminating rather than a blanket-filter detector. **GREEN** after restore: `just all` exit **0**, **737 passed / 0 failed** on rustc/clippy 1.100.1. Verified by test **name**, not by the plan's `health` filter — see Deviations. |
-| T4 | `QBOTS_OBSERVE_MOVERS=1 connect-one`, ~1 min | movers log `mi > 0` and `*N`, not `mi=0` / `*?(brush)` | |
+| T4 | `QBOTS_OBSERVE_MOVERS=1 connect-one`, ~1 min | movers log `mi > 0` and `*N`, not `mi=0` / `*?(brush)` | **blocked** — needs the human's go-ahead. Notes untouched. |
+| T5 | red→green captures, offline, no server | — (deterministic) | **RED**, by neutering `FleetStats::mark_joined` to a no-op (the precise failure mode "the mark never fires"): `session_end_marked_bot_is_not_classified_as_never_joined` → `assertion failed: had_session`, **7 passed / 1 failed** — the other 7 still pass, which is the proof that test is the only thing pinning the `FleetStats` → classifier seam. All 3 `has_joined` tests red on the same neuter (0 passed / 3 failed). **GREEN** after restore: `just all` exit **0**, **749 passed / 0 failed** on rustc/clippy 1.100.1. Counts verified by running them, not inferred: `cargo test -p qbots session_end` → **8 passed**, `cargo test -p qbots has_joined` → **3 passed**, `cargo test -p qbots note_active` → **1 passed**. The plan's own `session_end` filter matched **zero** tests before this commit and a 0-match run exits 0. **Coverage boundary, stated rather than implied:** `classify_session_end`, `FleetStats::{mark,has}_joined` and `note_active`'s body are unit-tested; the **three call sites inside `bot_task`'s select loop are not** — there is no fake/mock server harness anywhere in `crates/` (grep: zero), and `bot_supervisor_loop` needs a `FleetShared` with a BSP-derived `NavCache` plus a real `SocketAddr` and spawns tasks. That layer is verified by **code review only**, and **T4 is its live proof**. Do not read the green gate as covering it. **And the `!*was_active` guard itself has zero failing-test coverage by construction:** `cargo test -p qbots note_active` printing `1 passed` looks like coverage of it and is not — `joined_count()` is a name-keyed `HashSet::len()`, so it reads 1 whether the guard fired once or a thousand times. The guard's once-per-task property is *structural* (the check lives inside `note_active`), which is precisely why no assertion can fail if a caller reordered it. When `joined=0` shows up in a heartbeat, read `note_active`, not that filter count. |
 | T7 | `MASK_SOLID` uses switched / kept, per file | — | |
 | T8 | per map: ok, nodes, edges, jump edges, warnings, spawns connected (v26 → v28) | 8/8 ok, 0 warnings; q2dm1 jump edges ≈ 48,250 → ≈ 13,000 | |
 | T9 | 24-bot `spawn-to-spawn`, parked q2dm1: `effective R/C`, deferred, `A` frames/run | effective 13–16/24, 0 deferred; fewer `A` frames than a pre-T6 log | |
@@ -140,7 +141,7 @@ Numbers and live checks. Predictions go in **before** the run.
 - **Declined as scope creep** past the plan's explicit After snippet, recorded as Follow-ups
   T1-a and T1-b: both clone observations on the delta-source path. T1 does not regress them —
   today's old-entity path already clones twice — but the plan's snippet adds a third clone site.
-- **T4 will need `main.rs:1545-1546` deleted**, not just corrected: that comment states the bug as
+- **T4 will need the `main.rs` comment below it deleted** (anchor: "arrive with modelindex=0"), not just corrected: that comment states the bug as
   fact ("Brush models … arrive with modelindex=0 (our delta-decode drops it)"), so it becomes a
   lie the moment T1 lands. Also note its filter (`moved && nonzero`) means a *static* mover never
   logs — a quiet log is not evidence that `mi` is still 0.
@@ -225,7 +226,7 @@ Numbers and live checks. Predictions go in **before** the run.
   and prescribed "use the argument here", which concedes the method has a call site that must not
   use it. The filter in that picker reads the **parameter**.
 - **`FULL_HEALTH` renamed at its new home; jev re-exports under the old name.** Moved to
-  `perception.rs` as `DEFAULT_MAX_HEALTH` because "worth topping up" (`pads.rs:30`, policy) and
+  `perception.rs` as `DEFAULT_MAX_HEALTH` because "worth topping up" (the `FULL_HEALTH` re-export in `pads.rs`, policy) and
   "refused at `max_health`" (fact) are different justifications sharing one number — and the shared
   name is what nearly made me guard armor. `pads.rs` keeps `pub use … as FULL_HEALTH`, so its
   `[`FULL_HEALTH`]` doc link and any external path still resolve; verified safe (`FULL_HEALTH` has
@@ -235,10 +236,10 @@ Numbers and live checks. Predictions go in **before** the run.
   drives to this goal **instead of its own FSM/item/roam ladder**" (`brains/core.rs:56-59`), and
   `scenario.rs:757` pins it every tick for `spawn-to-spawn`/`-weapon`/`-item` — the exact batch the
   `effective 13–15/24` band is defined on. `fsm_intent.nav_goal` has exactly **one** consumer,
-  `main.rs:474`, in the `else if` *after* `goal_override` at `:472`, so T3's `roam` change is
+  `brains/main.rs` (anchor: "fsm_intent.nav_goal"), in the `else if` *after* `goal_override`, so T3's `roam` change is
   **unreachable** under a pinned goal, not merely deprioritised. `fsm.tick` still runs every tick, so
   the net band effect is a *removed* O(n) `nearest_item` scan at full health. T3 changes **live-fleet**
-  routes only (`main.rs:1796`, `goal_override: None`) — `connect-one`, the deathmatch fleet, T17's
+  routes only (anchor: "goal_override: None") — `connect-one`, the deathmatch fleet, T17's
   smoke, and any K/D. Risk 1 already voids K/D after T1; T3 extends that void to its own landing and
   creates no new invalid comparison. **No measurement added** — T3 is a correctness fix verified by
   the unit tests above.
@@ -253,7 +254,102 @@ Numbers and live checks. Predictions go in **before** the run.
   bots to refused pads. xon is a documented port of Quake III Arena's `roles.qc` rating model;
   compensating for a class-coarseness *we* introduced would break the port's fidelity.
 - **jev is not immune to N6 — only its objective path is (Follow-up T3-c).** `slot()` guards
-  correctly (`pads.rs:139`) and `patrol_pad()` considers weapons/armor only, but `retreat_pad()`
-  (`pads.rs:249-276`) has no health check and ends `best[0].or(best[1])`, preferring the health
+  correctly (`pads.rs`'s `slot()`, anchor "hp < FULL_HEALTH") and `patrol_pad()` considers weapons/armor only, but `retreat_pad()`
+  (`retreat_pad()`, anchor "best[0].or(best[1])") has no health check and ends `best[0].or(best[1])`, preferring the health
   slot. So a K/D comparison across brains at any point in this plan measures a different bug
   distribution until that lands.
+- **2026-12-04, T5 — the two reviewers contradicted each other on the fix, and both were
+  needed.** hoodie proposed guarding the mark on `!was_active` at the plan's **two** sites;
+  neckbeard showed those two sites **do not close the bug** and a **third** site is required.
+  Verified: `ConnState::Active` is set at `client/src/conn.rs:277` **inside** `on_recv`'s
+  `SvcEvent::ServerData` arm, while `main.rs`'s recv arm reads `prev_state` *before* `on_recv` —
+  so the packet that **promotes** us marks nothing. The two existing sites are also in different
+  arms of the *same* `tokio::select!` (`sock.recv` at `:1108`, `ticker.tick()` at `:1218`), so
+  the recv arm can be selected repeatedly and the 100 ms ticker may never fire between. Sequence:
+  promoted by packet N → next event is `sock.recv` → `let n = res?;` → `Err(ConnectionRefused)`
+  (ICMP port-unreachable, i.e. a server restart) → `has_joined` still false → strict mode fires
+  `shutdown.fire()`. **T5 as written would have shipped the bug it exists to close.** Shipped:
+  three sites, all through one `note_active` helper that owns the `!was_active` guard
+  *internally*, so a caller cannot reorder it below a `was_active` write and silently disable it —
+  hoodie flagged that guard as the only fragile line in the change, and one place to break beats
+  three. The same helper also fixes `bot_task`'s own retry-vs-fatal choice at `:1167`/`:1228`,
+  which reads the same stale `was_active`.
+- **The guard is a correctness-and-cost requirement, not a micro-optimisation.** Every writer in
+  `stats.rs` does `entry(name.to_string())`, so an unguarded per-tick mark would be ~480 lock
+  acquisitions *and* String allocations per second across 24 bots on one shared mutex — undoing
+  the memoized per-tick configstring clone in `bot_task` (anchor: "Memoized configstring clone") and breaking `stats.rs`'s stated
+  no-contention invariant. `stats.rs`'s module doc now states the per-EVENT rule and the
+  three-mutex lock rule explicitly.
+- **Storage deviates from the plan's letter, on both reviewers' independent advice.** The plan
+  says "a flag on the per-bot entry"; a `joined` field on `BotTally` would force `totals()` to
+  invent a fleet-wide meaning for a bool (any? all? 24?) and would grow a column into the frag
+  scoreboard. Shipped as `joined: Arc<Mutex<HashSet<String>>>` on `FleetStats`. No reconciliation
+  is needed between the key spaces: a name absent from `joined` reads `false`, the correct answer
+  for a registered-but-never-connected bot, so `register` deliberately does nothing there — which
+  is why the plan's "survives `register`" test passes for free. A more principled alternative (a
+  per-attempt `Arc<AtomicBool>` threaded into `bot_task`: zero mutex, exact lifetime) was rejected
+  for adding a 17th parameter and deviating from the plan → Follow-up T5-a, the human's call.
+- **`SessionEnd::Retry` carries a `SessionWhy`, which the plan did not ask for.** Without it the
+  retry branch's only observable difference between "retryable because this bot had a real session"
+  (the N2 case T5 creates) and "retryable because the kind was never fatal" was the `ErrorKind`
+  buried in the message, so "why didn't my fleet fail loudly?" was unanswerable from the log.
+  Existing message strings kept verbatim so past `rg "failing the fleet"` still hits old archives.
+  Deviation from hoodie's own diff: he logged `?why` **and** `had_session`; on the Retry branch
+  `why` fully determines `had_session`, so logging both is a derivable field — `?why` only.
+- **A reviewer was overruled in my favour of the status quo: do NOT tighten the `Ok(())` arm.** I
+  had flagged that `Ok` does not imply a session (the `ConnState::Disconnected` path in `bot_task` can precede
+  Active) and was leaning toward gating it. neckbeard: that moves fatality in the **opposite**
+  direction of the task's purpose, is untestable through `classify_session_end` (which only ever
+  sees `Err`), and needs a human decision. Adopted — `had_session = true` stays, the comment says
+  why, and it is recorded as **Open Question 10**.
+- **T5 is not redundant with Plan 64, and the divergence is the point.** `was_active` is declared
+  inside `bot_task` (anchor: "let mut was_active = false") so it is **per task invocation** and resets on every reconnect;
+  `has_joined` is **per bot lifetime**. They disagree in exactly one useful combination —
+  `was_active=false, has_joined=true` — a bot that had a session in an earlier task and now fails
+  to rejoin. Plan 64's kind-encoding cannot see that; only `FleetStats` can. A fourth combination,
+  `was_active=true, has_joined=false`, should be unreachable and means the guard stopped firing —
+  which is what `joined_count()` in the heartbeat detects.
+- **Offline coverage has a hard boundary, stated rather than implied.** `classify_session_end` and
+  `FleetStats::{mark,has}_joined` are fully unit-tested. The **mark call site in `bot_task`'s
+  select loop is not**: there is no fake/mock server harness anywhere in `crates/` (grep: zero),
+  and `bot_supervisor_loop` needs a `FleetShared` with a BSP-derived `NavCache` plus a real
+  `SocketAddr` and spawns tasks. That layer is verified by code review only, and **T4 is its live
+  proof**. The plan must not claim offline coverage it does not have.
+- **hoodie's "no archive to mine" was wrong in premise, right in conclusion.** `logs/` exists with
+  **10,126** files (movement archives under `logs/spawn-to-spawn/`, plus Plan 63 debug logs) — but
+  **zero** of them carry `failing the fleet` or `join failed`, so N2 has no *observed* evidence.
+  What exists is a code-level argument: `bot_task`'s recv arm is `let n = res?;`, propagating raw socket
+  errors from a *connected* UDP socket, which on Linux yields `ECONNREFUSED` after an
+  ICMP port-unreachable. Recorded so T4 knows what to look for, and so nobody cites the archive as
+  if it had shown the bug.
+- **The Verify-line false green is systemic, and three more instances were measured.** Beyond T2's
+  `carried` (0 matches) and T3's `health` (8 unrelated, one a tautology): `cargo test -p qbots
+  session_end` matched **0** before this commit, and `cargo test -p qbots health_event` (T20) and
+  `cargo test -p qbots low_power` (T24) **also match 0 today**. So four of this plan's five
+  filter-based Verify steps match zero and the fifth matches 8 unrelated. T20's and T24's are left
+  for their own tasks; → Follow-up T3-g2 for the inventory, T3-g for T27's `pitfalls.md` entry.
+- **`ErrorKind::Uncategorized` is not nameable on stable 1.100.1** (`io_error_uncategorized`), so
+  the panic-path test obtains it the way the caller does — `std::io::Error::other(...).kind()` —
+  rather than naming the variant. Worth knowing for any future test that wants it.
+- **2026-12-04, T5 — the commit split, and why docs land separately.** Three commits, docs-first:
+  (1) `docs(plans): citation convention …` — `RULES.md` only; (2) `task(T5): …` — the three `.rs`
+  files; (3) `docs(plans): T5 bookkeeping + the citation pass it forced` — plan, tracker, SERIES.
+  Docs-first because T5-g asserts the convention "is now in `RULES.md`", which has to be true at the
+  moment it lands — the 2026-07-18 `cache` incident shape. Commits (1) and (3) are **docs-only and
+  cannot move the gate**; Rule A's "before every commit" is satisfied by (2)'s `just all`, re-run
+  after the comment-only edits that followed review (exit 0, **749/0**, zero code lints).
+  Whole-file staging throughout: the plan/tracker edits are interleaved and cannot be hunk-split
+  reliably, so commit (3) carries T5's own bookkeeping **and** the pre-existing citation errors the
+  pass turned up (T3-b/T3-f paths, `pads.rs`, the table-cell escape). Recorded here rather than
+  hidden in a commit message. Plan 75 is **not** complete — T6–T27 remain — so there is no `git mv`
+  to `completed/` and SERIES.md stays `in-progress`.
+- **A citation-convention pass found that fixing citations can itself create lies.** hoodie's point,
+  verified rather than assumed: `plan:67` cites `parse.rs:166-174` for "reads each
+  `svc_spawnbaseline`", but those lines now hold configstring reading (T1 rewrote them); `plan:195`
+  cites `conn.rs:413-418` for `Conn::reset_level_state`, which now holds `oob_line("getchallenge\n")`.
+  Renumbering either would point at **fixed** code while the sentence still describes **the bug** —
+  a new lie, not a fix. Neither was caused by T5; both went stale under already-committed T1–T3. The
+  rule is now in `RULES.md` (**live vs historical — never renumber a historical citation**); the
+  remaining sweep is Follow-up T5-h. T5's own edit to `plan:89` already used the correct treatment —
+  marked pre-T5 and converted to a time-invariant symbol — so this pass introduced no new lies of
+  this class.
