@@ -18,8 +18,29 @@ pub const CONTENTS_WINDOW: i32 = 2;
 pub const CONTENTS_LAVA: i32 = 8;
 pub const CONTENTS_SLIME: i32 = 16;
 pub const CONTENTS_WATER: i32 = 32;
-/// Solid + window: the mask for "is this blocking movement?".
+/// `CONTENTS_PLAYERCLIP` (`shared.h:522`): an invisible brush that blocks players only.
+/// This is the bit `MASK_SOLID` is missing — a clip brush is invisible to it, so a nav
+/// graph built with `MASK_SOLID` alone paths bots straight through one (Plan 75 F15).
+pub const CONTENTS_PLAYERCLIP: i32 = 0x10000;
+/// `CONTENTS_MONSTER` (`shared.h:535`) — "should never be on a brush, only in game".
+/// `collision.c:342` sets it on the runtime box hull, never in a BSP, so in a `MASK_*OLID`
+/// used against BSP geometry this bit is a **guaranteed no-op**. Kept for mask parity so
+/// the composite matches the vendor value exactly; do not credit it with behaviour.
+pub const CONTENTS_MONSTER: i32 = 0x0200_0000;
+
+/// Solid + window (`shared.h:554`): what blocks **sight and shots**. NOT what blocks a
+/// player — use [`MASK_PLAYERSOLID`] for anything a hull stands on or moves through.
 pub const MASK_SOLID: i32 = CONTENTS_SOLID | CONTENTS_WINDOW;
+/// `MASK_PLAYERSOLID` (`shared.h:555-557`): the **player clipmask** —
+/// `ent->clipmask = MASK_PLAYERSOLID` at `game/player/client.c:1618`, used by client
+/// prediction (`cl_prediction.c:143,170`), monster AI (`g_ai.c:1269,1283,1289`) and
+/// `g_utils.c:713`.
+///
+/// **Not** "the mask the server moves players with": `common/pmove.c` uses no `*OLID` mask
+/// at all (only `MASK_WATER`/`MASK_CURRENT`), so do not go hunting for it there.
+pub const MASK_PLAYERSOLID: i32 =
+    CONTENTS_SOLID | CONTENTS_PLAYERCLIP | CONTENTS_WINDOW | CONTENTS_MONSTER;
+
 pub const MASK_WATER: i32 = CONTENTS_WATER | CONTENTS_LAVA | CONTENTS_SLIME;
 
 /// `cplane_t` (`shared.h:578`) with precomputed `signbits` (load-time, `collision.c:1463`).
@@ -967,6 +988,25 @@ mod tests {
         assert_eq!(DIST_EPSILON, 0.03125);
         // pmove.c:32 `#define STEPSIZE 18`
         assert_eq!(crate::navgraph::STEP, 18.0);
+
+        // Plan 75 T7 — the contents/mask parity that F15 turns on. Pinned against the vendor
+        // so a renumbered or mis-transcribed bit fails here instead of silently repathing
+        // every nav graph.
+        // shared.h:522
+        assert_eq!(CONTENTS_PLAYERCLIP, 0x10000);
+        // shared.h:535 — "should never be on a brush, only in game"; no-op against BSP
+        // geometry, pinned for parity only.
+        assert_eq!(CONTENTS_MONSTER, 0x0200_0000);
+        // shared.h:554
+        assert_eq!(MASK_SOLID, CONTENTS_SOLID | CONTENTS_WINDOW);
+        // shared.h:555-557
+        assert_eq!(
+            MASK_PLAYERSOLID,
+            CONTENTS_SOLID | CONTENTS_PLAYERCLIP | CONTENTS_WINDOW | CONTENTS_MONSTER
+        );
+        // The whole point of F15: playerclip is in the player mask and NOT in the sight mask.
+        assert_ne!(MASK_PLAYERSOLID & CONTENTS_PLAYERCLIP, 0);
+        assert_eq!(MASK_SOLID & CONTENTS_PLAYERCLIP, 0);
     }
 
     /// A solid axis-aligned box brush at [0..10]³: six inward-facing planes.
@@ -1033,6 +1073,110 @@ mod tests {
             leafbrushes,
             headnode: -1, // leaf 0 directly (-1 → -1-(-1) = 0)
         }
+    }
+
+    /// Plan 75 T7 — a `CONTENTS_PLAYERCLIP` wall: same six-plane box as `box_world`, but
+    /// the brush AND the leaf both carry the clip bit instead of `CONTENTS_SOLID`.
+    ///
+    /// **Setting the leaf contents is not optional.** `trace_to_leaf` (`collision.c:809`,
+    /// mirrored at `trace_to_leaf`) returns before scanning any brush when
+    /// `leaf.contents & mask == 0`, so a clip brush in a zero-contents leaf is invisible to
+    /// *both* masks and the test would pass for the wrong reason. A census of 18 real BSPs
+    /// (Plan 75 T7) found qbsp2 does set the bit on the leaf — 35/37, 27/27, 13/13 of the
+    /// target brushes sat in a leaf carrying it — so this fixture matches production.
+    fn clip_wall_world() -> CollisionModel {
+        let mk = |normal: [f32; 3], dist: f32, typ: i32| {
+            let sb = (0..3).fold(0u8, |b, j| if normal[j] < 0.0 { b | (1 << j) } else { b });
+            let typ = if typ < 3 && normal[typ as usize] < 0.0 {
+                3
+            } else {
+                typ
+            };
+            Plane {
+                normal,
+                dist,
+                typ,
+                signbits: sb,
+            }
+        };
+        let planes = vec![
+            mk([1.0, 0.0, 0.0], 10.0, 0),
+            mk([-1.0, 0.0, 0.0], 0.0, 0),
+            mk([0.0, 1.0, 0.0], 10.0, 1),
+            mk([0.0, -1.0, 0.0], 0.0, 1),
+            mk([0.0, 0.0, 1.0], 10.0, 2),
+            mk([0.0, 0.0, -1.0], 0.0, 2),
+        ];
+        let brushsides = (0..6).map(|i| BrushSide { plane: i }).collect();
+        let brushes = vec![BrushCol {
+            firstside: 0,
+            numsides: 6,
+            contents: CONTENTS_PLAYERCLIP,
+        }];
+        let leafs = vec![Leaf {
+            contents: CONTENTS_PLAYERCLIP,
+            cluster: 0,
+            firstleafbrush: 0,
+            numleafbrushes: 1,
+        }];
+        let leafbrushes = vec![0u16];
+        let nodes = vec![Node {
+            plane: 0,
+            children: [-1, -1],
+        }];
+        CollisionModel {
+            planes,
+            nodes,
+            leafs,
+            brushes,
+            brushsides,
+            leafbrushes,
+            headnode: -1,
+        }
+    }
+
+    /// Plan 75 T7 / F15: a `CONTENTS_PLAYERCLIP` brush blocks a **player hull** and is
+    /// invisible to a **sight** trace. This is the bug — `MASK_SOLID` was used for both, so
+    /// a nav graph built from it pathed bots straight through clip walls.
+    #[test]
+    fn playerclip_blocks_hull_but_not_sight() {
+        let w = clip_wall_world();
+        // Straight through the wall, from outside to outside.
+        let start = [-20.0, 5.0, 5.0];
+        let end = [20.0, 5.0, 5.0];
+
+        let hull = w.trace(
+            &start,
+            &end,
+            &crate::navgraph::HULL_MINS,
+            &crate::navgraph::HULL_MAXS,
+            MASK_PLAYERSOLID,
+        );
+        assert!(
+            hull.fraction < 1.0,
+            "MASK_PLAYERSOLID must stop at a CONTENTS_PLAYERCLIP brush; got fraction {}",
+            hull.fraction
+        );
+
+        let sight = w.trace(&start, &end, &[0.0; 3], &[0.0; 3], MASK_SOLID);
+        assert_eq!(
+            sight.fraction, 1.0,
+            "MASK_SOLID must pass straight through a CONTENTS_PLAYERCLIP brush — that is F15"
+        );
+
+        // And the same hull trace under the old mask still passes through, which is the
+        // regression this task closes: a hull trace built with MASK_SOLID could not see it.
+        let hull_old = w.trace(
+            &start,
+            &end,
+            &crate::navgraph::HULL_MINS,
+            &crate::navgraph::HULL_MAXS,
+            MASK_SOLID,
+        );
+        assert_eq!(
+            hull_old.fraction, 1.0,
+            "the pre-T7 behaviour: MASK_SOLID hull traces ignored clip brushes"
+        );
     }
 
     #[test]
