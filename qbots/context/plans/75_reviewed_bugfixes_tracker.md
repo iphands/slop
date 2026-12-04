@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 15% complete (4/27 tasks done: T1, T2, T3, T5. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
+- Status: 19% complete (5/27 tasks done: T1, T2, T3, T5, T6. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -43,7 +43,7 @@
 | 3 | T3: No health goal at full health (N6) | `brain/src/{fsm,items,perception}.rs`, `brains/jev/pads.rs` | done | **four** guard sites, not three; `health_wanted()` + `DEFAULT_MAX_HEALTH` in `perception.rs`; jev re-exports; stimpack/mega loss accepted |
 | 4 | T4: Live — movers carry their modelindex; correct the notes | `context/pitfalls.md`, `qbots/src/main.rs` comment, `brain_notes.md` | **blocked** | Needs the human's go-ahead (spec: "needs the human's go-ahead"). A server *is* available — the spec accepts "q2dm3 as parked" for T4, unlike T9/T17 which need q2dm1 — so this is one approval away, not a map change. **Notes left untouched** per the W1 gate. Prediction already written (plan `:Expected observation`): moving brush entities log `mi > 0` and `*N`, not `mi=0` / `*?(brush)`; if they still log `mi=0`, T1 is wrong and the notes must NOT be edited. W1 is closed on the `blocked` branch — see Gates. |
 | 5 | T5: Reached-Active bots are never "never joined" (N2, F2) | `qbots/src/{stats,main,supervisor}.rs` | done | pure `classify_session_end` + `SessionWhy`; **three** mark sites behind one guarded `note_active` helper, not two; `joined: Arc<Mutex<HashSet>>` on `FleetStats`, not a `BotTally` field; 11 new tests |
-| 6 | T6: Jump edges need a real drop (N1) | `world/src/{navgraph,mapcache}.rs` | pending | cache **v27**; check non-floor node kinds first |
+| 6 | T6: Jump edges need a real drop (N1) | `world/src/{navgraph,mapcache}.rs` | **done** | cache **v27**; water skipped as launch only → **T6-x**, **T6-y** filed |
 | 7 | T7: `MASK_PLAYERSOLID` for movement (F15) | `world/src/collision.rs` + movement trace sites | pending | cache **v28**; LOS/shot stay `MASK_SOLID`; per-file counts → Evidence |
 | 8 | T8: Regenerate 8 maps, record counts | Evidence | pending | stop if a map loses spawn connectivity |
 | 9 | T9: Band after world fixes | Evidence | pending | **live**, q2dm1 parked; prediction first |
@@ -85,6 +85,7 @@ Numbers and live checks. Predictions go in **before** the run.
 | T3 | red→green captures, offline, no server | — (deterministic) | **RED**, all four guards disabled at once (two `let wants_health = true;` in `fsm.rs`, two `.filter(\|_e\| true)` in `items.rs`), 361 passed / 3 failed: `health_pack_only_at_full_health_is_not_a_goal` → `left: Some(ItemHealth), right: None` (**the assertion that catches a "zero the val instead of filter" implementation**); `roam_targets_health_only_when_the_server_will_take_it` → `left: Vec3(200,0,0), right: Vec3(500,0,0)`; `flee_stops_pointing_at_health_once_the_server_refuses_it` → `left: Some(Position(Vec3(300,0,0))), right: None`. The three control tests (`hurt_bot_still_targets_a_health_pack`, `armor_is_never_refused_at_full_health`, `low_health_triggers_flee`) passed **with the guards off**, which is what makes the set discriminating rather than a blanket-filter detector. **GREEN** after restore: `just all` exit **0**, **737 passed / 0 failed** on rustc/clippy 1.100.1. Verified by test **name**, not by the plan's `health` filter — see Deviations. |
 | T4 | `QBOTS_OBSERVE_MOVERS=1 connect-one`, ~1 min | movers log `mi > 0` and `*N`, not `mi=0` / `*?(brush)` | **blocked** — needs the human's go-ahead. Notes untouched. |
 | T5 | red→green captures, offline, no server | — (deterministic) | **RED**, by neutering `FleetStats::mark_joined` to a no-op (the precise failure mode "the mark never fires"): `session_end_marked_bot_is_not_classified_as_never_joined` → `assertion failed: had_session`, **7 passed / 1 failed** — the other 7 still pass, which is the proof that test is the only thing pinning the `FleetStats` → classifier seam. All 3 `has_joined` tests red on the same neuter (0 passed / 3 failed). **GREEN** after restore: `just all` exit **0**, **749 passed / 0 failed** on rustc/clippy 1.100.1. Counts verified by running them, not inferred: `cargo test -p qbots session_end` → **8 passed**, `cargo test -p qbots has_joined` → **3 passed**, `cargo test -p qbots note_active` → **1 passed**. The plan's own `session_end` filter matched **zero** tests before this commit and a 0-match run exits 0. **Coverage boundary, stated rather than implied:** `classify_session_end`, `FleetStats::{mark,has}_joined` and `note_active`'s body are unit-tested; the **three call sites inside `bot_task`'s select loop are not** — there is no fake/mock server harness anywhere in `crates/` (grep: zero), and `bot_supervisor_loop` needs a `FleetShared` with a BSP-derived `NavCache` plus a real `SocketAddr` and spawns tasks. That layer is verified by **code review only**, and **T4 is its live proof**. Do not read the green gate as covering it. **And the `!*was_active` guard itself has zero failing-test coverage by construction:** `cargo test -p qbots note_active` printing `1 passed` looks like coverage of it and is not — `joined_count()` is a name-keyed `HashSet::len()`, so it reads 1 whether the guard fired once or a thousand times. The guard's once-per-task property is *structural* (the check lives inside `note_active`), which is precisely why no assertion can fail if a caller reordered it. When `joined=0` shows up in a heartbeat, read `note_active`, not that filter count. |
+| T6 | red→green + mutation captures, offline, no server | — (deterministic) | **RED**, drop formula reverted to `an[2] - floor_z`: `detect_jump_edges_flat_floor_adds_none` → `left: 6, right: 0` on the final 4-collinear-node fixture (**3 adjacent pairs × 2 directed edges**; the original 2-node fixture read `left: 2`). Both non-zero, so the test is not a tautology. **MUTATION ×2**, because a test that passes both ways proves nothing: (a) water skip disabled (`if false && graph.is_water_node(a)`) → `skips_water_nodes` **FAILED** `left: 1`, other 4 pass; (b) drop reverted → `flat_floor_adds_none` **FAILED**, other 4 pass. After (a)+(b) each test fails for exactly the reason its assert message names — the first cut of `skips_water_nodes` failed under *both* mutations because node 1 probed −X onto node 0, so it got a pre-existing walk edge (`vec![(0, 1.0)]`) to suppress that confound. **GREEN**: `cargo test -p world jump_edge` → **5 passed**; `just all` exit **0**, **753 passed / 0 failed** on rustc/clippy 1.100.1. The plan's own `cargo test -p world jump` matched **1** pre-existing test before this commit, so it exited 0 with nothing new written — the count is the assertion. **Cache invalidation is NOT yet proven on a real map**: VERSION 26→27 is load-bearing (the cache serializes `jump_triples`, the algorithm's *result*, and the fingerprint hashes BSP + `STEP`/`JUMP_SPACING`/etc., none of which T6 changes — so a v26 cache would load cleanly under v27 code with every spurious edge intact), but demonstrating rejection needs a regenerated map, which is **T8's entry condition**. |
 | T7 | `MASK_SOLID` uses switched / kept, per file | — | |
 | T8 | per map: ok, nodes, edges, jump edges, warnings, spawns connected (v26 → v28) | 8/8 ok, 0 warnings; q2dm1 jump edges ≈ 48,250 → ≈ 13,000 | |
 | T9 | 24-bot `spawn-to-spawn`, parked q2dm1: `effective R/C`, deferred, `A` frames/run | effective 13–16/24, 0 deferred; fewer `A` frames than a pre-T6 log | |
@@ -353,3 +354,56 @@ Numbers and live checks. Predictions go in **before** the run.
   remaining sweep is Follow-up T5-h. T5's own edit to `plan:89` already used the correct treatment —
   marked pre-T5 and converted to a time-invariant symbol — so this pass introduced no new lies of
   this class.
+- **2026-12-04, T6 — the VERSION bump was the difference between a fix and a no-op, and only a
+  reviewer found it.** I had the diagnosis, the water analysis and the node-kind table before asking,
+  and still missed that `mapcache` serializes `jump_triples` — the algorithm's **result**, not the
+  algorithm. The 52-byte fingerprint hashes the BSP plus generation *constants* (`STEP`,
+  `JUMP_SPACING`, `STAIR_MAX`, `PRUNE_MAX_HD`, `CONNECT_RADIUS`, `SWIM_*`), **none of which T6
+  changes**. So a graph cached by the old code would load cleanly under the new one — `just all`
+  green, T8's regeneration looking clean, the live fleet keeping every spurious edge. `VERSION`
+  26→27 is the only invalidation mechanism available for an algorithm-only change. Recorded because
+  the failure mode is *silent green*, the same shape as the Verify-line false greens in T2/T3/T5.
+- **2026-12-04, T6 — both reviewers independently found a gap I had left: water is filtered at the
+  LAUNCH end only.** A dry ledge can still emit a `Jump` edge whose *target* is submerged — the
+  probe traces through liquid to the pool bed, `landing_strip_deadly` passes because water is not
+  lava, `nearest()` returns a tagged swim node, and `edge_kind` consults `jump_yaws` **before**
+  `swim_edges`, so the result is typed `Jump`. That is the same "brain told to jump where it should
+  swim" failure T6 closes on the launch side, with the roles reversed. **Filed as T6-y, not fixed:**
+  it is pre-existing, and closing it would change edge sets beyond T6's claim. But the boundary is
+  now stated in the code and pinned by `detect_jump_edges_dry_node_may_land_on_water`, because
+  otherwise the next reader closes the ticket believing the whole class is dead. Second-order, also
+  filed: `bridge_components_via_jump` and `rescue_stranded_spawns` never check `is_water_node`.
+- **2026-12-04, T6 — a test comment of mine made a claim the test demonstrably does not have, and
+  neckbeard caught it before commit.** The hull-rest test's first doc said "a test that tracks the
+  constant should break when the constant moves." False: the test builds nodes with `from_raw` and
+  never calls `floor_waypoints_multi`/`hull_rest_z`, so its `40.0` is an independent literal and two
+  independent literals cannot drift-detect each other in Rust. Moving the generator's
+  `HULL_REST_MAX` 40→20 leaves the test passing (20 is still above `STEP`). Corrected to say what it
+  actually pins — the `STEP..=MAX_FALL` boundary and the existence of the T6-x residual. AGENTS.md's
+  honesty rule covers doc and commit claims, not just code; an inaccurate comment in a test is the
+  same violation as an inaccurate commit message.
+- **2026-12-04, T6 — hoodie's premise about the log was wrong and its conclusion was right.** I
+  corrected "added_jumps is never logged" — it *is* logged, `supervisor.rs`, "nav graph ready", as
+  `jump_edges = built.added_jumps`. But that line reads **`jump_edges=0` always in production**: the
+  supervisor calls `world::cached_map_nav`, which is **load-only** (a cache miss is an `Err`, not a
+  regeneration), and the cache-hit branch hardcodes `let added_jumps = 0;` because the graph arrives
+  already built. Only `generate_map_nav` computes a real number. So the count T8 needs is not
+  observable from a bot run at all. Added `NavGraph::jump_edge_count()` — correct on both paths,
+  since `jump_triples` is serialized and restored through `from_raw_with_jumps` — and wrote T8's
+  measurement requirements into the plan so this is not rediscovered mid-measurement. The misleading
+  `seeded=0` beside it is pre-existing and out of T6's scope.
+- **2026-12-04, T6 — the plan's expected jump-edge count is an estimate, and the unit test disagrees
+  with its shape.** Both reviewers reasoned from "~8 spurious edges per node" toward q2dm1's
+  48,250 → 13,000. The flat-floor test says otherwise: 4 collinear nodes yield **6** edges under the
+  bug (3 adjacent pairs × 2 directed edges) and 0 after, because the `STEP * 2` horizontal gate
+  filters most directions — a flat tile contributes roughly one edge per *neighbour pair*, not one
+  per direction. T8 must measure and must not reconcile against those numbers unless the measurement
+  supports them. This is the second time in Plan 75 that a prediction written before the run was
+  wrong in a way only the run revealed.
+- **2026-12-04, T6 — two reviewer suggestions declined, with reasons.** (i) A `pub const
+  FEET_TO_ORIGIN` to name the ±24 offset: a local `origin_z` binding fixes the drift hoodie actually
+  described (two expressions computing `floor_z - HULL_MINS[2]` that could diverge) without adding
+  public API for one call site. (ii) `QBOTS_NO_JUMP` as a walk-only baseline: `detect_jump_edges` is
+  **not** the only jump pass — `bridge_components_via_jump` and `rescue_stranded_spawns` insert into
+  the same `jump_edges` set — so disabling one is not a walk-only baseline, and T6's claim needs no
+  knob at all (stash the fix, regenerate, compare). Written into T8's requirements as the honest A/B.

@@ -659,9 +659,23 @@ Bump `VERSION` to 27 with a comment in the existing style.
                     }
 ```
 
-**Tests**: a flat synthetic floor with a grid of nodes → `detect_jump_edges` returns 0 (**fails
-today**); a 64 u ledge still yields a jump edge. Use the synthetic-`CollisionModel` style of the
-existing tests near `navgraph.rs:2516`.
+**Tests**: a flat synthetic floor → `detect_jump_edges` returns 0 (**fails today**); a ledge still
+yields a jump edge; a water node is skipped as a launch point; a dry node may still land on water.
+Use the synthetic-`CollisionModel` style of the existing `detect_jump_edges_adds_ledge_drop` test.
+
+> **Verify revision (2026-12-04, written during T6).** The line below was `cargo test -p world
+> jump` with no expected count — the same false-green shape as T3/T5: `jump` matched **1**
+> pre-existing test, so it exited 0 with nothing new written. Replaced with a named set and a
+> count. `jump_edge` is the tighter token: it excludes a future `jump_down_link` test, which is the
+> right exclusion for this task.
+>
+> **Verify**: `cargo test -p world jump_edge` → **5 passed** —
+> `detect_jump_edges_adds_ledge_drop` (pre-existing),
+> `detect_jump_edges_flat_floor_adds_none`, `detect_jump_edges_skips_water_nodes`,
+> `detect_jump_edges_dry_node_may_land_on_water`,
+> `detect_jump_edges_hull_rest_node_still_jumps` (all four new). **Fewer than 5 means a test was
+> not written** — the count is the assertion, never the exit code. Then `just all` →
+> **753 passed / 0 failed**.
 
 **Verify**: `cargo test -p world jump`, then `just all` (pak-gated tests run when
 `vendor/baseq2` is present — it is).
@@ -735,6 +749,42 @@ hiding a missing connection. Record which component split and where; do not loos
 to get the count back.
 
 **Verify**: the table in the tracker; `cargo test -p world` green.
+
+> **Measurement requirements (written 2026-12-04, during T6).** Three things T8 cannot skip, all
+> discovered while implementing T6.
+>
+> **1. Precondition — the jump-edge count must NOT come from a bot run.** `supervisor.rs` logs
+> `jump_edges = built.added_jumps` in its "nav graph ready" line, and that field reads **0 always
+> in production**: the supervisor calls `world::cached_map_nav`, which is *load-only* (a cache miss
+> is an `Err`, not a regeneration), and the cache-hit branch hardcodes `let added_jumps = 0;`
+> because the graph arrives already built. Only `generate_map_nav` computes a real number. So take
+> the count from `qbots generate-map-cache` / `nav-debug`, and treat any `jump_edges=0` in a bot
+> log as "this line is blind", not "this map has no jump edges". T6 added
+> `NavGraph::jump_edge_count()` — correct on both the live and cache-load paths, because
+> `jump_triples` is serialized and restored — for exactly this. Wiring it into `nav_debug`'s
+> existing `info!` is a T8 change, not a T6 one.
+>
+> **2. The spawn-connectivity gate is the pass/fail, not the edge count.** Record
+> `(in_largest, total_spawns)` per map **before and after**. AGENTS.md is explicit that all spawn
+> points on all q2dm\* maps are mutually accessible, so any map whose `in_largest` drops is a
+> regression regardless of how the jump count moved. Also record `jump_bridged` and `rescued`
+> before/after: if `jump_bridged` rises while `in_largest` falls, the pipeline is *not*
+> self-correcting and the regression is otherwise silent — `rescue_stranded_spawns` rescues
+> **spawns only**, so a stranded non-spawn node is invisible to that number.
+>
+> **3. "Jump edges" is not purely `detect_jump_edges`' output.** `build.rs` runs
+> `detect_jump_edges` → `bridge_components_via_jump` → `rescue_stranded_spawns`, and the latter two
+> insert into the same `jump_edges` set. Any A/B must say which passes it disabled. The honest
+> comparison for T6's claim needs no new instrumentation: regenerate q2dm1's cache with the fix
+> stashed and with it applied, and compare `edges=`, `in_largest=`, and the movement `effective
+> R/C`. (`QBOTS_NO_JUMP` as a permanent knob is optional and is a *different* experiment —
+> disabling all three passes is not a walk-only baseline of T6's change.)
+>
+> **The "Expected observation" numbers above are estimates and T6 disproved one of them.** The
+> flat-floor unit test with 4 collinear nodes yields **6** edges under the bug (3 adjacent pairs ×
+> 2 directed edges) and 0 after — the `STEP * 2` horizontal gate filters most directions, so a flat
+> tile contributes roughly one edge per neighbour pair, not one per direction. Measure; do not
+> reconcile against 48,250/13,000 unless the measurement says so.
 
 **Commit**: `task(T8): map cache v28 regenerated — edge counts recorded`
 
@@ -1464,6 +1514,8 @@ Real, lower value, or needing a decision. Each was checked in the review.
 | T5-g | **The citation pass found two errors that predate T5 and are not caused by any line shift.** (i) T3-b and T3-f cited bare `main.rs` but meant `brains/main.rs` — the numbers were right, the *path* was ambiguous, and read against `qbots/src/main.rs` they land on CLI arg declarations. Only 5 of 30 citations in the plan were path-qualified. (ii) T5-d's own first cut cited `supervisor.rs:338` as `preflight_capacity`'s **definition** (that line is a *call* site; the def is `async fn preflight_capacity(`) and `:504`/`:708` as the call sites (`:504` matches nothing). Both fixed by moving to symbol anchors. Recorded because (i) is a *class* of error no band arithmetic catches — only a path check does | Fixed in T5's commit. The convention that prevents (i) is now in `RULES.md` → Content Style |
 | T5-h | **The historical-citation sweep.** `RULES.md` now separates **live** citations (renumber or convert) from **historical** ones — `Context`/Key-Fact prose and a completed task's `**Before**`, which must be converted to a time-invariant symbol or dated, *never* renumbered. Two confirmed stale historical citations in Plan 75's own Context: `parse.rs:166-174`, cited for "reads each `svc_spawnbaseline`" but now holding configstring reading, and `conn.rs:413-418`, cited for `Conn::reset_level_state` but now holding `oob_line("getchallenge\n")`. Both went stale under already-committed T1–T3, not T5 — and renumbering them would point at **fixed** code while the sentence still describes **the bug**. The T1–T3 Before-snippet numbers have the same property; Tier 3 exempts them from annotation, but a reader who follows one still lands on post-fix code | One docs sweep across the Context section, not T5 — do it as a single pass so the live/historical call is made once per citation. Reviewers: both |
 | T5-i | **Warning noise on every `just all`.** The 6 pre-existing cargo *manifest* lints (unused `bytes`/`serde` in the root `Cargo.toml`; unused `brain`/`glam` in `crates/tools/Cargo.toml`) print **12 warning lines** per gate run. They are not gated by `-D warnings`, so the suite is green — but operators learn to skip warning output, and the next real warning gets lost in it | T27 owns gate hygiene and `context/pitfalls.md`. Fix is to drop the unused deps or put them behind a feature. Reviewer: hoodie |
+| T6-x | **The hull-rest residual: T6's drop fix is exact for flat ground but not for groove nodes.** `floor_waypoints_multi` has a second push path — `hull_rest_z` — for nodes whose 32×32 hull rests *above* the point-trace floor in a V-groove, 45° channel bed or drain duct, searching up to `HULL_REST_MAX = 40.0`. Their origin is therefore `floor + 24 + up to 40`, so `(an[2] + HULL_MINS[2]) - floor_z` reads a positive residual up to 40 — and since **`HULL_REST_MAX (40) > STEP (18)`**, a groove node resting ≥ 18 u above its point floor still emits an edge after T6. Arguably correct (a bot resting 40 u above a groove bottom *can* drop), but it is a gap, not a decision. **Exact fix:** trace the node's OWN column for its floor (one extra `MASK_SOLID` trace against the 8 already done) and measure `own_floor - floor_z`, which kills the origin-offset question for every node kind at once. `detect_jump_edges_hull_rest_node_still_jumps` pins the boundary and will fail loudly when this lands — note it does **not** track the generator's constant, it hand-builds nodes, so moving `HULL_REST_MAX` alone will not break it | Measure in T8's diff whether any map actually has groove nodes above the threshold before deciding it matters. Reviewers: both |
+| T6-y | **T6 filters water at the LAUNCH end only — a dry node can still land in water.** The probe traces *through* liquid to the pool bed (`deadly.rs`: MASK_SOLID traces "pass straight through liquids and stop on the solid *bed*"), `drop` lands inside `STEP..=MAX_FALL`, `landing_strip_deadly` passes because water is not lava, and `nearest(&landing)` can return a tagged swim node. `edge_kind` consults `jump_yaws` **before** `swim_edges`, so the result is typed `Jump` — the same "brain told to jump where it should swim" failure T6 closes on the launch side, with the roles reversed. Pre-existing, not introduced by T6, and deliberately left: falling into a pool is legal and the swim edges take over on arrival. Two candidate guards if telemetry shows bots wedging at pool edges: `if graph.is_water_node(b) { continue; }`, or better, test the landing probe point directly with `cm.point_contents(&[px, py, floor_z + 1.0]) & MASK_WATER != 0` (covers lava/slime too, and does not depend on node tagging). Second-order: the launch policy is now "water never launches a jump" in `detect_jump_edges`, but `bridge_components_via_jump` and `rescue_stranded_spawns` do not check `is_water_node` at all — state the policy in one place if this is ever revisited | Filed, not fixed. `detect_jump_edges_dry_node_may_land_on_water` pins the boundary so an over-broad future fix cannot pass silently. Reviewers: both |
 
 ---
 
@@ -1494,7 +1546,17 @@ Real, lower value, or needing a decision. Each was checked in the review.
       the other 7 still pass — which is the proof it is the only test pinning the `FleetStats` →
       classifier seam. All 3 `has_joined` tests red on the same neuter. GREEN: `just all` exit 0,
       **748 passed / 0 failed**. Counts verified, not exit codes: `session_end` → 8, `has_joined` → 3.
-- [ ] T6: flat floor → zero jump edges; a real ledge still gets one; `VERSION == 27`
+- [x] T6: flat floor → zero jump edges; a real ledge still gets one; `VERSION == 27`
+      — **RED** with the drop formula reverted: `detect_jump_edges_flat_floor_adds_none` →
+      `left: 6, right: 0` on 4 collinear nodes (**3 adjacent pairs × 2 directed edges**; the
+      2-node fixture read `left: 2`). **MUTATION ×2** so neither new test is vacuous: disabling the
+      water skip fails `skips_water_nodes` (`left: 1`) with the drop fix intact; reverting the drop
+      fails `flat_floor_adds_none` with the skip intact. **GREEN**: `cargo test -p world jump_edge`
+      → **5 passed**; `just all` exit **0**, **753 passed / 0 failed**. The plan's original
+      `cargo test -p world jump` matched **1** pre-existing test, so it was a false green — the
+      Verify line now names all five and asserts the count. **`VERSION == 27` is set but not yet
+      proven to reject a v26 cache on a real map** — that needs a regenerated map and is T8's entry
+      condition. Tracker Evidence.
 - [ ] T7: hull trace stops at a player-clip brush; LOS and shot traces unchanged; `VERSION == 28`; per-file switch counts in the tracker
 - [ ] T8: 8/8 maps generate, zero connectivity warnings, counts recorded
 - [ ] T9: prediction committed before the run; `effective R/C` recorded
