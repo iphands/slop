@@ -900,6 +900,128 @@ mod tests {
         );
     }
 
+    // ── Plan 75 T21 (F27): a cleared patrol target must leave a mark ─────────
+
+    /// Same corridor as [`pad_map`], but with TWO strong-weapon pads: a grenade launcher on
+    /// node 2 (x=512 — the cheaper flood from the west end, so the first pick) and a rocket
+    /// launcher on node 3 (x=768 — the second). Both stay `available` for the fixtures
+    /// below: neither pad is ever within ItemMemory's 128 u trust range at pick time, and
+    /// [`roam_view`] pushes the rocket pad's (stocked) entity once x>0.
+    fn two_pad_map() -> BrainMap {
+        let nodes = (0..5).map(|i| [i as f32 * 256.0, 0.0, 0.0]).collect();
+        let adj = (0..5usize)
+            .map(|i| {
+                [i.checked_sub(1), (i < 4).then_some(i + 1)]
+                    .into_iter()
+                    .flatten()
+                    .map(|j| (j, 256.0))
+                    .collect()
+            })
+            .collect();
+        let pad = |weapon, node: usize| MapItem {
+            class: EntityClass::ItemWeapon,
+            weapon,
+            origin: Vec3::new(node as f32 * 256.0, 0.0, 0.0),
+            nav_node: Some(node),
+        };
+        BrainMap {
+            roam_nodes: vec![4],
+            nav_graph: Arc::new(NavGraph::from_raw(nodes, adj)),
+            roam_as_position: false,
+            items: vec![
+                pad(Some(crate::weapons::Weapon::GrenadeLauncher), 2),
+                pad(Some(crate::weapons::Weapon::RocketLauncher), 3),
+            ],
+        }
+    }
+
+    /// [`asked_and_answered`] on [`two_pad_map`], settled at `x0` with carry_on so no
+    /// objective competes with patrol. The stub is dropped: these tests never answer a
+    /// second ask, and a re-ask left pending cannot override the patrol goal.
+    fn two_pad_answered_brain(x0: f32) -> JevBrain {
+        let stub = Arc::new(StubDecider::default());
+        let mut b = JevBrain::new(Q3Character::default(), stub.clone());
+        b.set_map(two_pad_map());
+        b.on_map_change("q2dm1");
+        roam(&mut b, &roam_view(x0, false), 25); // > RESPAWN_SETTLE_S
+        let (ticket, _) = *stub.submitted().last().expect("an objective ask");
+        stub.set_latest(Some(objective_decision(ticket, Some(1))));
+        b
+    }
+
+    #[test]
+    fn jev_patrol_gives_up_moves_on_to_another_pad() {
+        // F27 (T21): the give-up timeout must mark the pad visited, or the next pick is
+        // the same unreachable pad forever and the bot never patrols anywhere else.
+        let mut b = two_pad_answered_brain(0.0);
+        let near = Some(NavGoal::Position(Vec3::new(512.0, 0.0, 0.0)));
+        let far = Some(NavGoal::Position(Vec3::new(768.0, 0.0, 0.0)));
+        assert_eq!(roam(&mut b, &roam_view(0.0, false), 1), near, "first pick");
+        // Walk at 2 u per 0.1 s tick = 20 u/s: above the stuck detector's 16 u/s
+        // deadband, so q3 never fires on_stall (Hard needs 3.5 stuck seconds) and the
+        // give-up timeout is the ONLY thing that can end the target. 190 ticks span
+        // t=2.5..21.5 s — past PATROL_GIVE_UP_S (20 s since the pick at t=0.1) — while x
+        // tops out at 380: never within ARRIVE_RADIUS (64) of the 512 pad, never inside
+        // its 128 u trust range (the repick then excludes it as visited, not as taken).
+        let mut goal = None;
+        for i in 0..190 {
+            let x = (i + 1) as f32 * 2.0;
+            goal = roam(&mut b, &roam_view(x, false), 1);
+        }
+        assert_eq!(goal, far, "give-up moved on to the other pad");
+    }
+
+    #[test]
+    fn jev_patrol_stall_moves_on_to_another_pad() {
+        // F27 (T21): on_stall clears the patrol target — it must mark it visited too, or
+        // the next pick is the same pad.
+        use crate::brains::q3::GoalPolicy;
+        let mut b = two_pad_answered_brain(0.0);
+        let near = Some(NavGoal::Position(Vec3::new(512.0, 0.0, 0.0)));
+        let far = Some(NavGoal::Position(Vec3::new(768.0, 0.0, 0.0)));
+        assert_eq!(roam(&mut b, &roam_view(0.0, false), 1), near, "first pick");
+        b.policy_mut().on_stall();
+        assert_eq!(
+            roam(&mut b, &roam_view(0.0, false), 1),
+            far,
+            "stall moved on to the other pad"
+        );
+        // Exhaustion: stall the second pad too — with both recent, patrol_pad returns
+        // None and q3's roam fallback takes over (the Waypoint(4) the patrol-off test
+        // above pins). Few ticks total, so q3's own stall detector never reaches Hard.
+        b.policy_mut().on_stall();
+        assert_eq!(
+            roam(&mut b, &roam_view(0.0, false), 1),
+            Some(NavGoal::Waypoint(4)),
+            "both pads recent: q3 roams"
+        );
+    }
+
+    #[test]
+    fn jev_patrol_arrival_marks_visited_and_moves_on() {
+        // Guard for the merged arrived||gave_up block (hoodie's T21 review): arrival must
+        // STILL mark visited and move on — this test passes before and after the fix.
+        // Start at x=300, outside the grenade pad's 128 u trust range, so the first pick
+        // is the grenade pad (cheaper flood); walk into ARRIVE_RADIUS (64) of it. The
+        // walk crosses the trust range at x=384, marking the pad taken in ItemMemory —
+        // the held target ignores that (patrol only checks arrived/gave_up), and the
+        // post-arrival repick excludes the pad twice over (visited + taken).
+        let mut b = two_pad_answered_brain(300.0);
+        let near = Some(NavGoal::Position(Vec3::new(512.0, 0.0, 0.0)));
+        let far = Some(NavGoal::Position(Vec3::new(768.0, 0.0, 0.0)));
+        let mut goal = None;
+        for i in 0..90 {
+            let x = 300.0 + (i + 1) as f32 * 2.0;
+            goal = roam(&mut b, &roam_view(x, false), 1);
+            if i < 73 {
+                assert_eq!(goal, near, "held short of arrival at tick {i}");
+            }
+        }
+        // x reaches 448 at i=73 (d=64 ≤ ARRIVE_RADIUS): arrived marks the pad, and the
+        // same tick's repick picks the rocket pad.
+        assert_eq!(goal, far, "arrival moved on to the other pad");
+    }
+
     #[test]
     fn jev_objective_holds_without_new_answers_and_releases_on_arrival() {
         let (mut b, stub, _) = asked_and_answered(Some(0));

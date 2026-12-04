@@ -158,7 +158,7 @@ pub struct JevPolicy {
     patrol: bool,
     /// The pad being patrolled to, and since when.
     patrol_target: Option<(Pad, f32)>,
-    /// Recently patrolled pads `(item, arrival time)`.
+    /// Recently dropped patrol pads `(item, drop time)`: arrived, gave up, or stalled (F27).
     visited: Vec<(usize, f32)>,
 }
 
@@ -493,16 +493,19 @@ impl JevPolicy {
         self.patrol = on;
     }
 
-    /// The patrol goal for this tick: keep the current target until arrival (then mark it
-    /// visited) or [`PATROL_GIVE_UP_S`]; otherwise pick the next pad — one graph flood.
+    /// The patrol goal for this tick: keep the current target until arrival or
+    /// [`PATROL_GIVE_UP_S`] — either ends it and marks the pad visited (F27: a pad we
+    /// could not reach is as "done" as one we reached), so the next pick is a different
+    /// pad; otherwise pick the next pad — one graph flood.
     fn patrol_goal(&mut self, view: &Worldview, pos: glam::Vec3) -> Option<NavGoal> {
         if let Some((p, since)) = self.patrol_target {
             let arrived = (p.origin - pos).truncate().length() <= ARRIVE_RADIUS;
-            if arrived {
+            let gave_up = self.time - since >= PATROL_GIVE_UP_S;
+            // A pad we could not reach is as "done" as one we reached — otherwise the
+            // next pick is the same pad and the bot never patrols anywhere else.
+            if arrived || gave_up {
                 self.visited.retain(|&(i, _)| i != p.item);
                 self.visited.push((p.item, self.time));
-            }
-            if arrived || self.time - since >= PATROL_GIVE_UP_S {
                 self.patrol_target = None;
             }
         }
@@ -784,6 +787,12 @@ impl JevPolicy {
         self.current = None;
         self.objective = None;
         self.ring.clear();
+        // Item indices are per-map: a patrol target carried across a map change would
+        // have its OLD-map index marked visited against the new map's item table by
+        // on_stall (F27 makes that mark real). set_map_facts clears visited too, but
+        // on_map_change can fire without a following set_map (nav build failure).
+        self.patrol_target = None;
+        self.visited.clear();
         self.pending_trigger = Some(Trigger::MapChange);
     }
 }
@@ -804,6 +813,12 @@ impl GoalPolicy for JevPolicy {
 
     fn on_stall(&mut self) {
         self.release_objective("stall");
+        // F27: a stalled patrol target is as "done" as a reached one — clearing without
+        // marking visited makes the next pick the same pad.
+        if let Some((p, _)) = self.patrol_target {
+            self.visited.retain(|&(i, _)| i != p.item);
+            self.visited.push((p.item, self.time));
+        }
         self.patrol_target = None;
         self.retreat = None;
     }
