@@ -3,7 +3,7 @@
 use glam::Vec3;
 use std::collections::HashSet;
 use std::sync::Arc;
-use world::collision::MASK_SOLID;
+use world::collision::MASK_PLAYERSOLID;
 use world::{
     navgraph::{HULL_MAXS, HULL_MINS},
     CollisionModel, EdgeKind, NavGraph,
@@ -642,7 +642,8 @@ impl NavigationDriver {
                     if let Some(cm) = cm {
                         let wp_pos = self.nav_graph.nodes[wp_idx];
                         let bot_pos = [position.x, position.y, position.z];
-                        let t = cm.trace(&bot_pos, &wp_pos, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+                        let t =
+                            cm.trace(&bot_pos, &wp_pos, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
                         if !t.startsolid && t.fraction < 0.9 {
                             tracing::debug!(
                                 horiz,
@@ -756,7 +757,7 @@ impl NavigationDriver {
         };
         let wp_pos = self.nav_graph.nodes[wp_idx];
         let bot_pos = [position.x, position.y, position.z];
-        let t = cm.trace(&bot_pos, &wp_pos, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+        let t = cm.trace(&bot_pos, &wp_pos, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
         if !t.startsolid && t.fraction < 0.9 {
             tracing::debug!(
                 waypoint = wp_idx,

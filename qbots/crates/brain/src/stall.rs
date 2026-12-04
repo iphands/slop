@@ -14,7 +14,7 @@
 //! death, marking the episode `died` (the "sitting duck" signature).
 
 use glam::Vec3;
-use world::{CollisionModel, HULL_MAXS, HULL_MINS, MASK_SOLID};
+use world::{CollisionModel, HULL_MAXS, HULL_MINS, MASK_PLAYERSOLID};
 
 use crate::steer::{view_forward, view_right};
 
@@ -49,7 +49,7 @@ pub fn wish_blocked(cm: &CollisionModel, pos: Vec3, yaw: f32, forward: f32, side
         start[1] + d.y * PROBE_DIST,
         start[2],
     ];
-    let t = cm.trace(&start, &end, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+    let t = cm.trace(&start, &end, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
     t.startsolid || (t.fraction < 1.0 && t.plane.normal[2].abs() < 0.3)
 }
 

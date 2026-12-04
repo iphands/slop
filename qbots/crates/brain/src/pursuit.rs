@@ -66,7 +66,7 @@ pub fn steer_line_safe(cm: &world::CollisionModel, from: Vec3, to: Vec3) -> bool
     use world::navgraph::{segment_has_floor, HULL_MAXS, HULL_MINS};
     let a = [from.x, from.y, from.z];
     let b = [to.x, to.y, to.z];
-    let t = cm.trace(&a, &b, &HULL_MINS, &HULL_MAXS, world::MASK_SOLID);
+    let t = cm.trace(&a, &b, &HULL_MINS, &HULL_MAXS, world::MASK_PLAYERSOLID);
     !(t.startsolid || t.fraction < 1.0) && segment_has_floor(cm, a, b)
 }
 

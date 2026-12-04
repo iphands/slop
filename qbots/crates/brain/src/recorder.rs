@@ -54,7 +54,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use world::{CollisionModel, HULL_MAXS, HULL_MINS, MASK_SOLID};
+use world::{CollisionModel, HULL_MAXS, HULL_MINS, MASK_PLAYERSOLID};
 
 /// How far ahead of the bot the wall-bump detector probes (player-hull box).
 pub const BUMP_PROBE: f32 = 48.0;
@@ -182,7 +182,7 @@ impl WallProbe for CmWallProbe {
         ];
         let t = self
             .cm
-            .trace(&start, &end, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+            .trace(&start, &end, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
         // A wall = stopped short of full distance, not embedded, with a
         // near-vertical face (floors/steps have |normal.z| ≈ 1).
         if t.fraction < 1.0 && !t.startsolid && t.plane.normal[2].abs() < 0.3 {

@@ -24,7 +24,7 @@
 
 use glam::Vec3;
 use std::sync::Arc;
-use world::{CollisionModel, NavGraph, HULL_MAXS, HULL_MINS, MASK_SOLID};
+use world::{CollisionModel, NavGraph, HULL_MAXS, HULL_MINS, MASK_PLAYERSOLID};
 
 use crate::nav::{NavGoal, NavigationDriver};
 use crate::nav_mode::{DangerSource, Navigator};
@@ -168,7 +168,7 @@ impl XonNavDriver {
             &[goal.x, goal.y, goal.z + 32.0],
             &HULL_MINS,
             &HULL_MAXS,
-            MASK_SOLID,
+            MASK_PLAYERSOLID,
         );
         if t.fraction < 1.0 || t.startsolid {
             return false;

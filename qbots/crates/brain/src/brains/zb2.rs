@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use glam::Vec3;
 use world::navgraph::segment_has_floor;
-use world::{CollisionModel, EdgeKind, NavGraph, HULL_MAXS, HULL_MINS, MASK_SOLID};
+use world::{CollisionModel, EdgeKind, NavGraph, HULL_MAXS, HULL_MINS, MASK_PLAYERSOLID};
 
 use crate::brains::core::{Brain, BrainContext, BrainMap, BrainOutput};
 use crate::combat::{CombatDecision, CombatDriver};
@@ -244,7 +244,7 @@ fn nearly_pod_skip(
 fn line_walkable(cm: &CollisionModel, a: Vec3, b: Vec3) -> bool {
     let pa = [a.x, a.y, a.z];
     let pb = [b.x, b.y, b.z];
-    let t = cm.trace(&pa, &pb, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+    let t = cm.trace(&pa, &pb, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
     !t.startsolid && t.fraction >= 1.0 && segment_has_floor(cm, pa, pb)
 }
 

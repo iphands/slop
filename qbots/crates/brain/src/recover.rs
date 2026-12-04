@@ -5,7 +5,7 @@
 //! Plan 13 T1–T3.
 
 use glam::Vec3;
-use world::{CollisionModel, HULL_MAXS, HULL_MINS, MASK_SOLID, MASK_WATER};
+use world::{CollisionModel, HULL_MAXS, HULL_MINS, MASK_PLAYERSOLID, MASK_WATER};
 
 // ── StuckDetector (T1) ────────────────────────────────────────────────────────
 
@@ -137,7 +137,7 @@ pub fn find_best_direction(cm: &CollisionModel, origin: Vec3, view_yaw: f32) -> 
         let dir = [r.cos() * TRACE_DIST, r.sin() * TRACE_DIST, 0.0];
         let end = [lifted[0] + dir[0], lifted[1] + dir[1], lifted[2] + dir[2]];
 
-        let t = cm.trace(&lifted, &end, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+        let t = cm.trace(&lifted, &end, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
         if t.startsolid {
             continue;
         }
@@ -152,7 +152,7 @@ pub fn find_best_direction(cm: &CollisionModel, origin: Vec3, view_yaw: f32) -> 
             &down_end,
             &[0.0; 3],
             &[0.0; 3],
-            MASK_SOLID | MASK_WATER,
+            MASK_PLAYERSOLID | MASK_WATER,
         );
 
         if down.fraction > LEDGE_FRAC {

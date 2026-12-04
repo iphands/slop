@@ -12,7 +12,7 @@
 //! legs (jump/swim/ride) intentionally cross what this probe would flag.
 
 use glam::Vec3;
-use world::{CollisionModel, CONTENTS_LAVA, CONTENTS_SLIME, MASK_SOLID};
+use world::{CollisionModel, CONTENTS_LAVA, CONTENTS_SLIME, MASK_PLAYERSOLID, MASK_SOLID};
 
 use crate::recover::find_best_direction;
 use crate::steer::view_right;
@@ -41,7 +41,7 @@ pub fn dir_is_hazardous(cm: &CollisionModel, pos: Vec3, world_dir: Vec3) -> bool
     for dist in SAMPLE_DISTS {
         let s = pos + dir * dist;
         let sample = [s.x, s.y, s.z + STEPSIZE];
-        if cm.point_contents(&sample) & MASK_SOLID != 0 {
+        if cm.point_contents(&sample) & MASK_PLAYERSOLID != 0 {
             // Inside a wall — the bot can't get there, so nothing beyond it matters.
             return false;
         }
@@ -49,6 +49,11 @@ pub fn dir_is_hazardous(cm: &CollisionModel, pos: Vec3, world_dir: Vec3) -> bool
             return true;
         }
         let down = [sample[0], sample[1], sample[2] - STEPSIZE - DROP_PROBE];
+        // Plan 75 T7 — deliberately MASK_SOLID, unlike the occupancy probes above. This one
+        // classifies the floor as a lava/slime bed or a blind drop; it is a SAFETY probe. A
+        // clip brush over a pool must not read as survivable ground here, so it stays out of
+        // this mask. Same reasoning as `deadly.rs`, whose header says these traces exist to
+        // see *through* liquid onto the solid bed.
         let t = cm.trace(&sample, &down, &zero, &zero, MASK_SOLID);
         if t.fraction >= 1.0 && !t.startsolid {
             return true; // blind drop — no floor within DROP_PROBE
@@ -203,7 +208,7 @@ pub fn escape_from_lava(cm: &CollisionModel, pos: Vec3) -> Option<Vec3> {
             }
             let p = pos + dir * dist;
             let top = [p.x, p.y, pos.z + 64.0];
-            if cm.point_contents(&top) & MASK_SOLID != 0 {
+            if cm.point_contents(&top) & MASK_PLAYERSOLID != 0 {
                 continue; // inside the pool wall at this range — try farther out
             }
             let bot = [p.x, p.y, pos.z - 64.0];
