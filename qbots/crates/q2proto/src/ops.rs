@@ -259,9 +259,9 @@ mod tests {
         // `parses_print_level_and_text`) are tautological about the value: if
         // PRINT_MEDIUM drifted, both sides would follow. This test is the
         // anchor those tests hang off. NOTE: a *second, colliding* PRINT family
-        // exists (PRINT_ALL/PRINT_DEVELOPER/PRINT_ALERT, common.h:746-747 and
-        // shared.h:203-205) with overlapping values — these four are the
-        // `svc_print` severity family only.
+        // exists — PRINT_ALL/PRINT_DEVELOPER (common.h:746-747, shared.h:203-204),
+        // PRINT_ALERT (shared.h:205) — with overlapping values; these four are
+        // the `svc_print` severity family only.
         assert_eq!(
             (PRINT_LOW, PRINT_MEDIUM, PRINT_HIGH, PRINT_CHAT),
             (0, 1, 2, 3)

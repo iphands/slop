@@ -1889,3 +1889,32 @@ an empty slot must parse to `None`, never `Some("")`.
 - qbots: crates/brain/src/perception.rs (`player_name`, T18), crates/brain/src/observed.rs (`enemy_skin_configstrings`)
 - vendor/yquake2: src/game/player/client.c:1870-1871 (write), :2039 (clear), src/client/cl_parse.c:982-990 (parse), src/client/cl_download.c:317-326 (model-side corroboration)
 - qbots: context/plans/75_reviewed_bugfixes.md (T18 / N7), commit `1b0572187`
+
+# svc_print semantics live in the level and the word order, not just the text
+
+**Problem (qbots, Plan 75 T19/F10).** The client buffered `svc_print` as bare strings — `conn.rs`
+matched `Print { text, .. }` and dropped the level byte `parse.rs` had already decoded. The heatmap's
+obituary parser then guessed grammar: victim = earliest known name in the text. Two live bugs followed,
+both reachable the moment T18 made names parse: (1) every PRINT_HIGH join/leave broadcast ("Foe
+entered the game", `client.c:1749`) carries a netname at position 0 and read as a death — every
+observed enemy's join painted a false death on the danger heatmap (RED-proven: danger 1.0 vs 0.0);
+(2) "Stranger was railed by Foe" with only Foe known pinned the KILLER's node as the victim. A third
+bug sat under both: `find_name` advanced rejected matches with `from = start + 1`, which slices
+inside a multi-byte char and panics ("byte index 2 is not a char boundary") on a non-ASCII netname.
+
+**Fix.** Keep the level (`PrintMsg { level, text }`), gate attribution to PRINT_MEDIUM — the level
+every Q2 death rides (`shared.h:194-197`; `client.c:495,586,608`) — equality-not-`<=` so out-of-range
+levels drop; require the victim to PREFIX the text (fail closed: a missed death costs one danger bump,
+a misattributed one biases A*); step past the whole first CHARACTER of a rejected match. Pin the
+constant VALUES in a test next to the cite (`print_levels_match_shared_h`) — a consumer round-trip
+test that writes a named constant and asserts equality with it is tautological about the value.
+
+**Avoid.** When a wire field is decoded and then dropped (`..` in a match), the drop is a bug waiting
+for a consumer that needs it. And a text parser that assumes word order ("first name = victim") must
+be checked against the producer's actual format strings, not its own grammar — three vendor sites,
+all victim-first, all PRINT_MEDIUM.
+
+## Sources
+- qbots: crates/client/src/conn.rs (`PrintMsg`, T19), crates/brain/src/observed.rs (`parse_obituary`, `find_name`, `is_death_print`), crates/q2proto/src/ops.rs (`PRINT_*`)
+- vendor/yquake2: src/common/header/shared.h:194-197 (levels), src/game/player/client.c:495,586,608 (PRINT_MEDIUM deaths), :1518,1523,1749,1816,2023 (PRINT_HIGH join/leave), src/game/g_main.c:349,372 (limits)
+- qbots: context/plans/75_reviewed_bugfixes.md (T19 / F10), commits `87c212aeb`, `8fdc1c2dd`, `95b8193ad`

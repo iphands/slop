@@ -1237,13 +1237,26 @@ name with no backslash → the whole string.
         from = start + text[start..].chars().next().map_or(1, char::len_utf8);
 ```
 
-**Tests**: `find_name("éé x", "é")`-style inputs do not panic (**panics today**); `"Foe was
-railed by Killer"` with only `Killer` known → no death recorded; with both known → victim `Foe`;
-a `PRINT_HIGH` line that contains two names → ignored.
+**Tests**: ~~`find_name("éé x", "é")`-style inputs do not panic~~ — **DISPROVEN before implementation**
+(throwaway rustc probe): `"éé x"`/`"é"` returns `Some(0)` and does NOT panic (its first match is
+accepted at a word boundary). The inputs that actually panicked (verified; "start byte index 2 is not
+a char boundary; it is inside 'é'"): `"né x"`/`"é"` and `"né é x"`/`"é"` — the tests use those.
+`"Stranger was railed by Foe"` with only `Foe` known → no death recorded; with both known → victim
+`Stranger`, killer `Foe`. A `PRINT_HIGH` join line ("Foe entered the game", client.c:1749) with the
+name observed → ignored, positive control FIRST (the same fixture's MEDIUM death DOES attribute);
+out-of-range levels dropped (equality, not `<=`). Plus
+`q2proto::ops::print_levels_match_shared_h` pinning
+`(PRINT_LOW, PRINT_MEDIUM, PRINT_HIGH, PRINT_CHAT) == (0,1,2,3)` — the consumer
+round-trip in `parse.rs` is tautological about the value (it writes the constant
+and asserts equality with it), so the value anchor lives next to the cite.
 
-**Verify**: `cargo test -p brain obituary`, then `just all`.
+**Verify**: ~~`cargo test -p brain obituary`~~ — matches only 6 of the 9 relevant tests (the gate and
+find_name tests don't carry "obituary"); the same false-green class as T3-g2/T18. Fixed:
+`cargo test -p brain`, then `just all` (gate **787/0**).
 
-**Commit**: `task(T19): obituaries — print level kept, victim first, no UTF-8 slice panic`
+**Commit**: ~~one~~ — landed as **two** (both reviewers, T15 precedent): `87c212aeb` (bug fixes) +
+`8fdc1c2dd` (level gate), so a movement-baseline shift bisects to the gate, not the panic fix; plus
+polish `95b8193ad`. See tracker Deviations.
 
 ### Wave 7 — Small confirmed fixes (T20–T26)
 
@@ -1600,6 +1613,7 @@ Real, lower value, or needing a decision. Each was checked in the review.
 | T16-d | **Edge-vs-node blacklist refinement (nice-to-have).** The flat-wall branch blacklists the waypoint NODE. Verified safe (a blacklisted GOAL is a no-op in `path_inner`), but for an INTERMEDIATE node, blacklisting the specific EDGE (`prev → wp`, the pattern the fell-off-ledge branch uses at `:714`) is more surgical — it lets A* still reach `wp` via other incoming edges instead of excluding the node outright. | Not a safety issue (HIGH-1 refuted), purely routing quality. Needs `prev_in_path` recomputed (it is scoped inside the `dz > LEDGE_DZ` block). Its own commit. Reviewer: neckbeard |
 | T16-e | **`wall_blocked = Some(false)` conflates "trace clear" with "trace started inside solid geometry" (embedded bot).** The force-advance log field is `!t.startsolid && t.fraction < 0.9`, so `Some(false)` covers BOTH a genuinely clear path AND a startsolid (embedded) bot — indistinguishable in one field. T17's smoke logged `wall_blocked=Some(false)` on a force-advance and it is impossible to tell from the log which it was. The `nav.rs:763` comment was corrected to say "clear OR embedded" (T17 commit); the FIELD itself still cannot split them. | Give `wall_blocked` a third state (e.g. an enum `Clear \| Embedded \| Blocked`, or log `t.startsolid` alongside), so "did not replan because clear" is separable from "did not replan because embedded — which force-advances forever" (the latter is T16-b's embedded-bot replan concern). Nice-to-have interpretability, not a correctness bug. Reviewer: hoodie |
 | T16-f | **The flat-wall branch fires during combat-strafe and now abandons the chase.** `main.rs:471` calls `nav.update(pos, cm)` every tick, including while chasing/strafing — the opposite of the two `q3` keep-warm sites T16 held at `None` because "an orbit timeout during strafing is a normal combat state" (`nav.rs:577-583`). T17's smoke saw 12 wall-replans with 2143 shots fired, so a fraction are combat-strafe timeouts; each sets `goal_abandoned` → `clear_target()` + Roam (`main.rs:477-480`), dropping a chase that may be perfectly normal. | Decide whether the wall branch should be gated on a non-combat state (so a strafing bot keeps its target), or whether dropping the chase on a wall-blocked waypoint is acceptable. This is a behaviour change T16 introduced, surfaced by T17's live smoke — a genuine T18–T26 candidate, not a nice-to-have. Reviewer: neckbeard |
+| T18-i | **`sample_presence`'s O(enemies × known) scan + per-enemy `String` clone.** Filed in T18's Deviations as "for T19/T20" — T19's scope was obituary parsing and T20 is `main.rs`-only, so neither picked it up. Fix shape (T18 review, corrected at T19 by hoodie): an O(1) `player_nodes.contains_key(&name)` first-seen check retiring the `known_names.iter().any` scan — **the `player_nodes` insert/update must still happen EVERY frame**: it is the staleness refresh (`on_print`'s TTL gate is `frame - last_frame > PLAYER_NODE_TTL`), so a guard that skips the insert silently breaks staleness while every test that doesn't advance `frame` stays green. The clone retirement is the separate half (move-not-clone where borrowable); `known_names` stays a `Vec` for observation order. | **No task T20–T26 touches `observed.rs`** — if still open at T27, land it as its own micro-commit (behaviour-neutral by construction, band-safe) or hand it to the human. Reviewer: hoodie |
 
 ---
 

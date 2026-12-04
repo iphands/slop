@@ -191,7 +191,14 @@ read-only; only per-node edge weights breathe.
   an empty slot → `None`. **Obituary attribution was dead against a real server
   until Plan 75 T18 (N7) fixed the parse** — `known_names` never populated before
   that (as of 2026-12-04); T19/T20 build on this newly-reachable code. Self-death
-  via health, not the obituary (exact origin, no double-count).
+  via health, not the obituary (exact origin, no double-count). **Obituary wire shape
+  (T19)**: victim-FIRST — `client.c:586` `"%s %s %s%s\n"` (attacker), `:495`
+  `"%s %s.\n"` (env), `:608` `"%s died.\n"` (suicide) — all PRINT_MEDIUM
+  (`shared.h:194-197`); join/leave/limits are PRINT_HIGH and carry netnames, so
+  they must never be read as deaths. A colliding family exists —
+  PRINT_ALL/PRINT_DEVELOPER (`common.h:746-747`, `shared.h:203-204`), PRINT_ALERT
+  (`shared.h:205`) — the severity constants live in `q2proto/ops.rs` with a
+  value-pin test.
 - **Composes with Plan 07 T3** tactical dodge by construction: strategic (this)
   picks path/goal; tactical overrides a frame to dodge an imminent rocket.
 - **Verification**: `crates/brain/tests/heatmap_pipeline.rs` deterministically

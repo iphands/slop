@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 59% complete (16/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15, T16, T17, T18. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch; T9 measured — the band gate-form proposal is the human's call via T27)
+- Status: 63% complete (17/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch; T9 measured — the band gate-form proposal is the human's call via T27)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -56,7 +56,7 @@
 | 16 | T16: `nav.update(pos, cm)` in main/q3/xon (N8) | `brains/{main.rs,q3/mod.rs,xon/mod.rs}`, `nav.rs`, `tests/steer.rs` | **done** | Fixed 3 traversal sites (main:471, q3:287, xon:228); HELD 2 q3 combat "keep-warm" sites with comments — a deviation from the plan's "all five", so its Verify grep does NOT go to zero. Added `update()` doc + `cm_loaded`/`wall_blocked` force-advance log for T17 interpretability. Gate 780/0, +2 tests; mutations M3/M5 caught, M2 (startsolid guard) untestable in half_space. See Deviations. |
 | 17 | T17: Band + 5-min fleet smoke after routing fixes | Evidence | **done** | **live**, run 2026-12-04, server restored + verified two ways. Two labelled findings: **band** (runtester) effective **16/24**, 0 deferred, gate passes, +0.81σ — within noise, no regression, improvement not demonstrated; **smoke** (main brain) 0 panics/aborts, **T16 live: 12× `orbit-timeout: wall blocks waypoint`** over 11 distinct waypoints, 14/14 orbit-timeouts accounted. See Evidence T17 + Deviations. |
 | 18 | T18: Player names as `name\skin` (N7) | `brain/src/perception.rs`, `brain/src/observed.rs` | **done** | `player_name` parsed `CS_PLAYERSKINS` as a `\key\value\` infostring; the server writes `va("%s\\%s", netname, skin)` (`client.c:1870-1871`), so a real `"Killer\\male/grunt"` returned `None` and obituary attribution was **dead in production**. Fixed to split at the first backslash + `.filter(!is_empty)` (disconnect clears the slot to `""`, `:2039`); deleted the now-dead `infostring_value`. **A 4th edit hoodie caught as blocking:** `observed.rs`'s `enemy_skin_configstrings` fixture had the same invented format → confirmed empirically (one test FAILED, one went tautological) before fixing it. Test split into two by failure mode. Gate **781/0**. See Deviations + `pitfalls.md`. |
-| 19 | T19: Obituaries — level, victim first, UTF-8 (F10) | `brain/src/observed.rs`, `client/src/conn.rs`, `qbots/src/main.rs` | pending | |
+| 19 | T19: Obituaries — level, victim first, UTF-8 (F10) | `brain/src/observed.rs`, `client/src/conn.rs`, `qbots/src/main.rs` (+6 ripple files) | **done** | Three commits: `87c212aeb` victim-first `parse_obituary` (earliest known name is the victim only if it PREFIXES the text, else None — fails CLOSED on mod/color prefixes) + UTF-8-safe `find_name` (steps past the whole first char of a rejected match). `8fdc1c2dd` level gate: PRINT_LOW/MEDIUM/HIGH/CHAT in q2proto/ops.rs, `PrintMsg` buffer, `is_death_print`, gate-first `on_print(level, text, …)` — RED proved a PRINT_HIGH "Foe entered the game" (client.c:1749) false-attributed a full death bump (danger 1.0 vs 0.0). `95b8193ad` review polish: silent gate (level rides main.rs's `svc_print` debug! line), `known=?names`, q2proto value-pin test. 7 on_print test call sites carry the level (4 pre-existing updated, 3 new). Gate **787/0** (+6 tests). Plan's UTF-8 example `"éé x"` DISPROVEN — real panickers in Deviations. |
 | 20 | T20: Heatmap sees every hit (F22) | `qbots/src/main.rs` | pending | pure `health_event` |
 | 21 | T21: jev patrol give-up moves on (F27) | `brains/jev/policy.rs` | pending | also `on_stall` |
 | 22 | T22: Resets on death / map change (N15, N16) | `brain/src/traverse.rs`, brains, `jev/policy.rs` | pending | |
@@ -1013,3 +1013,58 @@ not the edge delta.
   (ii) T19 (obituaries) and T20 (heatmap) now build on code that is reachable from the wire for the
   first time — `distilled.md`'s PVS-honesty bullet says so. The `Some("")`-vs-`None` distinction is
   cache hygiene, not attribution safety: `parse_obituary`/`find_name` already skip empty names.
+- **2026-12-04, T19 — the plan's UTF-8 example does not panic; the real inputs do.** The plan's Tests
+  line said `find_name("éé x", "é")` "panics today". Empirically false (throwaway rustc probe):
+  `"éé x"`'s first match is ACCEPTED at a word boundary (start=0, `after_ok` sees `0xC3`, not a
+  name char) → `Some(0)`, no panic. The inputs that actually panicked (verified; message "start byte
+  index 2 is not a char boundary; it is inside 'é'"): `"né x"`/`"é"` and `"né é x"`/`"é"` — there the
+  first match is REJECTED after an ASCII name-char, then `from = start + 1` lands mid-`é`. Tests use
+  the real inputs; the plan's Tests/Verify/Commit lines are revised in the plan.
+- **2026-12-04, T19 — ripple: 9 files, not the plan's 3.** `drain_prints` has a THIRD caller the plan
+  never mentioned — `scenario.rs:653` (kick-reason extraction) — plus `q2proto/{ops,lib}.rs` (the
+  PRINT_* constants + re-export), `client/src/lib.rs` (PrintMsg), `client/src/parse.rs` (value-pin
+  test), `brain/src/lib.rs` (is_death_print re-export), and 4 pre-existing test call sites. The
+  kick-reason log stays a clean `Option<String>` via `.pop().map(|p| p.text)` (neckbeard: `.pop()`
+  says what `.into_iter().next_back()` means).
+- **2026-12-04, T19 — TWO commits, not the plan's one** (both reviewers, T15 precedent): bug fixes
+  (`87c212aeb`) land first so the next observation session measures fixed attribution; the level gate
+  (`8fdc1c2dd`) is the commit that can move the movement baseline (fewer prints attributed ⇒ fewer
+  danger bumps ⇒ different routing), so a band shift bisects to the gate, not the panic fix. Plus
+  review polish (`95b8193ad`).
+- **2026-12-04, T19 — PRINT_* home: q2proto/ops.rs over client::parse.** Reviewer split: neckbeard
+  (AGENTS.md puts wire constants in q2proto; ops.rs holds PROTOCOL_VERSION/CM_*) vs hoodie (next to
+  `SvcEvent::Print`, where the level is decoded). Sided q2proto — and neckbeard's final verify added
+  the deciding fact: a SECOND, colliding PRINT family exists (PRINT_ALL/PRINT_DEVELOPER at
+  `common.h:746-747` + `shared.h:203-204`, PRINT_ALERT at `shared.h:205`) with overlapping values;
+  the ops.rs module note ("live in
+  `shared.h`, not `common.h`") + the `print_levels_match_shared_h` value-pin test preempt the
+  confusion. Hoodie's preference recorded here. `PRINT_LOW`/`PRINT_CHAT` are re-exported but unused
+  in-tree — correct for a wire-constants module (`pub const` draws no dead-code warning).
+- **2026-12-04, T19 — `on_print` stays positional `(level, text, our_name, frame)`** with the
+  `PrintMsg { level, text }` struct as the BUFFER (hoodie's Q5 struct reconciled with hoodie's own
+  positional test example). Neckbeard's note on the failure mode: transposing `text`/`our_name` is
+  SILENT — the victim resolves to *self* and the early return looks like correct behavior — so the
+  doc warning at the signature is the only guard; both runtime call sites verified right.
+- **2026-12-04, T19 — `classify_env_death` deliberately NOT level-gated** (neckbeard's MED, his
+  documented option). Comment at the main.rs loop: exact-match vanilla strings + closed table, and
+  `env_suicides` feeds stats/report lines only (verified: stats.rs + supervisor.rs, no routing).
+  Vanilla chat residual CHECKED, not assumed: say broadcasts are `"<netname>: <text>\n"`
+  (`g_cmds.c:1216` format, `:1244` appends `"\n"`, `:1248` PRINT_CHAT broadcast). The load-bearing
+  fact is that the leftover `": "` contaminates the remainder for EVERY netname — the classifier's
+  table is six BARE strings, so a remainder carrying `": "` cannot equal one. (neckbeard's
+  correction: the first wording said the space-strip "always fails on `\": \"`", which is not
+  universal — a netname ending in a space changes WHICH strip fires; the contamination invariant
+  holds regardless.) The residual is also NARROWER than "a mod's say format": `classify_env_death`
+  is called with OUR OWN name, so only a line prefixing our netname is even a candidate — a mod
+  would have to drop the colon AND start with our netname AND leave a remainder exactly matching a
+  table string (unverified; stats-only, no routing).
+- **2026-12-04, T19 — review polish (`95b8193ad`): the gate's debug! was the volume problem.** Both
+  reviewers independently worried about debug volume; neckbeard's final analysis inverted the draft's
+  — the no-victim path is LOW volume (self/unobserved/stale return silently AFTER parse), while the
+  GATE fired on every non-MEDIUM print, and vanilla PRINT_HIGH is not rare (join/leave, limits, ~30
+  `gi.cprintf(ent, PRINT_HIGH, …)` sites in g_cmds.c, ×24 bots) — on top of duplicating main.rs's
+  per-print `svc_print` debug! text. The gate is now SILENT; the level rides main.rs's line instead.
+  The no-victim debug! gained `known = ?names` (splits "we know nobody" — the common PVS case — from
+  "nothing prefixed" — the rare F10 case; they logged identically). Deferred as scope creep (both
+  reviewers agree): a reason-enum out of `parse_obituary`, and per-level print counters on the
+  snapshot.
