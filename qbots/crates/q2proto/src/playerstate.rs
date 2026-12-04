@@ -139,6 +139,13 @@ impl PlayerState {
         }
 
         let statbits = r.read_i32()? as u32;
+        // `cl_parse.c:670-679` — the bound is `MAX_STATS`, the *protocol* constant, not
+        // `stats.len()`: one `MSG_ReadShort` per set bit of the 32-bit mask. Deriving it
+        // from the array (the `iter_mut().enumerate()` rewrite clippy suggests) would let
+        // a future reshape of `stats` silently change how many shorts are consumed off the
+        // wire — a desync that surfaces as garbage many frames later, not a compile error.
+        // Keep the transcription; allow the lint.
+        #[allow(clippy::needless_range_loop)]
         for i in 0..MAX_STATS {
             if statbits & (1u32 << i) != 0 {
                 s.stats[i] = r.read_i16()?;
