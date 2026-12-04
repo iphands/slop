@@ -203,18 +203,43 @@ pub fn tick(conn: &mut Connection, dir: &Path) -> Result<TickReport> {
             }
         }
 
-        for line in std::str::from_utf8(lines)
-            .unwrap_or_default()
-            .split_inclusive('\n')
-        {
-            let line = line.trim_end_matches(['\n', '\r']);
-            if line.is_empty() {
-                continue;
+        // Decode PER LINE, not per chunk: `from_utf8` over the whole buffer is
+        // all-or-nothing, so one invalid byte would discard every good line in
+        // the chunk (up to READ_CAP bytes) while the checkpoint still advanced
+        // past them — silent, untraceable loss. A bad line now costs exactly one
+        // parse error, the same accounting a malformed-but-valid-UTF-8 line gets.
+        // (Note: parse_errors therefore mixes byte-level decode failures with
+        // field-level parse failures; that conflation is deliberate.)
+        let mut line_off = start as usize;
+        for raw_with_nl in lines.split_inclusive(|&b| b == b'\n') {
+            let n = raw_with_nl.len();
+            // [u8] has no stable trim_end_matches; trim the line terminator by hand.
+            let mut end = n;
+            while end > 0 && matches!(raw_with_nl[end - 1], b'\n' | b'\r') {
+                end -= 1;
             }
-            match parse_line(line) {
-                Ok(ev) => batch.add(&ev),
-                Err(_) => batch.add_parse_error(),
+            let raw = &raw_with_nl[..end];
+            if !raw.is_empty() {
+                let line = match std::str::from_utf8(raw) {
+                    Ok(l) => l,
+                    Err(_) => {
+                        // Locate the loss: "N parse errors" without an offset is
+                        // the difference between a fixable log and a mystery.
+                        tracing::warn!(
+                            file = %filename, offset = line_off,
+                            "line is not valid UTF-8; skipped and counted"
+                        );
+                        batch.add_parse_error();
+                        line_off += n;
+                        continue;
+                    }
+                };
+                match parse_line(line) {
+                    Ok(ev) => batch.add(&ev),
+                    Err(_) => batch.add_parse_error(),
+                }
             }
+            line_off += n;
         }
 
         checkpoints.push(Checkpoint {
@@ -528,6 +553,36 @@ mod tests {
             cp.offset as usize,
             content.len(),
             "bad bytes still consumed"
+        );
+    }
+
+    #[test]
+    fn one_invalid_utf8_byte_does_not_discard_the_whole_chunk() {
+        // Regression: from_utf8 over the whole buffer is all-or-nothing, so one
+        // bad byte used to drop every good line in the chunk while the offset
+        // still advanced past them. Written as raw bytes because write_log's
+        // &str helper cannot hold invalid UTF-8.
+        let d = tempfile::tempdir().unwrap();
+        let good1 = line("/debian/pool/a/x_1_all.deb", 100, "HIT");
+        let good2 = line("/debian/pool/a/y_1_all.deb", 50, "HIT");
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(good1.as_bytes());
+        bytes.extend_from_slice(b"\xff\xfe garbage \xc3\x28\n"); // invalid UTF-8
+        bytes.extend_from_slice(good2.as_bytes());
+        let p = d.path().join("access-2026-07-18.log");
+        std::fs::File::create(&p).unwrap().write_all(&bytes).unwrap();
+
+        let mut c = db_conn();
+        let r = tick(&mut c, d.path()).unwrap();
+        assert_eq!(r.lines, 2, "the good lines around the bad one survive");
+        assert_eq!(r.parse_errors, 1, "the bad line is counted, not silent");
+        let cp = db::checkpoint_by_name(&c, "access-2026-07-18.log")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cp.offset as usize,
+            bytes.len(),
+            "the corrupt line is consumed, not retried forever"
         );
     }
 
