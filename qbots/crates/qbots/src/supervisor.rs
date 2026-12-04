@@ -108,7 +108,13 @@ fn build_map_nav(cfg: &Config, map: &str) -> Option<MapNav> {
         edges = built.graph.edge_count(),
         largest = built.largest.len(),
         seeded = built.seeded,
-        jump_edges = built.added_jumps,
+        // Plan 75 T8: this field used to be logged as `jump_edges`, which collides with
+        // the `jump_edges` key in `generate-map-cache`'s ROW/cached lines — where it means
+        // `NavGraph::jump_edge_count()`, the three-pass total. Same name, two measures:
+        // grepping old logs for `jump_edges` silently returns detect-alone numbers.
+        // `added_jumps` is `detect_jump_edges` alone and reads 0 on the cache-load path
+        // (build.rs hardcodes it there), because the supervisor loads from cache.
+        added_jumps = built.added_jumps,
         ms = t0.elapsed().as_millis() as u64,
         "nav graph ready"
     );

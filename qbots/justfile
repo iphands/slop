@@ -36,11 +36,20 @@ build:
 # copied in. "no maps matched the glob pattern" means the configured baseq2 has neither
 # loose `maps/*.bsp` nor a pak containing them.
 #
-# The "cached" line carries the whole measurement table (nodes, edges, jump_edges,
-# added_jumps, in_largest, total_spawns, spacing), so:
-#     just mapcache 2>&1 | grep ' cached'
-# is the per-map report. Note `edges` counts DIRECTED adjacency entries while
-# `jump_edges` counts UNDIRECTED pairs from three passes — they are not comparable.
+# The measurement table is the sorted ROW list at the end of the run, so:
+#     just mapcache 2>&1 | grep 'ROW '
+# is the per-map report (nodes, edges, jump_edges, added_jumps, in_largest/total_spawns,
+# spacing). Use `ROW`, not `' cached'` — the latter also matches the --allow-failures
+# summary line "{ok} cached, {err} failed".
+#
+# Three caveats. `edges` sums the adjacency vectors (DIRECTED entries) and the jump
+# passes push into it too. `jump_edges` is the count of DISTINCT KEYS in a HashSet whose
+# insert sites are not canonicalised — `(a,b)` in some passes, `(hi,lo)` in others — so it
+# is NOT a count of undirected pairs and must not be ratioed against `edges`. `added_jumps`
+# is `detect_jump_edges` alone, before the bridge and rescue passes, so it is always
+# <= `jump_edges`. And a ROW only proves the map CACHED: under --allow-failures a
+# partially-connected graph is still written, so the connectivity evidence is the
+# in_largest/total_spawns column, never the exit code.
 mapcache spacing="24" map="q2dm*":
     cargo run -p qbots --release -- generate-map-cache --map '{{map}}' --spacing {{spacing}} --allow-failures
 

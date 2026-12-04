@@ -2186,13 +2186,17 @@ fn nav_debug(cfg: &Config, map: &str, pairs: usize) -> ExitCode {
         map,
         nodes = built.graph.node_count(),
         edges = built.graph.edge_count(),
-        // Plan 75 T8. Two things this field is NOT, both of which invite a wrong reading:
+        // Plan 75 T8. Three things this field is NOT, each of which invites a wrong reading:
         //  1. It is not a subset of `edges`, and the two are not in the same units.
         //     `edge_count()` sums the adjacency vectors — DIRECTED entries — while
-        //     `jump_edge_count()` is the length of a `HashSet<(usize, usize)>` of UNDIRECTED
-        //     pairs, and a jump pair can also be present in `adj` as a walk/stair edge. Do not
+        //     `jump_edge_count()` is the length of a `HashSet<(usize, usize)>`. Do not
         //     expect `jump_edges <= edges` to mean anything.
-        //  2. It is not "what `detect_jump_edges` produced". Jump edges come from THREE passes
+        //  2. It is NOT a count of undirected pairs. The insert sites are not canonicalised:
+        //     `detect_jump_edges` and `rescue_stranded_spawns` insert `(a, b)` / `(from, to)`
+        //     while `bridge_components_via_jump` and the rescue path insert `(hi, lo)`. One
+        //     pair can therefore occupy two keys, and `edge_kind` looks `jump_yaws` up by
+        //     exact key — so orientation is functional, not cosmetic. (Filed separately.)
+        //  3. It is not "what `detect_jump_edges` produced". Jump edges come from THREE passes
         //     (`detect_jump_edges`, then `bridge_components_via_jump`, then
         //     `rescue_stranded_spawns` — the latter two insert into the same set), so this is a
         //     graph-state total. Disabling one pass is not a walk-only baseline.
@@ -2459,6 +2463,12 @@ fn generate_map_cache(
     // (map, reason) for every map that did NOT cache — printed in the end summary so a
     // batch failure names exactly which maps broke and why.
     let failures: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    // Plan 75 T8: one row per successfully-cached map, printed SORTED at the end.
+    // The per-map "cached" lines above are emitted from `n_jobs` concurrent threads over
+    // chunks assigned `i % n_jobs`, so their ORDER is nondeterministic run-to-run — two
+    // runs over identical graphs diff as a reshuffle. This list is what makes the table
+    // diffable across cache versions.
+    let rows: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
     // Parallel over maps using a thread pool sized by --jobs.
     std::thread::scope(|scope| {
@@ -2480,6 +2490,7 @@ fn generate_map_cache(
             let succeeded = &succeeded;
             let failed = &failed;
             let failures = &failures;
+            let rows = &rows;
             let baseq2 = cfg.paths.baseq2.clone();
             let out_path = out_path.to_path_buf();
             handles.push(scope.spawn(move || {
@@ -2529,19 +2540,27 @@ fn generate_map_cache(
                     match world::save_mapcache(&cache_path, &built.graph, &fp) {
                         Ok(()) => {
                             // Plan 75 T8: the counts belong on the line that WRITES the
-                            // artifact. `nav-debug` builds from the BSP at a hardcoded
-                            // spacing and never reads the cache, so a table sourced from it
-                            // describes a different path than the one that produced
-                            // `<map>.qnav`. With these keys, `just mapcache 2>&1 | grep
-                            // ' cached'` IS the measurement table — self-describing,
-                            // sortable, diffable across cache versions.
+                            // artifact. `nav-debug` calls `generate_map_nav` directly and
+                            // never reads or writes the cache, so it measures the code;
+                            // this line measures the artifact. The two agree in practice
+                            // (`GRID_SPACING` == the justfile's default 24, and on all
+                            // eight q2dm maps they report identical nodes/edges), but the
+                            // artifact's own line is the one worth trusting.
                             //
-                            // `edges` is DIRECTED adjacency entries; `jump_edges` is
-                            // UNDIRECTED pairs from three passes (detect + bridge + rescue),
-                            // so neither is a subset of the other and they must not be
-                            // compared. `added_jumps` is `detect_jump_edges` alone and is 0
-                            // on the cache-load path — logged here only so the measure behind
-                            // any historical number is identifiable.
+                            // These are three DIFFERENT measures — never ratio them:
+                            //  - `edges` sums the adjacency vectors: DIRECTED entries. The
+                            //    bridge and rescue passes push into `adj` as well, so this
+                            //    is not independent of the jump change.
+                            //  - `jump_edges` is `jump_edges.len()`: the number of DISTINCT
+                            //    KEYS in the set, NOT a count of undirected pairs. The
+                            //    insert sites are not canonicalised — detect and rescue
+                            //    insert `(a, b)`, bridge and rescue insert `(hi, lo)` — so
+                            //    one pair can occupy two keys.
+                            //  - `added_jumps` is `detect_jump_edges` alone, before the
+                            //    bridge and rescue passes, so it is always <= `jump_edges`.
+                            //    (It reads 0 on the cache-load path, which never emits this
+                            //    line — a 0 here means the build produced no detect-pass
+                            //    jumps, not that the graph was loaded.)
                             tracing::info!(
                                 map,
                                 ms = t0.elapsed().as_millis() as u64,
@@ -2556,6 +2575,19 @@ fn generate_map_cache(
                                 "cached"
                             );
                             succeeded.fetch_add(1, Ordering::Relaxed);
+                            rows.lock().unwrap().push((
+                                map.clone(),
+                                format!(
+                                    "nodes={} edges={} jump_edges={} added_jumps={} in_largest={}/{} spacing={}",
+                                    built.graph.node_count(),
+                                    built.graph.edge_count(),
+                                    built.graph.jump_edge_count(),
+                                    built.added_jumps,
+                                    built.in_largest,
+                                    built.total_spawns,
+                                    spacing
+                                ),
+                            ));
                         }
                         Err(e) => {
                             tracing::error!(map, "save failed: {e}");
@@ -2583,6 +2615,22 @@ fn generate_map_cache(
     // Name every failed map + reason so a batch failure is actionable, not a bare count.
     for (map, reason) in &failures {
         tracing::warn!(map = %map, "FAILED: {reason}");
+    }
+    // Plan 75 T8: the measurement table, in a deterministic order. `grep 'ROW '` is the
+    // whole table and is the anchor to use — NOT `grep ' cached'`, which also matches the
+    // `--allow-failures` summary line "{ok} cached, {err} failed" below.
+    //
+    // Two caveats on this list:
+    //  - Plain `sort()` on the map name orders `q2dm10` before `q2dm2`. Harmless at eight
+    //    maps; wrong for a wider glob, so sort by a numeric key if that ever matters.
+    //  - A row only proves the map CACHED. Under `--allow-failures` a partially-connected
+    //    graph is still written and still logged (main.rs warns, then proceeds), so the
+    //    connectivity evidence is the `in_largest`/`total_spawns` column, never the exit
+    //    code and never the `ok` count.
+    let mut rows = rows.into_inner().unwrap();
+    rows.sort();
+    for (map, row) in &rows {
+        tracing::info!(map = %map, "ROW {row}");
     }
 
     // Exit semantics: by default any failure is non-zero (CI / single-map strictness). With
