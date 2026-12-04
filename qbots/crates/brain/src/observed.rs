@@ -490,6 +490,17 @@ mod tests {
         let view = view_with_enemy_at(Vec3::new(200.0, 0.0, 0.0));
         let mut obs = HeatmapObserver::new(tiny_graph(), "me");
         obs.sample_presence(&view, &cs, 0.1, 100);
+        // Positive control: `on_print` has four early-returns and the assertion
+        // below checks one ZERO, so it passes for ANY of them — including name
+        // resolution silently breaking again, the exact silent tautology T18
+        // caught in this very fixture. Pin the cause: the fixture must resolve
+        // "Foe" into the node cache `on_print` consults, or the zero below proves
+        // nothing about staleness. (Asserting a positive outcome over a zero one
+        // is the rule `pitfalls.md` records — this test obeys it now.)
+        assert!(
+            obs.player_nodes.contains_key("Foe"),
+            "fixture must resolve 'Foe' or the staleness assertion proves nothing"
+        );
         // A death reported long after we last saw Foe → too stale to trust.
         obs.on_print("Foe was railed by bot2", "me", 100 + PLAYER_NODE_TTL + 1);
         assert_eq!(

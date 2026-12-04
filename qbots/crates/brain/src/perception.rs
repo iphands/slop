@@ -1271,13 +1271,25 @@ mod tests {
 
     #[test]
     fn player_name_rejects_out_of_range_entity_numbers() {
+        // 0 and -1 would compute `(entity_number - 1) as usize` as usize::MAX /
+        // underflow without the guard, so they fail loudly in debug — they pin the
+        // guard. A fresh table has no slots, so in-range entity 1 is unset → None
+        // via the table boundary.
         let cs = ConfigStrings::default();
-        // entity_number is 1-based; 0, -1 and > MAX_CLIENTS are not clients.
         assert_eq!(player_name(&cs, 0), None);
         assert_eq!(player_name(&cs, -1), None);
-        assert_eq!(player_name(&cs, MAX_CLIENTS as i32 + 1), None);
-        // A fresh table has no slots, so even an in-range entity 1 is unset → None.
         assert_eq!(player_name(&cs, 1), None);
+
+        // MAX_CLIENTS+1 is the ONE out-of-range entity that computes a FINITE index
+        // (CS_PLAYERSKINS + MAX_CLIENTS = 1568, within MAX_CONFIGSTRINGS = 2080), so
+        // against an empty table it returns None via the table boundary WITH OR
+        // WITHOUT the guard — it would not pin the guard. Populate that exact slot:
+        // with the guard → None; without → Some("Corpse"). Now the case exercises
+        // the guard, not the table size. (1568 is also CS_GENERAL's index on a real
+        // server, but this is a test-local table — only the index arithmetic matters.)
+        let mut cs2 = ConfigStrings::default();
+        cs2.set(CS_PLAYERSKINS + MAX_CLIENTS, "Corpse\\male/grunt");
+        assert_eq!(player_name(&cs2, MAX_CLIENTS as i32 + 1), None);
     }
 
     /// A corpse is a body-queue entity (number > maxclients) carrying the dead player's
