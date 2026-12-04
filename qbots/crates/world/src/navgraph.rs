@@ -380,6 +380,17 @@ impl NavGraph {
         self.adj.iter().map(|e| e.len()).sum()
     }
 
+    /// Number of jump edges in the graph, whether it was generated live or loaded from cache.
+    ///
+    /// Reach for this rather than a build pass's return value when you want "how many jump edges
+    /// does this map have". `detect_jump_edges`' `usize` counts only what *that pass* added, and
+    /// the cache-hit branch of `cached_map_nav` hardcodes it to 0 (the graph arrives already
+    /// built), so that return value reads 0 for every production load. `jump_edges` is serialized
+    /// and restored by `from_raw_with_jumps`, so this is correct on both paths.
+    pub fn jump_edge_count(&self) -> usize {
+        self.jump_edges.len()
+    }
+
     /// Classify every undirected edge for the prune, in PARALLEL (the trace work). Order
     /// is preserved (`flat_map_iter` over ascending node indices, then adjacency order), so
     /// the output equals the sequential classifier — see `classify_prune_edges_seq` and the
@@ -1641,6 +1652,36 @@ impl NavGraph {
         let per_node: Vec<Vec<(usize, f32, f32)>> = (0..n)
             .into_par_iter()
             .map(|a| {
+                // Plan 75 T6: a submerged node is not a valid launch point, so it is skipped
+                // entirely rather than probed. Two independent reasons:
+                //   1. the floor offset is wrong for it — swim nodes are sampled against
+                //      `SWIM_HULL_MINS[2] == -12.0`, not `HULL_MINS[2] == -24.0`;
+                //   2. `floor_z` below is not a floor at all. `deadly.rs`'s header states it:
+                //      "MASK_SOLID traces pass straight through liquids and stop on the solid
+                //      *bed* beneath a pool", so a submerged probe measures the pool BOTTOM.
+                //      `landing_strip_deadly` would then be checking a strip 24 u *inside* the
+                //      water and pass, typing the result Jump — and `edge_kind` consults
+                //      `jump_yaws` before `swim_edges`, so the brain is told to jump where it
+                //      should swim.
+                // **The discriminator is the OFFSET, not the node kind.** Dry nodes
+                // (`floor_waypoints_multi` → `floor_z + 24.0`), teleporter nodes (`ground_node`
+                // → `tr.endpos[2] + 24.0`) and lift nodes (`add_lift`, whose own comment says
+                // "Nav node = player origin = floor_surface_z + 24 (hull_mins.z = -24)") all use
+                // the same +24 convention, so the floor-to-floor fix below is exact for them and
+                // they must NOT be skipped here. Do not "skip the special kinds" uniformly.
+                // Dry and water sets are disjoint by construction: `floor_waypoints_multi`
+                // already rejects any dry candidate with `point_contents(&wp) & MASK_WATER != 0`,
+                // so this cannot clip a dry node standing beside a pool.
+                //
+                // **This filters the LAUNCH end only.** A dry node may still LAND on a water
+                // node: the probe traces through liquid to the pool bed, `landing` sits 24 u
+                // above that bed (often still submerged), `nearest()` returns the tagged swim
+                // node, and `edge_kind` still types the result Jump. That is arguably correct —
+                // you can fall into a pool and then swim — but it is deliberate, not an oversight.
+                // Filed as Plan 75 T6-y; revisit if telemetry shows bots wedging at pool edges.
+                if graph.is_water_node(a) {
+                    return Vec::new();
+                }
                 let an = graph.nodes[a];
                 let mut found: Vec<(usize, f32, f32)> = Vec::new();
                 for (dx, dy) in DIRS {
@@ -1654,17 +1695,38 @@ impl NavGraph {
                         continue; // no floor below
                     }
                     let floor_z = down.endpos[2];
-                    let drop = an[2] - floor_z;
+                    // Plan 75 T6: measure FLOOR to FLOOR. A node origin sits `-HULL_MINS[2]`
+                    // (= 24) above the floor it stands on, so measuring from the origin made
+                    // level ground read a 24 u drop — inside `STEP..=MAX_FALL` (18..=256) — and
+                    // emit a spurious jump edge on every flat tile.
+                    //
+                    // RESIDUAL, filed as Plan 75 T6-x and left deliberately: not every dry
+                    // origin is exactly `floor + 24`. `floor_waypoints_multi` has a hull-rest
+                    // fallback (`hull_rest_z`) for nodes whose 32x32 hull rests ABOVE the
+                    // point-trace floor in a groove — V-grooves, 45° channel beds, base64's
+                    // drain duct — searching up to `HULL_REST_MAX = 40.0`. Since `40 > STEP (18)`,
+                    // a groove node resting >= 18 u above its point floor still reads a positive
+                    // drop and still emits an edge after this fix. Arguably correct (a bot
+                    // resting 40 u above a groove bottom CAN drop), but it is a known gap rather
+                    // than an oversight. The exact fix would trace the node's OWN column for its
+                    // floor — one extra trace against the 8 already done — and measure
+                    // `own_floor - floor_z`.
+                    let drop = (an[2] + HULL_MINS[2]) - floor_z;
                     if !(STEP..=MAX_FALL).contains(&drop) {
                         continue; // not a meaningful downward ledge
                     }
                     // The probe's MASK_SOLID floor may be a lava BED, and the bot lands
                     // at the probe point (launch_yaw aims there) skidding onward — reject
                     // ledge drops whose landing strip is deadly (Plan 50 E3).
-                    if landing_strip_deadly(cm, [px, py, floor_z + 24.0], [dx, dy]) {
+                    //
+                    // Bound once: a bot lands at ORIGIN level, not hull-foot level, so this is
+                    // the same `-HULL_MINS[2]` (= +24) the drop measurement above inverts. Two
+                    // separate expressions could drift apart if the hull ever changed.
+                    let origin_z = floor_z - HULL_MINS[2];
+                    if landing_strip_deadly(cm, [px, py, origin_z], [dx, dy]) {
                         continue;
                     }
-                    let landing = [px, py, floor_z + 24.0];
+                    let landing = [px, py, origin_z];
                     let Some(b) = graph.nearest(&landing) else {
                         continue;
                     };
@@ -2665,6 +2727,142 @@ mod tests {
         // No symmetric walk edge should exist (only a one-way jump down).
         // Walk edge A→B: if present, would be walk. Jump edge is in jump_edges set.
         // We just verify edge_kind for the pair we added.
+    }
+
+    /// Plan 75 T6: on LEVEL ground the old `drop = an[2] - floor_z` measured from the node
+    /// ORIGIN, and origins are sampled 24 u above their floor (`floor_z + 24.0`, where
+    /// `floor_waypoints_multi` places them). 24 sits inside `STEP..=MAX_FALL` (18..=256), so
+    /// every flat tile produced a spurious jump edge. Floor to floor, the same ground reads 0.
+    ///
+    /// This is the RED test for T6: it must report a NON-ZERO `added` before the fix. A test
+    /// that returned 0 both ways would prove nothing, so the count is the assertion.
+    #[test]
+    fn detect_jump_edges_flat_floor_adds_none() {
+        // half_space([0,0,1], 0): t = p.z - 0 = p.z; front (z>0) = EMPTY, back (z<0) = SOLID.
+        // A floor surface at z=0 for all x,y — perfectly level, no ledge anywhere.
+        let cm = CollisionModel::half_space([0.0, 0.0, 1.0], 0.0);
+        // Nodes ON that floor, at the sampling convention z = floor_z + 24.0 = 24. Four
+        // collinear nodes 96 u apart == JUMP_SPACING(64) * 1.5 == probe_dist, so every
+        // neighbour pair is exactly one probe apart. The claim under test is not "one pair is
+        // clean" but "*every* flat tile emitted an edge" — a single pair would let a fix that
+        // only special-cased the first tile pass. The other 7 directions per node either land
+        // on empty space whose nearest node is `a` itself (skipped) or exceed the STEP * 2
+        // horizontal gate; the diagonals land ~74 u from the nearer node, past 36.
+        let mut g = NavGraph::from_raw(
+            vec![
+                [0.0, 0.0, 24.0],   // 0
+                [96.0, 0.0, 24.0],  // 1 — one probe from 0
+                [192.0, 0.0, 24.0], // 2 — one probe from 1
+                [288.0, 0.0, 24.0], // 3 — one probe from 2
+            ],
+            vec![vec![], vec![], vec![], vec![]],
+        );
+        let added = g.detect_jump_edges(&cm, 64.0);
+        assert_eq!(
+            added, 0,
+            "level ground must yield no jump edges; the old origin-relative drop read \
+             24 and passed STEP=18, so anything >0 here is the T6 bug"
+        );
+    }
+
+    /// Plan 75 T6: a submerged node is never used as a jump launch point.
+    ///
+    /// Deliberately the SAME geometry as `detect_jump_edges_adds_ledge_drop` — which passes
+    /// today by yielding ≥1 edge — so the water mark on node 0 is the only difference. That is
+    /// what makes this test pin the skip rather than re-assert the geometry: if the skip were
+    /// absent the pair below is proven to produce an edge, so this fails.
+    ///
+    /// The synthetic model has no liquid volume, so this pins the *skip* and not the submerged
+    /// geometry that motivates it. The motivation is real-world: `deadly.rs` records that
+    /// MASK_SOLID traces "pass straight through liquids and stop on the solid *bed*", so a
+    /// submerged node's `floor_z` is a pool bottom and `edge_kind` would type the result Jump
+    /// (it consults `jump_yaws` before `swim_edges`) — telling the brain to jump where it
+    /// should swim.
+    #[test]
+    fn detect_jump_edges_skips_water_nodes() {
+        let cm = CollisionModel::half_space([0.0, 0.0, 1.0], 0.0);
+        let mut g = NavGraph::from_raw(
+            vec![
+                [0.0, 0.0, 100.0], // 0: A — ledge, but SUBMERGED
+                [96.0, 0.0, 24.0], // 1: B — floor below
+            ],
+            // B already walks to A. Without this, B probes -X at A and (under a reverted drop
+            // formula) emits the symmetric edge, so the test would fail for a reason its message
+            // does not describe. With it, the `adj[a]` already-has-edge gate suppresses that
+            // regardless of the drop formula, leaving `added == 0` to mean exactly one thing:
+            // the water skip fired. Level-ground neighbours do have walk edges in production,
+            // so this is also the more faithful fixture.
+            vec![vec![], vec![(0, 1.0)]],
+        );
+        g.water_nodes.insert(0);
+        assert!(g.is_water_node(0));
+        let added = g.detect_jump_edges(&cm, 64.0);
+        assert_eq!(
+            added, 0,
+            "a water node must not launch a jump edge; the same geometry unmarked yields ≥1 \
+             (see detect_jump_edges_adds_ledge_drop)"
+        );
+    }
+
+    /// Plan 75 T6: the water skip is on the LAUNCH point only. A dry node may still land in
+    /// water — falling into a pool is legal, and the swim edges take over on arrival.
+    ///
+    /// This exists because the skip's comment claims dry and water sets are disjoint "by
+    /// construction", which is a statement about `floor_waypoints_multi`. Nothing enforces it on
+    /// a synthetic graph, so without this test an over-broad future fix (skipping water at BOTH
+    /// ends, or filtering the landing) would pass every other test in the file.
+    #[test]
+    fn detect_jump_edges_dry_node_may_land_on_water() {
+        let cm = CollisionModel::half_space([0.0, 0.0, 1.0], 0.0);
+        let mut g = NavGraph::from_raw(
+            vec![[0.0, 0.0, 100.0], [96.0, 0.0, 24.0]],
+            vec![vec![], vec![]],
+        );
+        g.water_nodes.insert(1); // the LANDING node is submerged; the launcher is not
+        let added = g.detect_jump_edges(&cm, 64.0);
+        assert!(
+            added >= 1,
+            "skipping water LAUNCH points must not suppress edges INTO water — that is a \
+             deliberate boundary (Plan 75 T6-y), not a gap"
+        );
+    }
+
+    /// Plan 75 T6 residual (filed as T6-x): a HULL-REST node still reads a positive drop after
+    /// the floor-to-floor fix, because not every dry origin is exactly `floor + 24`.
+    ///
+    /// **This is a KNOWN GAP, not desired behaviour**, and the test does NOT track the
+    /// generator's constant. `HULL_REST_MAX` below is an independent literal: this test builds
+    /// nodes with `from_raw` and never calls `floor_waypoints_multi`/`hull_rest_z`, so moving
+    /// the generator's `HULL_REST_MAX` 40→20 leaves this test passing untouched (20 is still
+    /// above `STEP`). Do not read it as drift detection between the two.
+    ///
+    /// What it actually pins: the `STEP..=MAX_FALL` gate boundary, and the existence of the
+    /// T6-x residual — it fails when `STEP` or `MAX_FALL` moves, or when T6-x makes the drop
+    /// exact by tracing the node's own column. It passes before AND after T6, so its value is
+    /// the boundary pin, not proof of the fix.
+    #[test]
+    fn detect_jump_edges_hull_rest_node_still_jumps() {
+        // An independent literal standing in for the generator's HULL_REST_MAX (40.0), used
+        // only to place a node above the STEP boundary. See the doc comment: this does NOT
+        // detect the generator's constant moving.
+        const HULL_REST_MAX: f32 = 40.0;
+        let cm = CollisionModel::half_space([0.0, 0.0, 1.0], 0.0);
+        // A rests HULL_REST_MAX above the flat-floor origin → feet HULL_REST_MAX above floor.
+        // 40 > STEP (18) → drop 40 is inside STEP..=MAX_FALL → edge still emitted.
+        let mut g = NavGraph::from_raw(
+            vec![
+                [0.0, 0.0, 24.0 + HULL_REST_MAX], // 0: A — hull-rest node
+                [96.0, 0.0, 24.0],                // 1: B — floor below
+            ],
+            vec![vec![], vec![]],
+        );
+        let added = g.detect_jump_edges(&cm, 64.0);
+        assert!(
+            added >= 1,
+            "residual: a hull-rest node resting {HULL_REST_MAX}u above its point floor still \
+             yields a jump edge (HULL_REST_MAX 40 > STEP 18). If this fails, either the \
+             constants moved or T6-x made the drop exact — update the T6-x follow-up."
+        );
     }
 
     /// Plan 52: the floor probe samples a V-groove duct via the hull-rest fallback —

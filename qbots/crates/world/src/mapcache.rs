@@ -87,7 +87,18 @@ const MAGIC: &[u8; 7] = b"QBNAVC2";
 // a skid-off fall ending in lava is death regardless of height; live entries were 100–280u
 // below their landings) and samples the two perpendicular rays (bots skid sideways off
 // landings, 22u lateral in telemetry). Jump/drop edge sets change → regen.
-const VERSION: u8 = 26;
+// Version 27: (Plan 75 T6) jump edges measure the drop from the hull feet (`HULL_MINS[2]`),
+// not the node origin. A node origin sits 24u above the floor it stands on, so level ground
+// read a 24u drop, passed `STEP` (18), and emitted a spurious jump edge on every flat tile.
+// Water nodes are now skipped outright: a `MASK_SOLID` probe from a submerged node measures
+// the pool *bed*, not a floor (`deadly.rs`'s header says traces "pass straight through
+// liquids"), and `edge_kind` consults `jump_yaws` before `swim_edges`, so such an edge would
+// be typed Jump and the brain told to jump where it should swim. **This bump is load-bearing,
+// not cosmetic:** the cache stores the serialized `jump_triples` — the *result* of the
+// algorithm — and the fingerprint covers BSP + generation constants, so a graph cached by the
+// old code would load cleanly under the new one and keep every spurious edge. Jump/drop edge
+// sets change → regen.
+const VERSION: u8 = 27;
 
 /// Generation-constant + BSP-structural snapshot for cache invalidation.
 #[derive(Debug, Clone, PartialEq)]
