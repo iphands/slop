@@ -180,6 +180,54 @@ NOTE: All unit tests must pass before each commit!
 - Absolute paths preferred in doc sections; relative paths acceptable inside task code blocks.
 - Code blocks always carry a language specifier (` ```rust `, ` ```bash `, etc.).
 - Cross-reference other plans as "Plan N" or "Plan N T2".
+- **Qualify a path when two files share a basename.** `qbots/src/main.rs` and
+  `brain/src/brains/main.rs` are both "main.rs". Plan 75 T3-b/T3-f cited bare `main.rs:378,416,437`
+  and meant `brains/main.rs`; read against `qbots/src/main.rs` those lines are CLI arg declarations.
+- **Citations carry an anchor, not just a line number.** A bare `file.rs:NNN` in an ACTIVE plan or
+  tracker becomes a silent lie the moment anyone inserts a line above it. Plan 75 hit this twice in
+  one day: a single helper insertion shifted a day's citations across three files, and a separate
+  pass found the same disease in six more. Three tiers:
+  1. **Symbol only, no number** — prefer this whenever a named item localizes it
+     (`classify_session_end`, `retreat_pad()`, `Conn::reset_level_state`). The only tier that
+     cannot rot, and the right default inside `.rs` comments.
+     - **Tier 1b — container-qualified symbol**, for a *region* that has no single symbol to
+       anchor ("the session loop", "the test mod", "the Evidence cell"). Name the enclosing
+       item instead of a point: "`bot_supervisor_loop`'s session loop", "the `stats` test mod".
+       These resolve uniquely, cannot rot, and imply the read window to an order of magnitude (a loop is O(100) lines, a
+       test mod O(200)) — the one thing a symbol citation otherwise costs. Order of magnitude, not a count: a rule about rotting counts must not carry one.
+     - **Duplicate symbols inside one file** are qualified by their arm or block, not by a
+       number: "`had_session = true` in the `Ok(())` arm".
+  2. **Anchored number** — when position matters (one site among several, or a line inside a long
+     function): `` `main.rs:1149` (anchor "let n = res?") ``. The anchor **must be verbatim source
+     text**, copied and not paraphrased — a paraphrase is unverifiable, rots silently, and is worse
+     than no anchor at all.
+  3. **Exempt** — inside `**Before**`/`**After**` snippets the quoted code *is* the anchor; do not
+     annotate it.
+  - **When an anchor and a line number disagree, the anchor wins** and the number is corrected in
+    the same commit — or, where a task's code and its docs necessarily land separately, in the next
+    docs commit of that same task. An anchor makes a stale citation *loud* only if someone checks it.
+  - **Live vs historical — never renumber a historical citation.** A citation is **live** if it
+    points at code that still exists and still means what the citation says: renumber or convert
+    it. It is **historical** if it describes pre-fix state — a `Context`/Key-Fact paragraph, or a
+    completed task's `**Before**` prose. For those, renumbering is not a fix, it is a *new* lie:
+    the number would point at the **fixed** code while the sentence still claims to describe
+    **the bug**. Two treatments instead — (i) convert to a **time-invariant symbol** that resolves
+    in both states; "`had_session = true` in the `Ok(())` arm" reads correctly before *and* after
+    the fix, and needs no number and no date. Or (ii) where the subject is gone entirely, **date
+    it** ("as of `ca4bb7041`, pre-T5"). Never invent a current line for code that no longer exists.
+  - **Prefer the citation form that fails detectably.** A symbol grep for `note_active` returns
+    four hits and you see all four — ambiguity is *visible*. A stale line number returns one hit
+    that looks plausible — ambiguity is *invisible*. A citation that resolves to the wrong place
+    **silently** is worse than one that resolves to several places **loudly**. This is also why
+    tier 1 outranks tier 2: it is not a trade-off, it is the safer default.
+  - `completed/` plans and dated handoffs keep bare line numbers and are explicitly **not**
+    maintained — AGENTS.md already draws this line for the retired 24/24 handoffs.
+- **Insertion shifts citations — expect to renumber; do not constrain code layout.** A helper added
+  above cited regions moves every citation below it. Plan 75 T5's `note_active` did exactly that,
+  and it is the case that *motivated* this note rather than an exception to it: once the tier
+  system above is in force, insertion churn is free, because tier 1/1b citations never move at all.
+  So convert citations to symbols instead of placing a helper somewhere unnatural to protect a line
+  number. Rust does not care about declaration order.
 
 ---
 
