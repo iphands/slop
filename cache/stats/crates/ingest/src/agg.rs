@@ -263,6 +263,29 @@ impl Batch {
         self.hours.is_empty() && self.paths.is_empty() && self.totals.lines_ingested == 0
     }
 
+    /// Seed the per-(day, client) distinct-path counters from stored state, so
+    /// [`MAX_PATHS_PER_CLIENT_DAY`] bounds rows per DAY rather than per batch
+    /// (a [`Batch`] is rebuilt every tick, so an unseeded counter restarts at
+    /// zero and a scanner can add cap-worth of distinct rows every tick).
+    ///
+    /// The caller's counts come from `agg_path`, i.e. distinct *stored* paths;
+    /// this agrees with distinct *decoded* paths because `classify` is
+    /// deterministic per path (one repo/kind per path, encoded and plain
+    /// forms collapsed pre-classify). Values already at or above the cap fold
+    /// everything new into [`OTHER_PATH`].
+    ///
+    /// Known wrinkle, bounded and harmless: a crash-replay re-reads lines whose
+    /// deltas never committed, so the seed will not contain their paths and
+    /// they count once — but a replayed line for a path already stored and at
+    /// cap takes the "new path" branch and inflates `(other)`'s reqs. Same
+    /// semantics as a fresh tick hitting the cap; no redesign warranted.
+    pub fn seed_path_cardinality(
+        &mut self,
+        counts: std::collections::HashMap<(i64, String), usize>,
+    ) {
+        self.path_cardinality.extend(counts);
+    }
+
     pub fn totals(&self) -> &Totals {
         &self.totals
     }
@@ -495,5 +518,40 @@ mod tests {
     #[test]
     fn an_empty_batch_reports_itself_empty() {
         assert!(Batch::new().is_empty());
+    }
+
+    #[test]
+    fn a_seeded_counter_at_the_cap_folds_new_paths_into_other() {
+        // The per-day cap must survive a fresh Batch: the caller seeds it from
+        // what the DB already holds for this (day, client).
+        let day = day_ts(NOW); // 1_784_332_800
+        let mut b = Batch::new();
+        let mut seeded = std::collections::HashMap::new();
+        seeded.insert((day, "192.168.10.10".to_string()), MAX_PATHS_PER_CLIENT_DAY);
+        b.seed_path_cardinality(seeded);
+
+        let l = ev("/debian/pool/new/pkg_1_all.deb", 200, 10, "-", "HIT");
+        b.add(&parse_line_at(&l, NOW).unwrap());
+
+        let (_, paths, _) = b.drain();
+        assert_eq!(paths.len(), 1, "no new distinct row: cap already met");
+        assert_eq!(paths[0].0.path, OTHER_PATH);
+        assert_eq!(paths[0].1.reqs, 1);
+    }
+
+    #[test]
+    fn a_seeded_path_below_the_cap_still_gets_a_real_row() {
+        let day = day_ts(NOW);
+        let mut b = Batch::new();
+        let mut seeded = std::collections::HashMap::new();
+        seeded.insert((day, "192.168.10.10".to_string()), 7);
+        b.seed_path_cardinality(seeded);
+
+        let l = ev("/debian/pool/new/pkg_1_all.deb", 200, 10, "-", "HIT");
+        b.add(&parse_line_at(&l, NOW).unwrap());
+
+        let (_, paths, _) = b.drain();
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].0.path, "/debian/pool/new/pkg_1_all.deb");
     }
 }

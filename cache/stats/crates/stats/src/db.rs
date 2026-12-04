@@ -397,6 +397,39 @@ pub fn forget_file(conn: &Connection, filename: &str) -> Result<()> {
     Ok(())
 }
 
+/// Distinct-path counts per (day_ts, client_ip), used to seed
+/// [`pkgcache_ingest::Batch::seed_path_cardinality`] so the per-day cap bounds
+/// the table rather than one batch.
+///
+/// `since_day` excludes nothing by default at this scale: the whole `agg_path`
+/// is bounded by DB retention, and `agg_path_pk (day_ts, client_ip, repo, kind,
+/// path)` makes `WHERE day_ts >= ?` + `GROUP BY day_ts, client_ip` a covering
+/// range scan. `(other)` rows are excluded so a client-day that already folded
+/// everything does not seed itself at the cap and refuse real paths forever.
+pub fn path_counts_by_day_client(
+    conn: &Connection,
+    since_day: i64,
+) -> Result<std::collections::HashMap<(i64, String), usize>> {
+    let mut st = conn.prepare(
+        "SELECT day_ts, client_ip, count(*) FROM agg_path
+          WHERE day_ts >= ?1 AND path != '(other)'
+          GROUP BY day_ts, client_ip",
+    )?;
+    let rows = st
+        .query_map(params![since_day], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .map(|(d, c, n)| ((d, c), n as usize))
+        .collect())
+}
+
 /// Read a lifetime counter.
 pub fn total(conn: &Connection, key: &str) -> Result<i64> {
     let mut st = conn.prepare_cached("SELECT value FROM totals WHERE key = ?1")?;
@@ -615,6 +648,39 @@ mod tests {
     fn an_unknown_total_reads_as_zero_rather_than_erroring() {
         let c = mem_db();
         assert_eq!(total(&c, "never_written").unwrap(), 0);
+    }
+
+    #[test]
+    fn path_counts_seed_excludes_other_and_respects_the_window() {
+        let mut c = mem_db();
+        let day = 1_784_332_800i64; // 2026-07-18, per agg.rs's day_ts(NOW)
+        let pk = |day: i64, path: &str| pkgcache_ingest::PathKey {
+            day_ts: day,
+            client_ip: "192.168.10.10".into(),
+            repo: "debian".into(),
+            kind: "package",
+            path: path.into(),
+        };
+        let rows = vec![
+            (pk(day, "/a.deb"), pkgcache_ingest::PathCounters::default()),
+            (pk(day, "/b.deb"), pkgcache_ingest::PathCounters::default()),
+            (
+                pk(day, pkgcache_ingest::agg::OTHER_PATH),
+                pkgcache_ingest::PathCounters::default(),
+            ),
+            (
+                pk(day - 86_400, "/old.deb"),
+                pkgcache_ingest::PathCounters::default(),
+            ),
+        ];
+        commit_batch(&mut c, &[], &rows, &Totals::default(), &[]).unwrap();
+
+        let all = path_counts_by_day_client(&c, 0).unwrap();
+        assert_eq!(all.get(&(day, "192.168.10.10".into())), Some(&2));
+
+        let windowed = path_counts_by_day_client(&c, day).unwrap();
+        assert_eq!(windowed.len(), 1, "the older day is outside the window");
+        assert_eq!(windowed.get(&(day, "192.168.10.10".into())), Some(&2));
     }
 
     #[test]

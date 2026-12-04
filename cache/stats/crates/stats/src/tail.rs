@@ -140,6 +140,13 @@ pub fn tick(conn: &mut Connection, dir: &Path) -> Result<TickReport> {
     };
 
     let mut batch = Batch::new();
+    // The cardinality guard must bound rows per (day, client), not per tick:
+    // this Batch is rebuilt every tick, so seed the counter from what the DB
+    // already holds. since_day = 0 seeds the whole retention window — the scan
+    // is covering-indexed and the table is retention-bounded, so the window
+    // optimization is premature (and a window would reopen the uncapped hole
+    // for backlog replays touching older days).
+    batch.seed_path_cardinality(db::path_counts_by_day_client(conn, 0)?);
     let mut checkpoints: Vec<Checkpoint> = Vec::new();
 
     for path in &files {
