@@ -1408,6 +1408,15 @@ pub(crate) async fn bot_task(
 
                 // Track health across frames for damage detection
                 let mut dmg_this_tick: i32 = 0; // Plan 51: fed to the stall monitor below
+                // F22 (Plan 75 T20): snapshot BEFORE block 1 writes `last_health`,
+                // and classify the tick's transition ONCE into `health_ev`. Block 2
+                // (the Active path) consumes `health_ev` — it must never re-read
+                // `last_health` after block 1's write: that is the F22 bug (block 2
+                // could only ever observe the killing blow). Caveat: the snapshot
+                // is stale across a level-change tick by design; `heatmap_obs` is
+                // None there, so the only artifact is a log line.
+                let health_before_tick = last_health;
+                let mut health_ev = HealthEvent::Unchanged;
                 if let Some(ref frame) = frame_opt {
                     let view = Worldview::from_frame_cached(
                         frame,
@@ -1422,19 +1431,21 @@ pub(crate) async fn bot_task(
                         let me = view.self_state();
                         life.alive(life_t0.elapsed().as_secs_f32(), me.held_weapon, me.frags);
                     }
+                    // Classified OUTSIDE the `> 0` guard so the death tick still
+                    // records Died for block 2 (the guard below skips its write).
+                    health_ev = health_event(last_health, current_health);
                     // Load-bearing guard (Plan 51): `dmg_this_tick` stays 0 on the
                     // death tick — hoisting the match out would accumulate fatal
                     // damage into the stall monitor's sample and change stall
                     // verdicts. Do not "simplify".
                     if current_health > 0 {
                         if let Some(prev) = last_health {
-                            // T20/F22: one classifier, called BEFORE the
-                            // `last_health` write below. `Died` is structurally
-                            // unreachable under this guard — that is what the
-                            // deleted `if current_health <= 0` log (nested inside
-                            // it, hence dead) meant to say; the Active path owns
-                            // the death tick.
-                            match health_event(last_health, current_health) {
+                            // T20/F22: one classifier, consumed by block 2 below.
+                            // `Died` is structurally unreachable under this guard —
+                            // that is what the deleted `if current_health <= 0` log
+                            // (nested inside it, hence dead) meant to say; block 2
+                            // owns the death tick.
+                            match health_ev {
                                 HealthEvent::Damaged(damage) => {
                                     dmg_this_tick = damage; // Plan 51 stall monitor
                                     tracing::info!(
@@ -1723,60 +1734,78 @@ pub(crate) async fn bot_task(
                             }
                         }
 
-                        // Detect damage before creating worldview (need previous health)
+                        // T20/F22: consume the event block 1 classified BEFORE it
+                        // wrote `last_health`. Re-reading `last_health` here is the
+                        // bug: after block 1's write the comparison is always equal
+                        // for a living bot, so on_self_damage fired only on the
+                        // killing blow. (The old "before creating worldview" comment
+                        // was stale — the view above is built from the same frame.)
+                        // Division of labour: block 1 owns health-transition logging
+                        // + stats; block 2 owns side effects. The Died arm is the
+                        // exception — block 1 is gated on health > 0, so the death
+                        // tick's "being hit" log lives here.
                         let current_health = view.self_state().health;
-                        if let Some(prev) = last_health.as_mut() {
-                            if *prev > 0 && current_health < *prev {
-                                let damage = *prev - current_health;
-                                tracing::info!(
-                                    health_before = *prev,
-                                    health_after = current_health,
-                                    damage = damage,
-                                    "being hit"
-                                );
-                                // Plan 08: we're under fire here — mark the node dangerous.
+                        match health_ev {
+                            HealthEvent::Died => {
+                                if let Some(prev) = health_before_tick {
+                                    tracing::info!(
+                                        health_before = prev,
+                                        health_after = current_health,
+                                        damage = prev - current_health,
+                                        "being hit"
+                                    );
+                                }
+                                // Plan 08: the killing hit still marks the node
+                                // dangerous (bump is additive + clamped, heatmap
+                                // `bump`), then the death bump.
                                 if let Some(obs) = heatmap_obs.as_mut() {
                                     obs.on_self_damage(view.self_state().origin);
                                 }
-                                if current_health <= 0 {
-                                    tracing::error!(health = 0, "bot death detected");
-                                    // Respawn resets us to the spawn loadout (Blaster)
-                                    // and the server reseeds delta_angles; let the
-                                    // next frame's playerstate re-feed both. `on_death`
-                                    // also eases the Eraser auto-skill down.
-                                    brain.on_death();
-                                    stats.record_death(name);
-                                    if let (Some(sink), Some(rec)) = (
-                                        &lives,
-                                        life.end(
-                            life_t0.elapsed().as_secs_f32(),
-                            true,
-                            brain::jev::state::MapId::from_name(&beacon_map).slug(),
-                        ),
-                                    ) {
-                                        sink.record(&rec);
-                                    }
-                                    // Plan 08: record where we died (highest-confidence
-                                    // danger) and force a replan so the new path avoids it.
-                                    let death_pos = last_alive_pos
-                                        .unwrap_or(view.self_state().origin);
-                                    if let Some(obs) = heatmap_obs.as_mut() {
-                                        obs.on_self_death(death_pos);
-                                    }
-                                    if let Some(nav) = nav_driver.as_mut() {
-                                        nav.force_replan();
-                                    }
+                                tracing::error!(health = current_health, "bot death detected");
+                                // Respawn resets us to the spawn loadout (Blaster)
+                                // and the server reseeds delta_angles; let the
+                                // next frame's playerstate re-feed both. `on_death`
+                                // also eases the Eraser auto-skill down.
+                                brain.on_death();
+                                stats.record_death(name);
+                                if let (Some(sink), Some(rec)) = (
+                                    &lives,
+                                    life.end(
+                                        life_t0.elapsed().as_secs_f32(),
+                                        true,
+                                        brain::jev::state::MapId::from_name(&beacon_map).slug(),
+                                    ),
+                                ) {
+                                    sink.record(&rec);
                                 }
-                            } else if current_health > *prev && *prev > 0 {
-                                let healed = current_health - *prev;
-                                tracing::debug!(
-                                    health_before = *prev,
-                                    health_after = current_health,
-                                    healed = healed,
-                                    "health restored"
-                                );
+                                // Plan 08: record where we died (highest-confidence
+                                // danger) and force a replan so the new path avoids it.
+                                let death_pos =
+                                    last_alive_pos.unwrap_or(view.self_state().origin);
+                                if let Some(obs) = heatmap_obs.as_mut() {
+                                    obs.on_self_death(death_pos);
+                                }
+                                if let Some(nav) = nav_driver.as_mut() {
+                                    nav.force_replan();
+                                }
                             }
+                            HealthEvent::Damaged(_) => {
+                                // F22: every hit now marks the node dangerous. No
+                                // log here — block 1 logged "being hit" with
+                                // identical fields from the same frame this tick
+                                // (and it runs pre-Active too). Do not re-log.
+                                if let Some(obs) = heatmap_obs.as_mut() {
+                                    obs.on_self_damage(view.self_state().origin);
+                                }
+                            }
+                            // Healed: block 1 owns the heal log (EVT pickup) +
+                            // stats. Unchanged: nothing.
+                            HealthEvent::Healed(_) | HealthEvent::Unchanged => {}
                         }
+                        // LOAD-BEARING: this unconditional write is what makes
+                        // health_event's `prev > 0` respawn exclusion work — it
+                        // stores the dead value while Active. Do not delete it as
+                        // "redundant" (block 1 skips its write when current <= 0).
                         last_health = Some(current_health);
                         if current_health > 0 {
                             last_alive_pos = Some(view.self_state().origin);
