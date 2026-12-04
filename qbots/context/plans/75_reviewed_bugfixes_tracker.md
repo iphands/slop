@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 67% complete (18/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch; T9 measured — the band gate-form proposal is the human's call via T27)
+- Status: 70% complete (19/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T21. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch; T9 measured — the band gate-form proposal is the human's call via T27)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -58,7 +58,7 @@
 | 18 | T18: Player names as `name\skin` (N7) | `brain/src/perception.rs`, `brain/src/observed.rs` | **done** | `player_name` parsed `CS_PLAYERSKINS` as a `\key\value\` infostring; the server writes `va("%s\\%s", netname, skin)` (`client.c:1870-1871`), so a real `"Killer\\male/grunt"` returned `None` and obituary attribution was **dead in production**. Fixed to split at the first backslash + `.filter(!is_empty)` (disconnect clears the slot to `""`, `:2039`); deleted the now-dead `infostring_value`. **A 4th edit hoodie caught as blocking:** `observed.rs`'s `enemy_skin_configstrings` fixture had the same invented format → confirmed empirically (one test FAILED, one went tautological) before fixing it. Test split into two by failure mode. Gate **781/0**. See Deviations + `pitfalls.md`. |
 | 19 | T19: Obituaries — level, victim first, UTF-8 (F10) | `brain/src/observed.rs`, `client/src/conn.rs`, `qbots/src/main.rs` (+6 ripple files) | **done** | Three commits: `87c212aeb` victim-first `parse_obituary` (earliest known name is the victim only if it PREFIXES the text, else None — fails CLOSED on mod/color prefixes) + UTF-8-safe `find_name` (steps past the whole first char of a rejected match). `8fdc1c2dd` level gate: PRINT_LOW/MEDIUM/HIGH/CHAT in q2proto/ops.rs, `PrintMsg` buffer, `is_death_print`, gate-first `on_print(level, text, …)` — RED proved a PRINT_HIGH "Foe entered the game" (client.c:1749) false-attributed a full death bump (danger 1.0 vs 0.0). `95b8193ad` review polish: silent gate (level rides main.rs's `svc_print` debug! line), `known=?names`, q2proto value-pin test. 7 on_print test call sites carry the level (4 pre-existing updated, 3 new). Gate **787/0** (+6 tests). Plan's UTF-8 example `"éé x"` DISPROVEN — real panickers in Deviations. |
 | 20 | T20: Heatmap sees every hit (F22) | `qbots/src/main.rs` | **done** | Three commits: `60254467b` pure `health_event(prev, cur) -> HealthEvent` classifier + 3 failure-mode tests + block 1 rewired (behaviour-neutral); `106b4875f` block 2 consumes the STORED event (classified once per tick BEFORE block 1's write, outside the `>0` guard) — `on_self_damage` now fires on every living hit, not only the killing blow; `7f4fd528e` review fixes (level-change clears the stored event — neckbeard's LOW-MED verify find; saturating damage in the Died log; comment fix). Arm split: block 1 owns health-transition logging + stats, block 2 owns side effects; the Died arm is the documented exception (keeps "being hit" — block 1 is gated `> 0`). Mutations: all four runnable caught. Verify `cargo test -p qbots health_event` → **3 passed** (T3-g2 closed for T20 — it matched ZERO before). Gate **790/0**. Band re-run (hoodie's requirement): **effective 14/24**, 0 deferred, 0 contamination/LOW POWER, clean; within noise of T17's 16/24 (σ=4.22), gate ≥13 passes, no improvement claimed (n=1); server parked→run→restored + verified two ways. Damage-blind-bump band risk did NOT materialize as a regression. See Deviations + Follow-ups T20-a…d. |
-| 21 | T21: jev patrol give-up moves on (F27) | `brains/jev/policy.rs` | pending | also `on_stall` |
+| 21 | T21: jev patrol give-up moves on (F27) | `brains/jev/policy.rs` | **done** | `0024b87f7` — one commit (both reviewers: splitting leaves a half-fixed intermediate): `patrol_goal` merges arrived/give-up into one mark-then-clear block; `on_stall` marks before clearing; `on_map_change` clears `patrol_target`+`visited` (neckbeard HIGH — per-map indices vs the now-real mark). 3 tests: give-up (walked at 20 u/s to dodge q3's stall detector — neckbeard MED, conflict resolved on disk), stall + exhaustion → `Waypoint(4)`, arrival guard (hoodie; passes pre/post). RED captured (`left: Position(512)`). Verify `cargo test -p brain patrol`: 1→**4 passed**. Gate **793/0**. No tracing (jev log-free by convention). Residual: legit >20 s trips cost a 30 s slot elsewhere (accepted; a shorter tier is Plan-76-shaped). See Deviations. |
 | 22 | T22: Resets on death / map change (N15, N16) | `brain/src/traverse.rs`, brains, `jev/policy.rs` | pending | |
 | 23 | T23: Life record keeps the ended map (F9) | `qbots/src/main.rs` | pending | |
 | 24 | T24: Scenario batch honesty (F35, F5, F8a) | `qbots/src/{main,scenario}.rs`, `brains/core.rs` | pending | up to three commits |
@@ -1115,3 +1115,39 @@ not the edge delta.
   a lib so the zero-warning gate never flags it. Almost certainly the copy-paste origin of both
   main.rs blocks. Retirement filed as T20-a; after T20, "being hit" has exactly one live producer per
   tick class (block 1) + the Died-arm exception.
+- **2026-12-04, T21 — reviewers conflicted on the test design; the disk broke the tie.** Hoodie: a
+  stationary give-up test was clean ("nothing else interferes"). Neckbeard (MED): q3's stall
+  detector fires `on_stall` every ~4 s for a stationary bot (`HARD_REPATH_SECS` 3.5, 16 u/s
+  deadband — recover.rs; q3/mod.rs:336-347), so the drafted test would exercise the STALL hole,
+  and post-fix repeated stalls could mark BOTH pads → fallback ≠ the asserted goal. Verified on
+  disk; the give-up test walks the view at 2 u/tick (20 u/s > deadband) to x=380 over 190 ticks —
+  past the 20 s timeout, never arriving, never inside the 512 pad's 128 u trust range. `BoxedIn`
+  cannot fire in the fixture (needs `!has_nav_target && cm.is_some()`; the fixture has a nav
+  target and `cm: None`). Hoodie's arrival-guard test adopted (pins the merged block's arrived
+  arm — passes before AND after); neckbeard's exhaustion assertion folded into the stall test as
+  phase 2 (both recent → `patrol_pad` None → q3 roam fallback `Waypoint(4)`, the shape the
+  patrol-off test pins). RED captured before the fix: both F27 tests failed `left:
+  Position(512)`.
+- **2026-12-04, T21 — the `on_map_change` guard was a PRECONDITION of the fix, not scope creep.**
+  Neckbeard (HIGH): `on_map_change` cleared decisions but not `patrol_target`/`visited`; today a
+  stale target was benign because `on_stall` cleared without marking — this task makes the mark
+  real, so a stall after a map change would mark an OLD-map item index against the new map's item
+  table. main.rs fires `on_map_change` (:1587) right before `set_map` (:1599), but `set_map` sits
+  inside `if let Some(map_nav)` — a nav-build failure skips it — so the guard belongs in
+  `on_map_change` itself (target cleared + `visited.clear()`).
+- **2026-12-04, T21 — fixture constraints found while writing, in neither review.** ItemMemory
+  marks an unobserved pad TAKEN inside its 128 u trust range, and `roam_view` pushes the rocket
+  pad's (stocked) entity only once x>0. T-a's walk therefore caps at x=380 — 4 u short of the
+  grenade pad's trust range; T-c starts at x=300 (outside trust at pick time, first pick = the
+  grenade pad on flood cost 256 < 512) and its walk crosses trust at x=384 — the held target
+  ignores that (patrol checks only arrived/gave_up) and the post-arrival repick excludes the pad
+  twice over (visited + taken).
+- **2026-12-04, T21 — no tracing, deliberately.** Hoodie (Q5): `jev/` is log-free by convention
+  (zero tracing calls in the directory); the journal records asks, and the mark is observable
+  through pad selection — which the tests assert. Non-addition recorded here so it isn't
+  "missing" later.
+- **2026-12-04, T21 — residual cost of "as done as reached" (neckbeard Q1), accepted.** On a real
+  map a legitimate >20 s trip to a pad now costs it a 30 s slot elsewhere (`PATROL_COOLDOWN_S`).
+  The alternative is infinite retry of one pad — strictly worse. `visited: Vec<(usize, f32)>`
+  carries no reason; a shorter give-up cooldown tier is a Plan-76-shaped change (a second clock).
+  Noted in pitfalls.md.

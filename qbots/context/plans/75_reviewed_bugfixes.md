@@ -1335,12 +1335,24 @@ the pad visited in both before clearing.
             }
 ```
 
-**Test**: two pads, the nearer unreachable → after the give-up time the target is the other pad
-(**fails today**); the same after `on_stall`.
+**Test**: ~~two pads, the nearer unreachable → after the give-up time the target is the other pad
+(**fails today**); the same after `on_stall`.~~ — landed as **three** `jev_patrol_*` tests (all
+match the Verify filter): give-up (RED before the fix: `left: Position(512)`) walks the view at
+2 u/tick so q3's stall detector (Hard ≥3.5 s, 16 u/s deadband — recover.rs) never fires and the
+give-up path is isolated — a stationary fixture would have tested the STALL hole instead
+(neckbeard MED, conflict with hoodie resolved on disk); stall + a second stall for exhaustion
+(`patrol_pad` None → q3 roam fallback `Waypoint(4)`); and an arrival guard that passes before AND
+after (hoodie — pins the merged block's arrived arm). **Addition neither the plan nor the draft
+spec had**: `on_map_change` must clear `patrol_target` + `visited` (neckbeard HIGH) — item
+indices are per-map, and the mark this task makes real turns a stale post-map-change target into
+a corrupt visited index.
 
-**Verify**: `cargo test -p brain patrol`, then `just all`.
+**Verify**: `cargo test -p brain patrol` → **expect `4 passed`** (1 before T21; record the count —
+T3-g2), then `just all` (gate **793/0**).
 
-**Commit**: `task(T21): jev patrol give-up and stall move on to another pad`
+**Commit**: ~~`task(T21): jev patrol give-up and stall move on to another pad`~~ — landed as ONE
+commit `0024b87f7` with that message (both reviewers: splitting `patrol_goal`/`on_stall` leaves a
+half-fixed, untestable intermediate).
 
 ### T22: State that must not outlive a death or a map (N15, N16)
 

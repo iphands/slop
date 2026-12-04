@@ -1948,3 +1948,28 @@ shape was copy-pasted, not designed.
 - qbots: crates/qbots/src/main.rs (`health_event`, blocks 1–2, T20), commits `60254467b` / `106b4875f` / `7f4fd528e`
 - qbots: crates/brain/src/perception.rs (`detect_damage` — the dead third copy, filed T20-a)
 - qbots: context/plans/75_reviewed_bugfixes.md (T20 / F22), tracker Deviations T20
+
+# A timeout that clears a target without recording the failure
+
+**Problem (qbots, Plan 75 T21/F27).** A patrol selector kept a "current target" and, on a give-up
+timeout, simply cleared it — but the picker's recency filter only skipped pads in a `visited`
+list, and the clear never added one. Result: the same unreachable pad (graph-reachable but
+physically blocked) was re-picked immediately, forever; the bot never patrolled anywhere else. A
+stall handler had the identical clear-without-record hole. The bug is invisible to unit tests of
+the picker (every candidate looks legal) and to a naive timeout test (the target WAS cleared).
+
+**Fix.** Make "gave up" and "stalled" leave the same mark "arrived" leaves, at the same site
+(merge the arms). Two consequences to handle in the same change: (1) the mark is now real, so any
+stale target becomes a corrupt record — clear target + marks on map change, because item indices
+are per-map; (2) test the timeout path in isolation: a stationary test bot tripped the movement
+brain's own stuck detector (3.5 s hard-repath, 16 u/s deadband) before the 20 s timeout, so the
+"give-up" test was silently exercising the stall hole — walk the fixture above the deadband.
+
+**Avoid.** When a selector skips candidates by recency, every exit path from a target must record
+the exit. And when a timeout test runs through a full engine loop, enumerate the OTHER timers that
+can fire before it.
+
+## Sources
+- qbots: crates/brain/src/brains/jev/policy.rs (`patrol_goal`, `on_stall`, `on_map_change`), commit `0024b87f7`
+- qbots: crates/brain/src/brains/jev/pads.rs (`patrol_pad`'s `recent` filter — the only reader of `visited`)
+- qbots: crates/brain/src/recover.rs (`DEADBAND` 16 u/s, `HARD_REPATH_SECS` 3.5 — why the test walks)
