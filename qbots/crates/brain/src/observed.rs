@@ -62,9 +62,13 @@ pub struct Obituary {
 
 /// Parse a `svc_print` line into an [`Obituary`] given the set of known player
 /// names. Death lines are free-form ("bot1 was railed by bot2", "bot1 ate bot2's
-/// rocket", "bot1 cratered"); the earliest-occurring known name is the victim,
-/// the next is the killer. Returns `None` for non-death prints or when no known
-/// name appears (we can't attribute a death to someone we've never observed).
+/// rocket", "bot1 cratered"). Q2 obituaries are **victim-first**
+/// (`gi.bprintf(PRINT_MEDIUM, "%s %s %s%s\n", victim, msg, killer, msg2)`,
+/// `game/player/client.c:586`), so the victim is the known name that PREFIXES the
+/// text and the killer is a later known name. Returns `None` for non-death prints,
+/// when no known name appears, or — the F10 fix — when the earliest known name
+/// does not prefix the text: the victim is then unknown, and we must NOT misread a
+/// later name (the killer) as the victim.
 ///
 /// Matching is name-substring at a word boundary so "Al" doesn't match "Alpha"
 /// and "bot1" doesn't match "bot10".
@@ -84,9 +88,25 @@ pub fn parse_obituary(text: &str, names: &[&str]) -> Option<Obituary> {
         return None;
     }
     hits.sort_by_key(|(p, _)| *p);
-    let victim = hits[0].1.to_string();
+    // Victim-FIRST: the victim is the known name that prefixes the text
+    // (client.c:586). If the earliest known name does not prefix it, the victim
+    // is unknown — return None rather than fall back to a later name (the killer),
+    // which would pin a kill on the wrong node. A leading space is tolerated
+    // (`.trim()`); any real token before the victim means the victim is not who we
+    // think. Fails CLOSED on a mod/color-code prefix (e.g. "^2Foe was railed…"):
+    // a missed death costs one danger bump, a misattributed one biases routing.
+    // (`known_names` is deduped at both push sites — seeded once in `new`, and
+    // `sample_presence` checks before pushing — so `hits` cannot repeat a name and
+    // `hits[1]` is a genuinely different killer; no dedup needed here.)
+    let (victim_pos, victim) = hits[0];
+    if !text[..victim_pos].trim().is_empty() {
+        return None;
+    }
     let killer = hits.get(1).map(|(_, n)| n.to_string());
-    Some(Obituary { victim, killer })
+    Some(Obituary {
+        victim: victim.to_string(),
+        killer,
+    })
 }
 
 /// First occurrence of `name` in `text` at an alphanumeric/underscore boundary.
@@ -106,7 +126,18 @@ fn find_name(text: &str, name: &str) -> Option<usize> {
         if before_ok && after_ok {
             return Some(start);
         }
-        from = start + 1;
+        // Step past the first CHARACTER of the match, not one byte: `start..end`
+        // is boundary-safe and holds exactly `name`. A bare `start + 1` lands
+        // inside a multi-byte match and the next `text[from..]` panics
+        // (find_name("né é x", "é") → "byte index 2 is not a char boundary").
+        // Overlap semantics are preserved. The `map_or` fallback is unreachable
+        // (a match exists ⇒ ≥1 char) but stays defensive — `nb.len()`, not the old
+        // `1`, which would re-introduce the panic if ever reached.
+        from = start
+            + text[start..end]
+                .chars()
+                .next()
+                .map_or(nb.len(), char::len_utf8);
     }
     None
 }
@@ -363,6 +394,54 @@ mod tests {
         let obit = parse_obituary("bot10 was railed by bot1", &["bot1", "bot10"]).unwrap();
         assert_eq!(obit.victim, "bot10");
         assert_eq!(obit.killer.as_deref(), Some("bot1"));
+    }
+
+    #[test]
+    fn obituary_does_not_misread_the_killer_as_the_victim() {
+        // F10: Q2 obituaries are victim-FIRST (`gi.bprintf(PRINT_MEDIUM,
+        // "%s %s %s%s\n", victim, msg, killer, msg2)`, client.c:586). When the
+        // victim is UNKNOWN and the killer is known, the old code took `hits[0]`
+        // by position and pinned the KILLER's node as the victim's death node —
+        // a false positive that actively misleads A* (worse than a false negative).
+        // "Stranger" is unknown, "Foe" is the killer → no attribution.
+        assert!(parse_obituary("Stranger was railed by Foe", &["Foe"]).is_none());
+        // Positive control: the same text with the victim known parses correctly.
+        let o = parse_obituary("Stranger was railed by Foe", &["Stranger", "Foe"]).unwrap();
+        assert_eq!(o.victim, "Stranger");
+        assert_eq!(o.killer.as_deref(), Some("Foe"));
+    }
+
+    #[test]
+    fn obituary_parses_the_vendor_bprintf_shapes() {
+        // The real wire shapes: client.c:586 `"%s %s %s%s\n"` and client.c:608
+        // `"%s died.\n"`. Pin the trailing newline + victim-first grammar against
+        // the contract we are hardening (none of the other tests carry a `\n`).
+        let o = parse_obituary("Foe was railed by Killer\n", &["Foe", "Killer"]).unwrap();
+        assert_eq!(o.victim, "Foe");
+        assert_eq!(o.killer.as_deref(), Some("Killer"));
+
+        let o = parse_obituary("Foe died.\n", &["Foe", "Killer"]).unwrap();
+        assert_eq!(o.victim, "Foe");
+        assert!(o.killer.is_none(), "suicide has no attacker");
+    }
+
+    #[test]
+    fn find_name_advances_past_multibyte_chars() {
+        // Old code: `from = start + 1` landed INSIDE a multi-byte char and the
+        // next `text[from..]` panicked ("byte index N is not a char boundary").
+        // Names come off the wire and may be non-ASCII. The PLAN's example
+        // "éé x" does NOT panic (its first match is accepted at a word boundary,
+        // → Some(0)); "né x" and "né é x" are the inputs that actually panicked
+        // (verified with a throwaway rustc probe).
+        //
+        // "né x": the first "é" (byte 1) is preceded by 'n' → not a word boundary
+        // → rejected; the fix steps past the whole 'é' (2 bytes) → no further
+        // match → None. No panic.
+        assert_eq!(find_name("né x", "é"), None);
+        // "né é x": the first "é" is rejected (preceded by 'n'); the fix steps to
+        // the space and finds the second "é" at byte 4 (word boundaries both
+        // sides) → Some(4).
+        assert_eq!(find_name("né é x", "é"), Some(4));
     }
 
     // ---- classify_env_death (pure) ----
