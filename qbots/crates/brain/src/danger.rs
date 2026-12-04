@@ -10,8 +10,11 @@
 //! - **Grenade** (any skill): dodge when ≤256 u.
 //! - Dodge vector is **perpendicular** to the projectile's travel in the XY
 //!   plane (`(vel.y, -vel.x, 0)`), picked toward the side we're already on.
-//!   Grounded-landing BSP check is omitted (we lack a cheap oracle); we bias to
-//!   a strafe-away and only jump when not already airborne-likely.
+//!   The dodge **jump** is **rocket-only** and only when roughly grounded: grenades
+//!   arc, so a jump there is counterproductive and the strafe suffices.
+//!   "Roughly grounded" is a velocity proxy (`|v.z| < 40`); a true landing-point BSP
+//!   check is still omitted, and so is the exact ground bit — see the follow-up note
+//!   on `roughly_grounded`.
 //!
 //! This is a **frame-scale tactical override**; it composes with (does not
 //! replace) the strategic nav from Plan 08.
@@ -31,8 +34,13 @@ const ROCKET_DODGE_COMBAT: f32 = 4.0;
 pub struct DodgeAction {
     /// Unit horizontal direction to strafe (world space).
     pub strafe_dir: Vec3,
-    /// Whether to also jump this frame.
+    /// Whether to also jump this frame. **Rocket threats only** — a grenade's arc makes
+    /// a jump counterproductive, so `strafe_dir` alone is the whole response to one.
     pub jump: bool,
+    /// Whether a rocket was a live dodge candidate this tick (past every gate, including
+    /// the `combat >= 4` one). Carried so the dodge log can name the threat: `jump` alone
+    /// cannot, because a rocket that is airborne also leaves it false.
+    pub rocket_in_play: bool,
 }
 
 impl DodgeAction {
@@ -55,6 +63,12 @@ impl DangerDriver {
     pub fn evaluate(&self, view: &Worldview, combat: f32) -> DodgeAction {
         let origin = view.self_state().origin;
         let mut best: Option<(f32, Vec3)> = None; // (closeness score, dodge dir)
+                                                  // Plan 75 T12 (F26): whether a ROCKET is a live dodge candidate this tick. Deliberately
+                                                  // NOT "the winning threat is a rocket" — the argmax below compares `max_dist - dist`
+                                                  // across two DIFFERENT `max_dist` values (300 rocket, 256 grenade), so a grenade even
+                                                  // 44 u closer outscores a rocket and would cancel a jump a closing rocket earned. Keying
+                                                  // on the winner would have changed mixed-scene behaviour the comment never argued about.
+        let mut rocket_in_play = false;
 
         for e in view.entities() {
             let is_rocket = e.class == EntityClass::ProjectileRocket;
@@ -91,6 +105,11 @@ impl DangerDriver {
             if is_rocket && combat < ROCKET_DODGE_COMBAT {
                 continue;
             }
+            // Past every gate: a rocket is genuinely in play this tick. Set AFTER the combat
+            // gate so a low-skill bot's filtered-out rocket does not count.
+            if is_rocket {
+                rocket_in_play = true;
+            }
 
             // Perpendicular dodge in the XY plane. Pick the side we're already
             // drifting toward so the strafe builds on existing motion.
@@ -111,13 +130,15 @@ impl DangerDriver {
 
         match best {
             Some((_, dir)) => {
-                // Jump on the dodging frame to clear splash / get off the line.
-                // (We don't have a grounded oracle, so only jump for rockets —
-                // grenades arc and a jump can be counterproductive; strafe suffices.)
-                let jump = best_is_rocket_jump(view);
+                // Plan 75 T12 (F26): jump only for a rocket, and only when roughly grounded.
+                // Grenades arc — a jump there is counterproductive and the strafe suffices.
+                // This used to be `best_is_rocket_jump(view)`, which never looked at the threat
+                // at all: it only checked `|v.z|`, so EVERY best-scoring threat cost a jump.
+                let jump = rocket_in_play && roughly_grounded(view);
                 DodgeAction {
                     strafe_dir: dir,
                     jump,
+                    rocket_in_play,
                 }
             }
             None => DodgeAction::default(),
@@ -125,10 +146,17 @@ impl DangerDriver {
     }
 }
 
-/// Decide whether to jump on the dodge. Without a grounded/landing oracle we
-/// jump only when there's a rocket threat and our vertical velocity is near zero
-/// (roughly grounded) to avoid wasted air-jumps.
-fn best_is_rocket_jump(view: &Worldview) -> bool {
+/// Velocity proxy for "on the floor". Q2's `player_state_t` carries no explicit ground
+/// contact in what we read today, so `|v.z|` is what `danger.rs` uses — note it reads
+/// TRUE at a jump's apex, where a second request is ignored by the server anyway (Q2 has
+/// no double jump).
+///
+/// This is a PROXY, not the best available oracle: `SelfState::flags` already carries
+/// `pm_flags`, and `PMF_ON_GROUND` is a real bit (`traverse.rs:41-43`). It is private to
+/// that module, so hoisting it is a one-line change — filed as a follow-up rather than
+/// folded into T12, because swapping it changes when jumps fire and F26 is the
+/// comment/code mismatch, not the oracle.
+fn roughly_grounded(view: &Worldview) -> bool {
     let v = view.self_state().velocity;
     v.z.abs() < 40.0
 }
@@ -173,6 +201,66 @@ mod tests {
         let view = test_view(Vec3::ZERO, Vec3::ZERO, &[grenade]);
         let d = DangerDriver::new().evaluate(&view, 1.0);
         assert!(d.is_active(), "grenades dodge at any combat rating");
+    }
+
+    /// Plan 75 T12 (F26). Every case below differs ONLY in `EntityClass` — and, for the
+    /// airborne case, `v.z` — because the fix reads nothing else. Sharing one shape means a
+    /// reader can tell which variable the assertion is about.
+    ///
+    /// Each case asserts the STRAFE as well as the jump. That is not belt-and-braces:
+    /// `is_active()` is `strafe_dir.length_squared() > 0.5 || self.jump`, so a jump-only
+    /// assertion passes vacuously if a future filter drops the threat entirely — a dodge
+    /// suppressed wholesale would look green.
+    fn closing(class: EntityClass) -> Worldview {
+        let t =
+            Threat::new(class, Vec3::new(-200.0, 0.0, 0.0)).velocity(Vec3::new(600.0, 0.0, 0.0));
+        test_view(Vec3::ZERO, Vec3::ZERO, &[t])
+    }
+
+    #[test]
+    fn grenade_dodge_strafes_without_jumping() {
+        let view = closing(EntityClass::ProjectileGrenade);
+        let d = DangerDriver::new().evaluate(&view, 1.0);
+        assert!(
+            d.is_active(),
+            "the strafe must survive — only the JUMP is suppressed"
+        );
+        assert!(
+            d.strafe_dir.y.abs() > 0.9,
+            "still perpendicular to the +x travel, got {:?}",
+            d.strafe_dir
+        );
+        assert!(
+            !d.jump,
+            "F26: a grenade arcs, so jumping into it is counterproductive"
+        );
+    }
+
+    #[test]
+    fn rocket_dodge_jumps_when_grounded() {
+        let view = closing(EntityClass::ProjectileRocket);
+        let d = DangerDriver::new().evaluate(&view, 5.0);
+        assert!(d.is_active());
+        assert!(d.strafe_dir.y.abs() > 0.9);
+        assert!(d.jump, "grounded + closing rocket → jump");
+    }
+
+    /// The case that makes the `roughly_grounded` half load-bearing. Without it,
+    /// `let jump = is_rocket;` (dropping the `&&`) ships green with every other test
+    /// passing — the exact tautology T10 exists to root out.
+    #[test]
+    fn rocket_dodge_does_not_jump_while_airborne() {
+        let rocket = Threat::new(EntityClass::ProjectileRocket, Vec3::new(-200.0, 0.0, 0.0))
+            .velocity(Vec3::new(600.0, 0.0, 0.0));
+        // 200 u/s vertical: well outside the 40 u/s grounded band.
+        let view = test_view(Vec3::ZERO, Vec3::new(0.0, 0.0, 200.0), &[rocket]);
+        let d = DangerDriver::new().evaluate(&view, 5.0);
+        assert!(
+            d.is_active(),
+            "being airborne cancels the JUMP, not the dodge"
+        );
+        assert!(d.strafe_dir.y.abs() > 0.9);
+        assert!(!d.jump, "no jump on top of an existing arc");
     }
 
     #[test]

@@ -852,7 +852,12 @@ impl crate::brains::core::Brain for MainBrain {
                 };
                 tracing::debug!(kind, jump = dodge.jump, "EVT dodge_suppressed");
             } else {
-                tracing::debug!(?dodge.strafe_dir, jump = dodge.jump, "dodging projectile");
+                tracing::debug!(
+                    kind = if dodge.rocket_in_play { "rocket" } else { "grenade" },
+                    ?dodge.strafe_dir,
+                    jump = dodge.jump,
+                    "dodging projectile"
+                );
                 // Dodging a rocket into lava trades damage for certain death — mirror the
                 // dodge if its world direction is hazardous, cancel it if both sides are
                 // (Plan 48 L2; the jump still fires either way).
@@ -982,7 +987,7 @@ mod tests {
         let mut frame = Frame::default();
         let mut ps = PlayerState::default();
         ps.pmove.origin = [0, 0, 0];
-        ps.pmove.velocity = [0, 0, 0]; // grounded → `best_is_rocket_jump` says jump
+        ps.pmove.velocity = [0, 0, 0]; // grounded → the dodge jump fires (T12 renamed it)
         frame.playerstate = ps;
         frame.entities.push(EntityState {
             number: 100,
