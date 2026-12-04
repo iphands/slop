@@ -2085,6 +2085,22 @@ pub(crate) async fn bot_task(
     }
 }
 
+// LOW POWER threshold as an exact fraction: warn when the effective denominator
+// (usable runs) falls below TWO THIRDS of the scheduled runs. AGENTS.md § Movement
+// Testing: "if the effective denominator is itself below ~16 the batch is LOW POWER"
+// — 16 of 24 is two thirds. Worked example: 2/3 of 24 = 16 → ed ≤ 15 warns, 16 does
+// not. Integer cross-multiplication avoids rounding. Named `batch_low_power` because
+// `jev::journal` has its own private `low_power` (decision counts) — same crate.
+const LOW_POWER_NUM: usize = 2;
+const LOW_POWER_DEN: usize = 3;
+
+/// True when the usable-run denominator falls below two thirds of the scheduled
+/// batch — AGENTS.md § Movement Testing's LOW POWER rule. Derivation on the
+/// constants above.
+fn batch_low_power(ed: usize, total: usize) -> bool {
+    ed > 0 && ed * LOW_POWER_DEN < total * LOW_POWER_NUM
+}
+
 /// Shared CLI plumbing for the two movement scenarios (Plan 10): resolve the
 /// server address + bot name, then hand off to [`scenario::run_scenario`] and map
 /// its result to a process exit code.
@@ -2213,13 +2229,16 @@ async fn run_scenario_cmd(
              `# RESULT` lines in logs/.",
         );
     }
-    // A measurement from a fraction of the batch is noise against a 24-bot baseline:
-    // say LOW POWER before anyone compares it. (exit 3 already covers ed == 0.)
+    // A measurement from a fraction of the batch is noise against the documented
+    // baseline band: say LOW POWER before anyone compares it. (exit 3 already covers
+    // ed == 0 — and `ed` is the DENOMINATOR: a clean 14/24 batch has ed = 24 and does
+    // not warn. The rule is AGENTS.md's, not a new one.)
     let ed = tally.effective_denominator();
-    if ed > 0 && ed * 2 < total {
+    if batch_low_power(ed, total) {
         tracing::warn!(
-            "LOW POWER: only {ed} of {total} runs measured — do NOT compare to the \
-             24-bot baseline (per-run verdicts above explain the missing runs)"
+            "LOW POWER: only {ed} of {total} runs measured — below two thirds of the \
+             batch; do NOT compare to the documented baseline band (AGENTS.md § \
+             Movement Testing); per-run verdicts above explain the missing runs"
         );
     }
     code
@@ -3454,6 +3473,32 @@ mod tests {
         assert_eq!(fleet_qport(65535, 1), 0, "wraps at the boundary");
         assert_eq!(fleet_qport(0, 65535), 65535);
         assert_eq!(fleet_qport(300, 2), 302, "the common case is unchanged");
+    }
+
+    // ---- T24/F5: LOW POWER threshold (the doc's rule becomes the code's) ----
+
+    #[test]
+    fn batch_low_power_threshold_matches_the_doc() {
+        // AGENTS.md: "if the effective denominator is itself below ~16 the batch is
+        // LOW POWER" — two thirds of 24 is 16, so 15 warns and 16 does not. `ed` is
+        // the DENOMINATOR (usable runs), so a clean 14/24 batch (ed=24) never warns.
+        assert!(batch_low_power(15, 24), "the plan's true case");
+        assert!(!batch_low_power(16, 24), "the plan's false case");
+        assert!(
+            !batch_low_power(0, 24),
+            "exit-3 territory: ed == 0 is never LOW POWER"
+        );
+        assert!(!batch_low_power(24, 24), "a full batch is never LOW POWER");
+        // The FRACTION, not the number 24: a regression to a hardcoded `ed < 16`
+        // would pass every case above. At total=12 the floor is ed < 8.
+        assert!(
+            batch_low_power(7, 12),
+            "the threshold scales with the batch"
+        );
+        assert!(
+            !batch_low_power(8, 12),
+            "two thirds of 12 is 8 — no warning"
+        );
     }
 
     // ---- T20: health_event (the F22 classifier) ----
