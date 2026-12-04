@@ -707,31 +707,36 @@ pub fn health_wanted(health: i32) -> bool {
     health < DEFAULT_MAX_HEALTH
 }
 
-/// A player's display name from their `CS_PLAYERSKINS` infostring. `entity_number`
+/// A player's display name from their `CS_PLAYERSKINS` slot. `entity_number`
 /// is 1-based (the player's slot + 1, as carried in `svc_packetentities`). Used
 /// by the heatmap observer to attribute obituary deaths to a victim's name.
-/// Returns `None` for non-client entity numbers or unset skin strings.
+///
+/// The slot is **not** a `\key\value\` infostring: the game code writes
+/// `va("%s\\%s", pers.netname, skin)` into it
+/// (`vendor/yquake2/src/game/player/client.c:1870-1871`), so the name is
+/// everything before the first backslash, or the whole string when there is
+/// none — exactly what `CL_LoadClientinfo` does
+/// (`vendor/yquake2/src/client/cl_parse.c:982-990`, corroborated from the model
+/// end by `cl_download.c:317-326`).
+///
+/// Returns `None` for non-client entity numbers, unset slots, and slots cleared
+/// to `""` on disconnect (`client.c:2039`). The empty case is deliberate: `""`
+/// means "no resident player". Don't "simplify" it to `Some("")` — that would
+/// make a nameless player and a vacant slot indistinguishable in the heatmap's
+/// `known_names`/`player_nodes` (cache hygiene; `parse_obituary`/`find_name`
+/// already skip empty names, so `Some("")` wastes a slot rather than corrupting
+/// a match).
 pub fn player_name(cs: &ConfigStrings, entity_number: i32) -> Option<String> {
     if !(1..=MAX_CLIENTS as i32).contains(&entity_number) {
         return None;
     }
     let idx = CS_PLAYERSKINS + (entity_number - 1) as usize;
+    // Name = everything before the first backslash; an empty (disconnected) slot
+    // yields None, not Some(""). See the doc for the vendor anchors.
     cs.get(idx)
-        .and_then(|info| infostring_value(info, "name").map(str::to_owned))
-}
-
-/// Read one `\key\value\` pair out of a Q2 infostring. Handles both leading and
-/// absent leading backslashes (the skin configstring has none).
-fn infostring_value<'a>(info: &'a str, key: &str) -> Option<&'a str> {
-    let mut parts = info.split('\\').filter(|s| !s.is_empty());
-    while let Some(k) = parts.next() {
-        match parts.next() {
-            Some(v) if k.eq_ignore_ascii_case(key) => return Some(v),
-            // No value for this key (trailing key) → stop.
-            _ => {}
-        }
-    }
-    None
+        .and_then(|s| s.split('\\').next())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
 }
 
 /// Classify an entity based on its model string.
@@ -1224,21 +1229,55 @@ mod tests {
     }
 
     #[test]
-    fn player_name_from_skin_infostring() {
+    fn player_name_parses_name_before_first_backslash() {
         let mut cs = ConfigStrings::default();
-        // entity_number=1 → CS_PLAYERSKINS+0. Infostring with no leading backslash.
-        cs.set(CS_PLAYERSKINS, "name\\Killer\\skin\\male/grunt\\hand\\0");
+        // The server writes `name\skin` (`va("%s\\%s", netname, s)`,
+        // game/player/client.c:1870-1871); CL_LoadClientinfo (cl_parse.c:982-990)
+        // takes everything before the first backslash. This is the format that
+        // FAILS on the old infostring parser (it looked for a `name` key, found
+        // none, returned None) — a genuine red, not a tautology.
+        cs.set(CS_PLAYERSKINS, "Killer\\male/grunt");
         assert_eq!(player_name(&cs, 1).as_deref(), Some("Killer"));
 
-        // entity_number=2 → CS_PLAYERSKINS+1. Infostring with leading backslash.
-        cs.set(CS_PLAYERSKINS + 1, "\\name\\Foe\\skin\\female/cyborg");
-        assert_eq!(player_name(&cs, 2).as_deref(), Some("Foe"));
+        // No backslash → the whole string is the name. Mirrors cl_parse.c:986's
+        // `if (t)` tolerating an absent delimiter; a `split_once`-shaped impl would
+        // wrongly return None here.
+        cs.set(CS_PLAYERSKINS + 1, "Solo");
+        assert_eq!(player_name(&cs, 2).as_deref(), Some("Solo"));
 
-        // Out-of-range / unset → None.
+        // A player *named* "name" / "skin": the old key-matching parser returned
+        // the SKIN for the first and None for the second; the new parser returns
+        // the name. Maximum discriminating power per line.
+        cs.set(CS_PLAYERSKINS + 2, "name\\male/grunt");
+        assert_eq!(player_name(&cs, 3).as_deref(), Some("name"));
+        cs.set(CS_PLAYERSKINS + 3, "skin\\female/cyborg");
+        assert_eq!(player_name(&cs, 4).as_deref(), Some("skin"));
+
+        // Empty slot — the server clears CS_PLAYERSKINS to "" on disconnect
+        // (client.c:2039), so `get` returns Some("") and the .filter makes it None,
+        // never Some(""). Written as a SET empty string (the real disconnect path),
+        // not an unset slot.
+        cs.set(CS_PLAYERSKINS + 4, "");
+        assert_eq!(player_name(&cs, 5), None);
+
+        // Empty NAME before the separator ("\male/grunt" — what the server writes
+        // when userinfo has no `name`): .next() is "" → None. The sharp case: a
+        // filter-BEFORE-first impl (`split('\\').filter(|s| !s.is_empty()).next()`)
+        // would return Some("male/grunt"), attributing the skin as a player name.
+        // cl_parse.c:988 gives "" here too.
+        cs.set(CS_PLAYERSKINS + 5, "\\male/grunt");
+        assert_eq!(player_name(&cs, 6), None);
+    }
+
+    #[test]
+    fn player_name_rejects_out_of_range_entity_numbers() {
+        let cs = ConfigStrings::default();
+        // entity_number is 1-based; 0, -1 and > MAX_CLIENTS are not clients.
         assert_eq!(player_name(&cs, 0), None);
         assert_eq!(player_name(&cs, -1), None);
         assert_eq!(player_name(&cs, MAX_CLIENTS as i32 + 1), None);
-        assert_eq!(player_name(&cs, 5), None); // slot never set
+        // A fresh table has no slots, so even an in-range entity 1 is unset → None.
+        assert_eq!(player_name(&cs, 1), None);
     }
 
     /// A corpse is a body-queue entity (number > maxclients) carrying the dead player's

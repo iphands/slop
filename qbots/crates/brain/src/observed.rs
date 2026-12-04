@@ -525,11 +525,13 @@ mod tests {
 
     // ---- test helpers ----
 
-    /// ConfigStrings with `name\NAME\` set for the given client entity_number.
+    /// The server's `CS_PLAYERSKINS` slot shape: `name\skin`, no leading backslash
+    /// (`va("%s\\%s", netname, s)`, `vendor/yquake2/src/game/player/client.c:1870-1871`).
+    /// `player_name` takes everything before the first backslash, so this yields `name`.
     fn enemy_skin_configstrings(entity_number: i32, name: &str) -> ConfigStrings {
         let mut cs = ConfigStrings::default();
         let idx = crate::perception::CS_PLAYERSKINS + (entity_number - 1) as usize;
-        cs.set(idx, format!("name\\{name}\\skin\\male/grunt"));
+        cs.set(idx, format!("{name}\\male/grunt"));
         cs
     }
 
