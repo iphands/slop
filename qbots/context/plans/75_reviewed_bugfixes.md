@@ -1,0 +1,1298 @@
+# Plan 75 — Reviewed bug fixes: spawn baselines, fleet shutdown, nav-graph truth, aim pitch, edge kinds, obituaries
+
+> **Status**: pending
+> **Created**: 2026-12-04
+> **Depends on**: N/A (touches code shipped by Plans 03, 08, 14, 53, 64, 65, 74 — all done)
+> **Goal**: Land the bug fixes that survived the 2026-12-04 code review, in an order where each routing or perception change is measured before the next one lands.
+> **Agent**: implementation agent (ralph-loop); live tasks (T4, T9, T17) need the human's go-ahead
+
+> **Before writing any code, re-read `context/plans/RULES.md` in full.**
+> For historical context, completed plans live in `context/plans/completed/`.
+
+---
+
+## TL;DR
+
+**What**: Fix 26 reviewed defects in seven waves — the client throws away spawn baselines, one
+late error kills a whole fleet, flat ground is stored as jump edges, movement traces use the
+wrong contents mask, fire pitch is clamped to ±15°, edge kinds are lost after replans, and the
+obituary path never fires on a real server — plus a set of small confirmed fixes.
+
+**Deliverables**:
+1. `q2proto` + `client`: spawn baselines stored and used as the delta source for new entities
+2. `qbots` supervisor: a bot that ever reached `Active` is never treated as "never joined"
+3. `world`: jump edges only on real drops; `MASK_PLAYERSOLID` for movement; map cache v27 → v28
+4. `brain`: unclamped fire pitch, correct GL lob, dodge that respects traversal, edge kinds that
+   survive replans and smoothing, a live edge blacklist, working obituaries
+5. Small fixes in the scenario harness, `generate-map-cache` and `crates/tools`
+6. Two live 24-bot band runs (after W3 and after W5), each with its prediction written first
+
+**Estimated effort**: Large (4–6 days; three tasks need a live server)
+
+---
+
+## Context
+
+### Where this plan comes from
+
+Two agents reviewed the workspace independently and a third merged their findings into a 50-item
+list. On 2026-12-04 every item was re-derived from the Rust source and from
+`vendor/yquake2/src/`: 23 held as written, 23 were right about the code but wrong about trigger,
+severity or fix, and 4 were false. The review also found 16 bugs none of the three documents
+had. The working notes are in `tmp/fixes_reviewed.md`, which is gitignored and local — everything
+a task needs is copied into this plan. Item ids (`F13`, `N1`, …) are kept so the notes can be
+cross-referenced while they exist.
+
+Nothing in the review was tested against a live server. Counts marked *(audit)* came from
+one-off scripts over the BSPs, the map cache and `logs/`; they were not re-run for this plan and
+T8 re-measures the ones that matter.
+
+### Pre-Identified Bugs
+
+#### Bug 1 (F13) — spawn baselines are parsed and thrown away
+
+`crates/client/src/parse.rs:166-174` reads each `svc_spawnbaseline` and returns `SvcEvent::Nop`.
+`crates/q2proto/src/frame.rs:110-117` then decodes every entity that is new to a frame from
+`EntityState::default()`.
+
+The server does not do that. It creates a baseline for every in-use edict with a model, sound or
+effect (`sv_init.c:160-186`, after two `RunFrame`s) and sends a new entity as a delta **from its
+baseline** (`sv_entities.c:108-113`), so every field equal to the baseline is left off the wire.
+The reference client decodes against the stored baseline (`cl_parse.c:501-513`,
+`CL_ParseBaseline` at `:956-966`).
+
+Result: a map-placed item, door, plat or train that has not changed since level start arrives
+as `modelindex=0, origin=[0,0,0]` on first sight and on every PVS re-entry. Players and
+projectiles are not baselined in a useful way (they are created or moved after level start), so
+combat works. The repo already recorded the symptom twice without naming the cause:
+
+- `context/pitfalls.md:807-809` — movers "arrive with **modelindex=0** (our delta-decode drops it)"
+- `context/brain_notes.md:364-365` — "many **null `[0,0,0]` world entities**"
+
+No offline reproduction exists yet; T1 writes it as a red test first.
+
+#### Bug 2 (N2, F2) — a bot that played for hours is "never joined"
+
+`crates/qbots/src/supervisor.rs:1168-1169` sets `had_session = true` only when `bot_task` returns
+`Ok`. The comment at `:1120-1121` already says a real session can end in `Err` (the frame-stall
+watchdog returns `ConnectionReset`). So: bot plays, server stalls, the session ends in `Err`,
+the retry's handshake times out with `TimedOut`, `!had_session` is still true, and strict mode
+(the default) fires `shared.shutdown` for the whole fleet (`:1179-1196`).
+
+The merged list blamed a stray ICMP packet during the connect stagger. That trigger is nearly
+unreachable (preflight refuses a down server) and its proposed fix — make every recv error
+retryable — would turn "port closed at start" into an endless retry loop.
+
+#### Bug 3 (N1) — flat ground becomes jump edges
+
+`crates/world/src/navgraph.rs:1656-1658`:
+
+```rust
+let floor_z = down.endpos[2];
+let drop = an[2] - floor_z;
+if !(STEP..=MAX_FALL).contains(&drop) {
+```
+
+`an` is a node origin, which sits 24 u above the floor it stands on (`floor_z + 24.0`, `:1832`).
+`floor_z` is a floor surface. On level ground `drop` is 24, `STEP` is 18 (`:28`), so the test
+passes and a `Jump` edge is added to any node two cells away that has no walk edge. *(audit)*:
+34,911 of q2dm1's 48,250 jump edges are flat. Brains press jump on them.
+
+#### Bug 4 (F15) — movement is traced with `MASK_SOLID`
+
+`crates/world/src/collision.rs:22` defines the only solid mask, `CONTENTS_SOLID |
+CONTENTS_WINDOW`, and all 107 uses in the workspace share it. The server moves players with
+`MASK_PLAYERSOLID` (`shared.h:555-557`, `client.c:1618,2055`), which adds `CONTENTS_PLAYERCLIP`
+(`0x10000`). Player-clip brushes are invisible walls and floors to us. *(audit)*: q2dm1 has 27
+such brushes, q2dm4 has 125, q2dm3 has 11; on the q2dm1 cache 677 play-component nodes sit
+inside one.
+
+#### Bug 5 (N3, F21) — fire pitch clamped to ±15°, GL lob inverted
+
+`crates/brain/src/aim.rs:96` and `crates/brain/src/brains/q3/aim.rs:166` clamp the pitch sent in
+the usercmd to ±15°. Eraser clamps the bot **model's** tilt and fires along the unclamped vector
+(`bot_wpns.c:364-369` then `:380` — in a gamecode bot `s.angles` is the body, not the aim). For
+us the usercmd pitch *is* the aim, so an enemy 23° above is shot at 15°.
+
+`aim.rs:83-89` adds the GL lob with the wrong sign. Our pitch is Q2's convention — negative is
+up (`aim.rs:170`: `(-dir.z).atan2(…)`) — and Eraser does `angles[PITCH] -= 15 * …`
+(`bot_wpns.c:1045`). We add, so the grenade is aimed 15° **down** at range. The test at
+`aim.rs:319-326` asserts the wrong sign.
+
+#### Bug 6 (N5, F19, F44c) — the edge kind is lost after a replan or a smooth
+
+`NavigationDriver` answers "is this a jump / swim / ride / teleport edge?" from
+`(prev_waypoint, current_waypoint)` (`crates/brain/src/nav.rs:290-296`). `prev_waypoint` is only
+written when a waypoint is reached (`:690`) or the goal is reached (`:696`). `commit_path`
+(`:255-281`) and `force_replan` (`:743-747`) do not touch it, so after any replan it names a node
+from the old path and the first edge reads as `Walk`. `smooth_path`
+(`crates/world/src/navgraph.rs:1015-1038`) checks geometry only and can drop the far node of a
+non-Walk edge, with the same effect.
+
+#### Bug 7 (F16) — the edge blacklist is never consulted in a fleet
+
+`nav.rs:214-221` passes `edge_blacklist` to A\* only when there is no risk overlay. The fleet
+sets an overlay every tick (`crates/qbots/src/main.rs:1763-1764`), so the fall-off-ledge edge
+recorded at `nav.rs:616` is never used. The set is also unbounded.
+
+#### Bug 8 (N7) — the obituary path is dead on a real server
+
+`crates/brain/src/perception.rs:682-689` reads `CS_PLAYERSKINS` as an infostring and looks for
+the key `name`. The server writes `name\skin` (`client.c:1870-1871`). `known_names` therefore
+only ever holds our own name and `on_print` never attributes a death. The test at
+`perception.rs:1195-1203` pins the invented format.
+
+### Why one plan in waves
+
+The fixes interact: baselines make items visible, which exposes a latent "park on a health pack"
+bug; two world fixes and three brain fixes change routes, and the movement band can only say
+which one hurt if they are measured apart. One plan with ordered waves and two band runs keeps
+that order explicit. The rejected alternative was seven small plans; it would have lost the
+ordering between them and spread one cache-version story over three trackers.
+
+### Why the order
+
+1. Baselines first: it is the largest correctness gap and everything item-related sits on it.
+2. Fleet shutdown next: small, isolated, and it protects every later live run.
+3. Nav-graph truth before any brain routing change, with its own band run.
+4. Aim and dodge are independent of routing and can land any time after W1.
+5. Edge kinds, blacklist and wall-replan change routing again: second band run.
+6. Obituaries, then small fixes.
+
+### Key Facts
+
+Checked 2026-12-04 by reading the cited lines unless marked otherwise.
+
+- **Gate is green today.** `cargo fmt --check` clean, `cargo test --workspace` 722 passed,
+  `cargo clippy --all-targets --all-features -- -D warnings` exit 0 from a clean target dir
+  (cargo 1.98.1). Run 2026-12-04.
+- **Baselines**: `MAX_EDICTS` is 1024 (`shared.h:185`). The server passes `NULL` as the delta
+  source when `newnum >= sv.numbaselines` (`sv_entities.c:112`), so "no baseline → decode from
+  zero" stays correct for those.
+- **Level reset**: `Conn::reset_level_state` (`conn.rs:413-418`) runs on the `changing` and
+  `reconnect` stufftexts and on `svc_reconnect` (`conn.rs:288,300,334`) — all before the new
+  level's baselines arrive.
+- **`event`**: the reference client zeroes `event` whenever `U_EVENT` is absent
+  (`cl_parse.c:272-279`); our carry-through clones keep the old value (`frame.rs:102-108,128-134`).
+- **Health pickup**: the server refuses a health item when `health >= max_health` unless the
+  item has `HEALTH_IGNORE_MAX` (`g_items.c:842-848`). `EntityClass` has one `ItemHealth` variant
+  (`perception.rs:48-59`), so stimpacks and mega cannot be told apart from medkits today.
+- **`bot_task` already tracks `was_active`** (`main.rs:971,1114,1268`) and uses it to pick the
+  error kind for a rejected or timed-out *re*-handshake (`:1171-1175`, `:1235-1239`). It does not
+  reach the supervisor.
+- **`nav.update(pos, None)`**: `cm` gates exactly one branch in `update`, the flat-wall replan
+  (`nav.rs:642`). `main`, `q3` and `xon` pass `None` (`brains/main.rs:461`, `brains/q3/mod.rs:287,
+  972,977`, `brains/xon/mod.rs:228`); `runtester` passes `Some(cm)` (`brains/runtester.rs:86`).
+- **Scenario runs never call `set_risk_overlay`** (only `main.rs:1764` does). The harness plans
+  unweighted, the fleet weighted.
+- **`path_excluding_edges` has diverged from `path_inner`**: it lacks the z-penalty at
+  `navgraph.rs:1789-1790` (compare `:955-960`).
+- **Cache version** is `26` (`mapcache.rs:90`). The fingerprint covers BSP checksums and
+  generation constants, not code, so a generation change without a bump loads stale caches.
+- **Map cache and pak are present locally**: `data/mapcache/24/`, `vendor/baseq2/`.
+- **Server**: SERIES records the arena server parked on q2dm3 (`timelimit 0`). The band needs
+  q2dm1 parked. Not probed for this plan.
+- *unconfirmed — confirm in T10*: the exact `pmove.c` line that clamps view pitch to ±89.
+- *unconfirmed — confirm in T6*: whether swim, ride or ladder nodes (which do not rest 24 u above
+  a floor) reach the loop in `detect_jump_edges`.
+- *unconfirmed — confirm in T24*: whether `BrainOutput` already exposes the recovery action.
+
+### Rejected Claims
+
+Investigated and **not** to be fixed as the merged list describes. Recorded so a later pass does
+not redo them.
+
+- **"One lost frame → permanent garbage perception" (was the list's P0).** The server deltas
+  from the frame we acked (`sv_user.c:686-690`, `sv_entities.c:406-422`) and we only ack frames
+  we stored (`conn.rs:346-347`). Lose frame N and N+1 arrives as a delta from N−1, which we
+  hold. The missing `-1` ack when `!valid` is a parity gap with no known trigger — a follow-up.
+- **"The clippy gate is red."** It exits 0 here (see Key Facts).
+- **"Re-baseline the movement band because `farthest_reachable_spawn` falsely reports Reached."**
+  The fallback returns the bot's own position (`scenario.rs:1034-1037`) but has never fired:
+  *(audit)* across 6,861 archived runs the fastest `reached=1` is 3.12 s.
+- **"A stray ICMP packet kills the fleet."** See Bug 2.
+- **"`--jobs 0` exits 0."** It panics (`main.rs:2400-2402`, modulo by zero). The glob-matches-
+  nothing path already returns `FAILURE`. The real silent success is a worker panic (T25).
+- **F18 popularity overlay floors an edge** — needs two enemies on one node for ~17 s under
+  default weights. Inert.
+- **F30 zb2 stands still with no route** — it wanders on recovery's heading; the proposed fix
+  panics at `zb2.rs:451`.
+- **F32a jev uses a stale graph after a map change** — unreachable while `nav_driver` is `None`.
+- **F49m keyboard clamp** — matches the Xonotic source.
+- **"Wire `bridge_components` back in"** — it was removed on purpose (`980056703`).
+
+**Proposed fixes that break something as written** — if these items are picked up later, do not
+copy the fix from the merged list: F6 (`.or(cfg.fleet.qport_base)` does not type-check and pins
+every fleet to 28000), F17 (a floor check in `connect_node_to_nearby` disconnects lifts), F24
+(`<=`/`>=` trips `debug_assert!(!(retreat && chase))`), F44e (strands 18–19 u ledges), F48
+(drops rim-hazard avoidance for q3/jev/xon), F50c (a 2048 cap desyncs the stream — return `Err`).
+
+### Relation to Plan 71
+
+Plan 71 is deferred with three open tasks in `recover.rs` and `combat.rs`. This plan does not
+touch those functions and does not resume it.
+
+---
+
+## Step-by-Step Tasks
+
+> **Rule B: commit at the end of every task**, as `task(TN): …`, with the tracker row in the same
+> commit, chained on the gate: `just all > /tmp/gate.log 2>&1 && git add <paths> && git commit …`.
+> Never batch two tasks. Tests are written first and must fail before the fix (say so in the
+> tracker note if one cannot).
+
+### Wave 1 — Perception (T1–T4)
+
+### T1: Keep spawn baselines and delta new entities from them (F13)
+
+**Files**: `crates/q2proto/src/frame.rs`, `crates/client/src/parse.rs`, `crates/client/src/conn.rs`
+
+**What to do**:
+1. `q2proto`: add `pub struct Baselines` (entity number → `EntityState`; `get`, `set`, `clear`).
+   Cite `cl_entities[n].baseline` (`cl_parse.c:956-966`).
+2. `parse_packet_entities` and `parse_frame` take `&Baselines`. A new entity decodes from its
+   baseline, or from `EntityState::default()` when there is none (`sv_entities.c:112`).
+3. `client`: `SvcEvent::Spawnbaseline(EntityState)` replaces the `Nop`; `Conn` owns a `Baselines`,
+   stores each one in `on_payload`, passes it to `parse_frame`, and clears it in
+   `reset_level_state` **and** when a `ServerData` arrives (the reference client clears state in
+   `CL_ParseServerData`).
+4. Fix the stale comments at `conn.rs:341-342` and `parse.rs:126-127` that say baselines stop the
+   parse loop.
+
+**Before** (`frame.rs:110-117`):
+```rust
+        // Delta source: the matching old entity, or a null baseline for a new entity.
+        let from = if old_idx < old_ents.len() && old_ents[old_idx].number == newnum {
+            let e = old_ents[old_idx].clone();
+            old_idx += 1;
+            e
+        } else {
+            EntityState::default()
+        };
+```
+
+**After**:
+```rust
+        // Delta source: the matching old entity, else this entity's spawn baseline
+        // (`sv_entities.c:108-113` sends a new entity relative to `sv.baselines[newnum]`;
+        // `cl_parse.c:501-513` decodes against it), else zero when it has none.
+        let from = if old_idx < old_ents.len() && old_ents[old_idx].number == newnum {
+            let e = old_ents[old_idx].clone();
+            old_idx += 1;
+            e
+        } else {
+            baselines.get(newnum).cloned().unwrap_or_default()
+        };
+```
+
+**Before** (`parse.rs:166-174`):
+```rust
+        SvcOp::Spawnbaseline => {
+            // Parse and discard: the bot gets all entity state from game frames.
+            // We still need to advance the cursor so we don't miss the "precache"
+            // stufftext that comes after the last baseline batch.
+            let null = EntityState::default();
+            let (number, bits) = EntityState::parse_bits(r)?;
+            EntityState::read_delta(r, &null, number, bits)?;
+            SvcEvent::Nop
+        }
+```
+
+**After**:
+```rust
+        SvcOp::Spawnbaseline => {
+            // `CL_ParseBaseline` (`cl_parse.c:956-966`): a full state, delta'd from zero.
+            // The frame decoder needs it — the server omits every field of a new entity
+            // that still equals its baseline.
+            let null = EntityState::default();
+            let (number, bits) = EntityState::parse_bits(r)?;
+            SvcEvent::Spawnbaseline(EntityState::read_delta(r, &null, number, bits)?)
+        }
+```
+
+**Tests** (red first; follow the `Writer` fixtures at `frame.rs:191-243`):
+1. `new_entity_decodes_from_baseline`: baseline `{number 5, modelindex 7, origin (100,200,300)}`;
+   a packet whose entity 5 carries only `U_OLDORIGIN` decodes with that modelindex and origin.
+   **Fails today** (decodes zeros).
+2. `new_entity_without_baseline_decodes_from_zero`: same packet, empty table → today's result.
+3. `client`: a payload with `svc_spawnbaseline` followed by a frame yields the baseline's fields
+   in `conn.frame`; a level reset empties the table.
+
+**Verify**: `cargo test -p q2proto baseline && cargo test -p client baseline`, then `just all`.
+
+**Commit**: `task(T1): keep spawn baselines and delta new entities from them`
+
+### T2: Zero `event` on carried-through entities (N12)
+
+**File**: `crates/q2proto/src/frame.rs`
+
+**What to do**: in both carry-through loops (`:102-108`, `:128-134`) set `e.event = 0`. The
+server omitted the entity, so it has no event this frame (`cl_parse.c:272-279`). Latent today —
+nothing reads `event` — but T1 makes item-respawn events reachable.
+
+**Before** (`frame.rs:102-108`):
+```rust
+        while old_idx < old_ents.len() && old_ents[old_idx].number < newnum {
+            let mut e = old_ents[old_idx].clone();
+            e.old_origin = e.origin;
+            e.old_origin_explicit = false; // client-filled, and a zero delta anyway
+            out.push(e);
+            old_idx += 1;
+        }
+```
+
+**After**: the same loop with `e.event = 0; // events last one frame (cl_parse.c:272-279)`
+added after the `old_origin_explicit` line, and the same line in the trailing loop.
+
+**Test**: an old entity with `event = 3` carried through an empty delta comes out with `event == 0`.
+
+**Verify**: `cargo test -p q2proto carried`, then `just all`.
+
+**Commit**: `task(T2): events do not survive a carried-through entity`
+
+### T3: Do not walk to health the server will refuse (N6)
+
+**Files**: `crates/brain/src/fsm.rs`, `crates/brain/src/items.rs`
+
+**What to do**: once T1 lands, health packs are visible. `fsm.rs:147-158` sends a roaming bot to
+the nearest `ItemHealth` with no need check, and `items.rs:186-201,213-258` rate health at full
+health. The server refuses the pickup (`g_items.c:842-848`), so the bot stands on the pad. Skip
+`ItemHealth` when `health >= 100` in all three pickers. Stimpacks and mega are takeable at full
+health but share the class; losing them at full health is accepted here and listed as a follow-up.
+
+**Before** (`fsm.rs:147-153`):
+```rust
+    fn roam(&self, view: &Worldview) -> BehaviorIntent {
+        // Seek nearest roam node or random item
+        let goal = view
+            .nearest_item(crate::perception::EntityClass::ItemHealth)
+            .or_else(|| view.nearest_item(crate::perception::EntityClass::ItemArmor))
+            .map(|item| NavGoal::Position(item.origin));
+```
+
+**After**:
+```rust
+    fn roam(&self, view: &Worldview) -> BehaviorIntent {
+        // The server refuses health at full health (`g_items.c:842-848`), so a full-health
+        // bot sent to a health pack stands on it forever.
+        let wants_health = view.self_state().health < 100;
+        let goal = wants_health
+            .then(|| view.nearest_item(crate::perception::EntityClass::ItemHealth))
+            .flatten()
+            .or_else(|| view.nearest_item(crate::perception::EntityClass::ItemArmor))
+            .map(|item| NavGoal::Position(item.origin));
+```
+
+**Tests**: full-health view with a health pack and an armor shard → roam goal is the armor;
+health 60 → the health pack; `best_item_goal` and `best_item_goal_weighted` never return
+`ItemHealth` at health 100.
+
+**Verify**: `cargo test -p brain health`, then `just all`.
+
+**Commit**: `task(T3): full-health bots do not target health packs`
+
+### T4: Confirm baselines on a live server; correct the two notes (live)
+
+**Files**: `context/pitfalls.md`, `crates/qbots/src/main.rs` (comment at `:1543-1548`),
+`context/brain_notes.md`
+
+**What to do**: needs the human's go-ahead. With the post-T1 binary run
+`QBOTS_OBSERVE_MOVERS=1 cargo run -p qbots -- connect-one` for about a minute on a map with
+movers (q2dm3 as parked is fine). Then rewrite `pitfalls.md:807-809` (movers do carry a
+modelindex; the old note described this bug), fix the `main.rs` comment, and add a dated
+`brain_notes.md` entry. Re-read Plan 74's "PVS does not carry a pad" conclusion and note in the
+tracker whether it still stands.
+
+**Expected observation** (written 2026-12-04): moving brush entities log `mi > 0` and a model
+name `*N` instead of `mi=0` / `*?(brush)`. If they still log `mi=0`, T1 is wrong or the server
+sends movers differently than the vendor source says — stop and record it; do not edit the notes.
+
+**Verify**: the log lines pasted into the tracker Evidence table; `just all`.
+
+**Commit**: `task(T4): live check — movers carry their modelindex; notes corrected`
+
+**Wave 1 exit gate**: `just all` green; T4 observed, or T4 marked `blocked` with the reason and
+the notes left untouched.
+
+### Wave 2 — Fleet (T5)
+
+### T5: A bot that ever reached Active is not "never joined" (N2, F2)
+
+**Files**: `crates/qbots/src/stats.rs`, `crates/qbots/src/main.rs`, `crates/qbots/src/supervisor.rs`
+
+**What to do**:
+1. `FleetStats`: `mark_joined(name)` and `has_joined(name)` (a flag on the per-bot entry).
+2. `bot_task`: call `stats.mark_joined(name)` where `was_active` first becomes true
+   (`main.rs:1114`, `:1268`).
+3. Supervisor: after every task end, `had_session |= shared.stats.has_joined(&name)`. Move the
+   fatal/retry/drop decision into a pure function (`classify_session_end(kind, had_session,
+   loose_botcap)`) so it can be unit-tested, as `scenario.rs` does for its verdict.
+4. Fix the comment at `supervisor.rs:1104-1107`, which says `Ok` is what marks a session.
+
+No separate F2 change is needed: once `had_session` is true, a `ConnectionRefused` from
+`sock.recv` (`main.rs:1108-1109`) falls through to the normal retry. Before `Active` it stays
+fleet-fatal, which is Plan 53's intent.
+
+**Before** (`supervisor.rs:1167-1171`):
+```rust
+        match result {
+            Ok(()) => {
+                had_session = true;
+                tracing::info!(%name, "bot task exited");
+            }
+```
+
+**After**:
+```rust
+        // A session is real once the bot reached Active, however the task then ended —
+        // the stall watchdog and a server restart both end a genuine session in `Err`.
+        had_session |= shared.stats.has_joined(&name);
+        match result {
+            Ok(()) => {
+                had_session = true;
+                tracing::info!(%name, "bot task exited");
+            }
+```
+
+**Tests**: `classify_session_end` — `TimedOut` + never joined + strict → fleet-fatal; `TimedOut`
++ joined → retry; `ConnectionRefused` + joined → retry; never joined + loose → drop this bot;
+`ConnectionReset` → retry in every case. `FleetStats::has_joined` false until marked, and it
+survives `register` being called again.
+
+**Verify**: `cargo test -p qbots session_end`, then `just all`.
+
+**Commit**: `task(T5): a bot that reached Active is never classed as a failed join`
+
+### Wave 3 — Nav-graph truth (T6–T9)
+
+### T6: Jump edges only where the floor really drops (N1)
+
+**Files**: `crates/world/src/navgraph.rs`, `crates/world/src/mapcache.rs`
+
+**What to do**: compare floor to floor. First confirm which node kinds reach the loop (see Key
+Facts); if water or ride nodes do, skip them or document why the 24 u offset holds for them.
+Bump `VERSION` to 27 with a comment in the existing style.
+
+**Before** (`navgraph.rs:1656-1660`):
+```rust
+                    let floor_z = down.endpos[2];
+                    let drop = an[2] - floor_z;
+                    if !(STEP..=MAX_FALL).contains(&drop) {
+                        continue; // not a meaningful downward ledge
+                    }
+```
+
+**After**:
+```rust
+                    let floor_z = down.endpos[2];
+                    // A node origin sits 24 u above its floor (`floor_z + 24.0` where nodes
+                    // are sampled). Compare floor with floor: measured from the origin, level
+                    // ground read as a 24 u "drop" and passed the STEP test.
+                    let drop = (an[2] + HULL_MINS[2]) - floor_z;
+                    if !(STEP..=MAX_FALL).contains(&drop) {
+                        continue; // not a meaningful downward ledge
+                    }
+```
+
+**Tests**: a flat synthetic floor with a grid of nodes → `detect_jump_edges` returns 0 (**fails
+today**); a 64 u ledge still yields a jump edge. Use the synthetic-`CollisionModel` style of the
+existing tests near `navgraph.rs:2516`.
+
+**Verify**: `cargo test -p world jump`, then `just all` (pak-gated tests run when
+`vendor/baseq2` is present — it is).
+
+**Commit**: `task(T6): jump edges need a real drop (floor to floor); cache v27`
+
+### T7: Movement traces use `MASK_PLAYERSOLID` (F15)
+
+**Files**: `crates/world/src/collision.rs`, `crates/world/src/navgraph.rs`,
+`crates/world/src/navmesh/heightfield.rs`, `crates/world/src/navmesh/polymesh.rs`,
+`crates/world/src/build.rs`, `crates/world/src/deadly.rs`, `crates/brain/src/{nav,recover,hazard,
+pursuit,stall,recorder,xonnav}.rs`, `crates/brain/src/brains/{zb2.rs,xon/mod.rs}`,
+`crates/world/src/mapcache.rs`
+
+**What to do**:
+1. Add `CONTENTS_PLAYERCLIP = 0x10000`, `CONTENTS_MONSTER = 0x2000000` and `MASK_PLAYERSOLID`
+   (`shared.h:522,555-557`) beside `MASK_SOLID`.
+2. Classify each of the 107 `MASK_SOLID` uses with one rule and record the per-file counts in
+   the tracker: **"can a player's hull stand or move here?" → `MASK_PLAYERSOLID`**; **sight,
+   shot and splash traces → unchanged**. That keeps `los.rs`, `aim.rs`, `brains/q3/aim.rs` on
+   `MASK_SOLID`.
+3. Include the two `point_contents & MASK_SOLID` loops (`navgraph.rs:1857`,
+   `navmesh/heightfield.rs:278`).
+4. Bump `VERSION` to 28.
+5. `crates/tools` binaries are diagnostics: switch them only where they claim to reproduce
+   generation.
+
+**Before** (`collision.rs:21-22`):
+```rust
+/// Solid + window: the mask for "is this blocking movement?".
+pub const MASK_SOLID: i32 = CONTENTS_SOLID | CONTENTS_WINDOW;
+```
+
+**After**:
+```rust
+/// Solid + window (`shared.h:554`): what blocks sight and shots. NOT what blocks a player —
+/// use [`MASK_PLAYERSOLID`] for anything a hull stands on or moves through.
+pub const MASK_SOLID: i32 = CONTENTS_SOLID | CONTENTS_WINDOW;
+/// `CONTENTS_PLAYERCLIP` (`shared.h:522`): invisible brushes that block players only.
+pub const CONTENTS_PLAYERCLIP: i32 = 0x10000;
+/// `CONTENTS_MONSTER` (`shared.h`): never set in a BSP; kept for mask parity.
+pub const CONTENTS_MONSTER: i32 = 0x0200_0000;
+/// `MASK_PLAYERSOLID` (`shared.h:555-557`): the mask the server moves players with
+/// (`client.c:1618,2055`).
+pub const MASK_PLAYERSOLID: i32 =
+    CONTENTS_SOLID | CONTENTS_PLAYERCLIP | CONTENTS_WINDOW | CONTENTS_MONSTER;
+```
+
+**Tests**: a synthetic model with one `CONTENTS_PLAYERCLIP` brush — a hull trace with
+`MASK_PLAYERSOLID` stops at it, with `MASK_SOLID` passes through; a constant-pin test against the
+vendor values (the style Plan 17 introduced).
+
+**Verify**: `cargo test -p world playerclip`, then `just all`.
+
+**Commit**: `task(T7): movement traces use MASK_PLAYERSOLID; cache v28`
+
+### T8: Regenerate all eight maps and record what changed (measurement)
+
+**Files**: tracker Evidence only (`data/mapcache/` is gitignored)
+
+**What to do**: `just mapcache`. Record per map: ok/fail, node count, edge count, jump-edge
+count, connectivity warnings, spawns connected. For q2dm1 also record the count from the v26
+cache (regenerate once from the commit before T6 into a scratch `--out-dir` if the old cache is
+gone).
+
+**Expected observation** (written 2026-12-04): 8/8 maps generate with zero connectivity
+warnings. q2dm1 jump edges fall from about 48,250 to about 13,000 (the audit's 34,911 flat ones
+removed). Node counts fall slightly on q2dm1, q2dm3 and q2dm4 (nodes inside clip brushes).
+**If a map loses spawn connectivity, stop**: flat jump edges or clip-blind walk edges were
+hiding a missing connection. Record which component split and where; do not loosen a threshold
+to get the count back.
+
+**Verify**: the table in the tracker; `cargo test -p world` green.
+
+**Commit**: `task(T8): map cache v28 regenerated — edge counts recorded`
+
+### T9: Movement band after the world fixes (live)
+
+**Files**: tracker Evidence only
+
+**What to do**: needs the human's go-ahead **and q2dm1 parked with no other players** (the
+arena server was left on q2dm3 — the human parks the map; an agent rcon was refused before).
+Commit the prediction to the tracker first, then run one 24-bot batch:
+`cargo run -p qbots --release -- spawn-to-spawn --count 24`. Read `effective R/C` as
+`CLAUDE.md` § Movement Testing defines it.
+
+**Expected observation** (written 2026-12-04): effective 13–16 of 24 with 0 deferred, and fewer
+`A` (airborne) frames per run than a pre-T6 log, because bots stop hopping on level ground.
+Below 13/24 with 0 deferred is an investigation, not a tuning job: re-run once, then bisect T6
+against T7 by building each commit. A LOW POWER batch is void — fix the server and re-run.
+
+**Verify**: the batch's summary line and the per-run flag counts in the tracker.
+
+**Commit**: `task(T9): band after nav-graph fixes — <R>/<C>`
+
+**Wave 3 exit gate**: T8 shows 8/8 connected; T9 is inside or above the band, or the regression
+is written up and the human has decided whether to continue.
+
+### Wave 4 — Aim and dodge (T10–T12)
+
+### T10: Fire along the real pitch; lob grenades up (N3, F21)
+
+**Files**: `crates/brain/src/aim.rs`, `crates/brain/src/brains/q3/aim.rs`
+
+**What to do**: replace the ±15° clamp with the view-pitch limit the server enforces (±89;
+confirm the `pmove.c` line and cite it). Subtract the lob. Three tests pin the old behaviour
+(`aim.rs:308-317`, `:319-326`, `:363`; `q3/aim.rs:215`) — rewrite them and say in the commit
+message that they asserted the bug.
+
+**Before** (`aim.rs:83-96`):
+```rust
+    let pitch = if matches!(weapon, Weapon::GrenadeLauncher) {
+        let lob = if range >= 384.0 {
+            15.0
+        } else {
+            15.0 * (2.0 * range / 384.0 - 1.0)
+        };
+        pitch + lob
+    } else {
+        pitch
+    };
+
+    // Eraser clamps aim pitch to ±15° (`:368`). Apply after the GL lob so a
+    // maximum lob still respects the cap.
+    (yaw, pitch.clamp(-PITCH_CLAMP_DEG, PITCH_CLAMP_DEG))
+```
+
+**After**:
+```rust
+    let pitch = if matches!(weapon, Weapon::GrenadeLauncher) {
+        let lob = if range >= 384.0 {
+            15.0
+        } else {
+            15.0 * (2.0 * range / 384.0 - 1.0)
+        };
+        // Q2 pitch is negative-up (see `vec3_to_angles`); Eraser SUBTRACTS the lob
+        // (`bot_wpns.c:1045`) to aim higher at range.
+        pitch - lob
+    } else {
+        pitch
+    };
+
+    // Eraser's ±15° (`bot_wpns.c:368`) limits the bot MODEL's tilt; it fires along the
+    // unclamped vector (`:364-365`, `:380`). Our usercmd pitch IS the aim, so the only
+    // limit is the server's view-pitch clamp.
+    (yaw, pitch.clamp(-MAX_VIEW_PITCH_DEG, MAX_VIEW_PITCH_DEG))
+```
+
+**Tests**: target 45° above → pitch ≈ −45 (**fails today**, gives −15); GL at 500 u level →
+pitch ≈ −15 (up); GL at point-blank → positive (down), as Eraser.
+
+**Verify**: `cargo test -p brain aim`, then `just all`.
+
+**Commit**: `task(T10): fire along the real pitch; GL lob aims up (tests asserted the bug)`
+
+### T11: Dodge does not override a traversal (F25)
+
+**File**: `crates/brain/src/brains/main.rs`
+
+**What to do**: the dodge at `:813-835` runs after `traverse.apply` with no gate; on a boarded
+train any strafe slides the bot off, and the jump fires even when the strafe was hazard-
+cancelled. Skip the dodge while the traversal executor owns movement this tick. `gates` is
+scoped inside the nav block (`:731`), so either hoist it or keep the result of `apply(..)` in a
+local, as `xon` does. Check `q3` and `zb2` for the same shape and fix them in this task if they
+have it.
+
+**Before** (`brains/main.rs:813-814`):
+```rust
+        let dodge = self.danger.evaluate(view, self.skill.combat());
+        if dodge.is_active() {
+```
+
+**After**:
+```rust
+        let dodge = self.danger.evaluate(view, self.skill.combat());
+        // A ride, ladder or swim leg owns the legs: a strafe on a moving train is a fall
+        // into whatever the train crosses (Plan 43's zero-input carry).
+        if dodge.is_active() && !traversal_owns_movement {
+```
+
+**Test**: a brain tick with an incoming rocket while the executor reports a boarded ride →
+`side == 0`, no jump; the same tick without the ride → a strafe.
+
+**Verify**: `cargo test -p brain dodge`, then `just all`.
+
+**Commit**: `task(T11): projectile dodge yields to ride/ladder/swim legs`
+
+### T12: Only rockets trigger the dodge jump (F26)
+
+**File**: `crates/brain/src/danger.rs`
+
+**What to do**: the comment at `:114-116` says "only jump for rockets", but `best` carries
+`(score, side)` and `best_is_rocket_jump` (`:131-134`) never sees the threat kind. Carry it.
+
+**Before** (`danger.rs:107-121`):
+```rust
+            if best.is_none_or(|(s, _)| score > s) {
+                best = Some((score, side));
+            }
+        }
+
+        match best {
+            Some((_, dir)) => {
+                // Jump on the dodging frame to clear splash / get off the line.
+                // (We don't have a grounded oracle, so only jump for rockets —
+                // grenades arc and a jump can be counterproductive; strafe suffices.)
+                let jump = best_is_rocket_jump(view);
+                DodgeAction {
+                    strafe_dir: dir,
+                    jump,
+                }
+            }
+```
+
+**After**:
+```rust
+            if best.is_none_or(|(s, _, _)| score > s) {
+                best = Some((score, side, is_rocket));
+            }
+        }
+
+        match best {
+            Some((_, dir, is_rocket)) => {
+                // Jump only for a rocket, and only when roughly grounded. Grenades arc:
+                // a jump there is counterproductive; the strafe suffices.
+                let jump = is_rocket && roughly_grounded(view);
+                DodgeAction {
+                    strafe_dir: dir,
+                    jump,
+                }
+            }
+```
+
+**Test**: a closing grenade → strafe, `jump == false` (**fails today**); a closing rocket →
+`jump == true`.
+
+**Verify**: `cargo test -p brain danger`, then `just all`.
+
+**Commit**: `task(T12): grenades no longer trigger the dodge jump`
+
+### Wave 5 — Edge kinds and replanning (T13–T17)
+
+### T13: `prev_waypoint` follows the path it belongs to (N5, F19)
+
+**File**: `crates/brain/src/nav.rs`
+
+**What to do**: `commit_path` sets `prev_waypoint` to the path's first node (the edge being
+walked is `path[0] → path[1]`); `force_replan` clears it; `smooth_with_cm` sets it when it
+re-anchors to `path[1]` (`:814-820`).
+
+**Before** (`nav.rs:278-280`):
+```rust
+        self.current_waypoint = Some(first);
+        self.goal_age_ticks = 0;
+        self.goal_abandoned = false;
+```
+
+**After**:
+```rust
+        self.current_waypoint = Some(first);
+        // The edge now being walked is path[0] → path[1]. Left stale, `prev_waypoint`
+        // named a node of the OLD path and the first edge of every replan read as Walk —
+        // a jump, ride, teleport or swim leg silently became a walk.
+        self.prev_waypoint = (self.current_path.len() > 1).then(|| self.current_path[0]);
+        self.goal_age_ticks = 0;
+        self.goal_abandoned = false;
+```
+
+**Tests**: a graph whose first edge is a Jump → `current_edge_is_jump()` is true right after
+`set_goal` (**fails today**); plan A, walk two nodes, replan to B whose first edge is Swim →
+`current_edge_is_swim()` true and no stale jump.
+
+**Verify**: `cargo test -p brain prev_waypoint`, then `just all`.
+
+**Commit**: `task(T13): prev_waypoint is reset with the path, so first edges keep their kind`
+
+### T14: Smoothing never removes the end of a non-Walk edge (F44c)
+
+**File**: `crates/world/src/navgraph.rs`
+
+**What to do**: in `smooth_path`'s forward scan (`:1018-1038`), stop before skipping over an
+edge that is not `Walk`: node `j` may be chosen as "furthest" only if every edge between the
+commit index and `j` is `Walk`, and both ends of a non-Walk edge stay in the result.
+
+**Before** (`navgraph.rs:1018-1025`):
+```rust
+            for (j, &node_idx) in path.iter().enumerate().skip(commit_idx + 1) {
+                let candidate = self.nodes[node_idx];
+                // Don't smooth across significant elevation changes: the trace
+                // may clear staircase interiors even though the bot can't walk there
+                // directly (it needs the actual stair geometry underfoot).
+                if (candidate[2] - apex[2]).abs() > MAX_SMOOTH_DZ {
+                    break;
+                }
+```
+
+**After**: the same loop with, as its first check,
+```rust
+                // A jump/swim/ride/teleport edge is an instruction, not geometry: the
+                // follower reads its kind from the two nodes it joins. Never shortcut
+                // across one, and never drop either end.
+                if j > commit_idx + 1
+                    && !matches!(self.edge_kind(path[j - 1], path[j]), EdgeKind::Walk)
+                {
+                    break;
+                }
+```
+and the matching rule that a non-Walk edge leaving `commit_idx` commits exactly `commit_idx + 1`.
+
+**Tests**: a straight, LOS-clear path A–B–C–D where B→C is a Ride edge → smoothed result still
+contains B and C adjacent (**fails today**: it collapses to A–D); the existing smoothing tests
+at `:2516,2549,2757` stay green.
+
+**Verify**: `cargo test -p world smooth`, then `just all`.
+
+**Commit**: `task(T14): path smoothing keeps both ends of non-walk edges`
+
+### T15: The edge blacklist works under an overlay, and is bounded (F16)
+
+**Files**: `crates/brain/src/nav.rs`, `crates/world/src/navgraph.rs`
+
+**What to do**:
+1. `NavGraph`: one weighted A\* that takes a node overlay **and** an edge blacklist. Route
+   `path_excluding_edges` through `path_inner` so the two stop diverging (this gives the
+   blacklist path the z-penalty it lacks — a small route change, measured in T17).
+2. `plan_path`: pass `edge_blacklist` in the overlay branch and in the degeneracy fallback
+   (`:246`, which calls `path_excluding` and drops it again).
+3. Bound the blacklist with a FIFO cap like `LEDGE_BLACKLIST_MAX`. Do **not** clear it on
+   goal-reached: a roaming bot reaches a goal every few seconds and would forget each fall.
+
+**Before** (`nav.rs:224-234`):
+```rust
+        let path = if bl.is_empty() {
+            self.nav_graph.path_weighted(start, target, overlay)?
+        } else {
+            const PENALTY: f32 = 1_000_000.0;
+            let combined: Vec<f32> = overlay
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| if bl.contains(&i) { v + PENALTY } else { v })
+                .collect();
+            self.nav_graph.path_weighted(start, target, &combined)?
+        };
+```
+
+**After**: the same block calling the new edge-aware function with `&self.edge_blacklist` in
+both arms. Target symbol: `NavGraph::path_weighted_excluding_edges` (new), built on `path_inner`.
+
+**Tests**: with an overlay set and edge (a,b) blacklisted, the plan avoids (a,b) when another
+route exists (**fails today**); inserting past the cap evicts the oldest; with an empty
+blacklist the weighted path is identical to today's.
+
+**Verify**: `cargo test -p brain edge_blacklist && cargo test -p world path_`, then `just all`.
+
+**Commit**: `task(T15): edge blacklist is honoured under the risk overlay and capped`
+
+### T16: main, q3 and xon replan around a walled-off waypoint (N8)
+
+**Files**: `crates/brain/src/brains/main.rs`, `crates/brain/src/brains/q3/mod.rs`,
+`crates/brain/src/brains/xon/mod.rs`
+
+**What to do**: pass the collision model to `nav.update`. `cm` gates only the flat-wall replan
+(`nav.rs:642-668`), so nothing else changes. `cm` is an `Option` in `BrainContext`; pass it
+through as is.
+
+**Before** (`brains/main.rs:461`):
+```rust
+            nav.update(pos, None);
+```
+
+**After**:
+```rust
+            // With `cm`, a waypoint that sits behind a wall for the orbit timeout is
+            // blacklisted and replanned instead of force-advanced (`nav.rs:642-668`).
+            nav.update(pos, cm);
+```
+The same change at `brains/q3/mod.rs:287,972,977` and `brains/xon/mod.rs:228`.
+
+**Test**: a driver whose waypoint is behind a `half_space` wall, updated for the orbit timeout
+with `Some(cm)` → the waypoint is blacklisted and the path cleared; pin that each brain's call
+site passes its `cm` (a compile-level check is enough: no `update(pos, None)` left outside tests).
+
+**Verify**: `cargo test -p brain orbit`; `grep -rn "update(pos, None)" crates/brain/src/brains`
+prints nothing; then `just all`.
+
+**Commit**: `task(T16): main/q3/xon replan around walled-off waypoints`
+
+### T17: Movement band and fleet smoke after the routing fixes (live)
+
+**Files**: tracker Evidence only
+
+**What to do**: same conditions and permission as T9. Prediction first, then one 24-bot
+`spawn-to-spawn` batch, then a 5-minute 8-bot `run` with the default brain.
+
+**Expected observation** (written 2026-12-04): the band is no lower than T9's result (same
+conditions); the fleet smoke shows zero panics, zero fleet shutdowns, and at least one
+`orbit-timeout: wall blocks waypoint — replanning` debug line from a non-runtester brain. A drop
+of more than two against T9 with 0 deferred → bisect T13–T16, T15's z-penalty first.
+
+**Verify**: both summaries in the tracker.
+
+**Commit**: `task(T17): band after routing fixes — <R>/<C>; 5-min fleet smoke clean`
+
+**Wave 5 exit gate**: T17 no worse than T9, or the regression is written up and decided on.
+
+### Wave 6 — Obituaries (T18–T19)
+
+### T18: Read player names the way the server writes them (N7)
+
+**File**: `crates/brain/src/perception.rs`
+
+**What to do**: `CS_PLAYERSKINS` is `name\skin` (`client.c:1870-1871`). Take the text before the
+first backslash. Delete `infostring_value` if nothing else in the crate uses it. Rewrite the test
+at `:1195-1203`, which pins a format the server never sends.
+
+**Before** (`perception.rs:686-688`):
+```rust
+    let idx = CS_PLAYERSKINS + (entity_number - 1) as usize;
+    cs.get(idx)
+        .and_then(|info| infostring_value(info, "name").map(str::to_owned))
+```
+
+**After**:
+```rust
+    let idx = CS_PLAYERSKINS + (entity_number - 1) as usize;
+    // `va("%s\\%s", netname, skin)` (`client.c:1870-1871`) — NOT an infostring.
+    cs.get(idx)
+        .and_then(|s| s.split('\\').next())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+```
+
+**Tests**: `"Killer\\male/grunt"` → `Killer` (**fails today**: `None`); empty slot → `None`; a
+name with no backslash → the whole string.
+
+**Verify**: `cargo test -p brain player_name`, then `just all`.
+
+**Commit**: `task(T18): player names parsed as name\skin (test pinned an invented format)`
+
+### T19: Obituary parsing — print level, victim first, UTF-8 safe (F10)
+
+**Files**: `crates/brain/src/observed.rs`, `crates/client/src/conn.rs`, `crates/qbots/src/main.rs`
+
+**What to do**: T18 makes this code reachable from the network, so harden it in the same wave.
+1. Keep the print level: `conn.rs:308` matches `Print { text, .. }` and drops it. Carry
+   `(level, text)` to `on_print` (`main.rs:1754`) and attribute deaths only from `PRINT_MEDIUM`.
+2. Every Q2 obituary starts with the victim (`client.c:586-589`). Victim = the known name that
+   prefixes the text; killer = a second known name later in it. An unknown victim with a known
+   killer is no longer misread as the killer dying.
+3. `find_name` (`observed.rs:93-112`) advances with `from = start + 1`, which panics on a
+   non-ASCII name: step to the next char boundary.
+
+**Before** (`observed.rs:109`):
+```rust
+        from = start + 1;
+```
+
+**After**:
+```rust
+        // `start` is a char boundary; `start + 1` is not when the match begins with a
+        // multi-byte char, and slicing there panics. Names come off the wire.
+        from = start + text[start..].chars().next().map_or(1, char::len_utf8);
+```
+
+**Tests**: `find_name("éé x", "é")`-style inputs do not panic (**panics today**); `"Foe was
+railed by Killer"` with only `Killer` known → no death recorded; with both known → victim `Foe`;
+a `PRINT_HIGH` line that contains two names → ignored.
+
+**Verify**: `cargo test -p brain obituary`, then `just all`.
+
+**Commit**: `task(T19): obituaries — print level kept, victim first, no UTF-8 slice panic`
+
+### Wave 7 — Small confirmed fixes (T20–T26)
+
+### T20: The damage heatmap sees every hit, not only the last (F22)
+
+**File**: `crates/qbots/src/main.rs`
+
+**What to do**: the first health block (`:1336-1374`) writes `last_health` at `:1374`; the second
+(`:1624-1637`) then compares the same tick's health against it and only differs when the bot is
+dead (the first block skips at health ≤ 0). `on_self_damage` and the "health restored" branch are
+dead code for a living bot. Capture the previous health once, before the first block, and use
+that in the second. Pull the comparison into a small pure function so it is testable.
+
+**Before** (`main.rs:1624-1626`):
+```rust
+                        let current_health = view.self_state().health;
+                        if let Some(prev) = last_health.as_mut() {
+                            if *prev > 0 && current_health < *prev {
+```
+
+**After**: the same branch reading `health_before_tick` (a copy of `last_health` taken at
+`:1320`, before the first block syncs it). Target symbol: `health_event(prev, cur) ->
+HealthEvent { Damaged(i32) | Died | Healed(i32) | Unchanged }`.
+
+**Test**: `health_event(Some(100), 80)` → `Damaged(20)`; `(Some(80), 0)` → `Died`;
+`(Some(60), 85)` → `Healed(25)`; `(None, 100)` → `Unchanged`.
+
+**Verify**: `cargo test -p qbots health_event`, then `just all`.
+
+**Commit**: `task(T20): heatmap records damage on living bots, not only the killing blow`
+
+### T21: jev gives up a patrol pad for real (F27)
+
+**File**: `crates/brain/src/brains/jev/policy.rs`
+
+**What to do**: on a `PATROL_GIVE_UP_S` timeout (`:505-507`) the target is cleared but not added
+to `visited`, so the next pick is the same pad. `on_stall` (`:805-809`) has the same hole. Mark
+the pad visited in both before clearing.
+
+**Before** (`policy.rs:501-507`):
+```rust
+            if arrived {
+                self.visited.retain(|&(i, _)| i != p.item);
+                self.visited.push((p.item, self.time));
+            }
+            if arrived || self.time - since >= PATROL_GIVE_UP_S {
+                self.patrol_target = None;
+            }
+```
+
+**After**:
+```rust
+            let gave_up = self.time - since >= PATROL_GIVE_UP_S;
+            // A pad we could not reach is as "done" as one we reached — otherwise the
+            // next pick is the same pad and the bot never patrols anywhere else.
+            if arrived || gave_up {
+                self.visited.retain(|&(i, _)| i != p.item);
+                self.visited.push((p.item, self.time));
+                self.patrol_target = None;
+            }
+```
+
+**Test**: two pads, the nearer unreachable → after the give-up time the target is the other pad
+(**fails today**); the same after `on_stall`.
+
+**Verify**: `cargo test -p brain patrol`, then `just all`.
+
+**Commit**: `task(T21): jev patrol give-up and stall move on to another pad`
+
+### T22: State that must not outlive a death or a map (N15, N16)
+
+**Files**: `crates/brain/src/traverse.rs`, `crates/brain/src/brains/{main.rs,q3/mod.rs,xon/mod.rs,
+zb2.rs}`, `crates/brain/src/brains/jev/policy.rs`
+
+**What to do**:
+1. `TraversalExecutor::reset()` clears `ride_boarded`, `active_ride`, `exit_ticks` and the air
+   clock (`traverse.rs:99-111`); every brain that owns one calls it from `on_death` and
+   `set_map`. Today a bot killed on a train respawns with its movement zeroed until it sees the
+   train again (`:142`).
+2. `main` and `xon` `set_map` replace `item_memory` with a fresh one (`brains/main.rs:232-245`,
+   `brains/xon/mod.rs:340-352`); old-map "taken" marks otherwise hide new-map items.
+3. jev `arrived` is XY-only (`policy.rs:446`, `:500`): add a vertical tolerance so a pad on
+   another floor does not count.
+
+**Tests**: board a ride, call `on_death`, next `gates()` reports no ride; `set_map` twice →
+`item_memory` reports everything available; a pad 200 u above the bot at the same XY is not
+`arrived`.
+
+**Verify**: `cargo test -p brain reset && cargo test -p brain arrived`, then `just all`.
+
+**Commit**: `task(T22): ride latch, item memory and pad arrival reset correctly`
+
+### T23: Level-change life records keep their map (F9)
+
+**File**: `crates/qbots/src/main.rs`
+
+**What to do**: `:1412` clears `beacon_map`; `:1437` then reads it for the life record's map
+slug, so every rotation is journaled as "other". Take the slug before the clear.
+
+**Before** (`main.rs:1412`):
+```rust
+                    beacon_map.clear();
+```
+
+**After**:
+```rust
+                    let ended_map = brain::jev::state::MapId::from_name(&beacon_map).slug();
+                    beacon_map.clear();
+```
+and `life.end(…, false, ended_map)` at `:1434-1438`.
+
+**Verify**: a unit test if the block can be reached through an existing seam; otherwise read the
+hunk back and say so in the tracker. Then `just all`.
+
+**Commit**: `task(T23): life records at a level change name the map that ended`
+
+### T24: Scenario batch honesty (F35, F5, F8a)
+
+**Files**: `crates/qbots/src/main.rs`, `crates/qbots/src/scenario.rs`, `crates/brain/src/brains/core.rs`
+
+**What to do** (one commit each is fine):
+- **F35** `main.rs:1998`: `default_qport() + i as u16` overflows near 65535 in debug and collides
+  between concurrent batches. Use `default_fleet_qport_base().wrapping_add(i as u16)`
+  (`main.rs:489-499` explains why the base exists).
+- **F5** `main.rs:2058`: the code warns LOW POWER at `ed * 2 < total`; `CLAUDE.md` says "below
+  ~16" of 24. Make the doc's rule the code's: a named constant for two thirds, and a message
+  that does not hardcode "24-bot".
+- **F8a** `scenario.rs:799`: `recovery: false` is hardcoded, so the recorder's `R` flag never
+  appears in scenario logs. Report the brain's recovery state (add it to `BrainOutput` if it is
+  not there — see Key Facts).
+
+**Tests**: qport for `i = 65535` does not panic; `low_power(15, 24)` is true and `(16, 24)`
+false; a `RunTesterBrain` tick in hard-stuck recovery sets the recorder's `R`.
+
+**Verify**: `cargo test -p qbots low_power && cargo test -p brain recorder`, then `just all`.
+
+**Commit**: `task(T24): scenario batch — fleet qport base, LOW POWER matches the doc, R flag live`
+
+### T25: `generate-map-cache` fails loudly (F4, N10, F41h)
+
+**Files**: `crates/qbots/src/main.rs`, `crates/world/src/navgraph.rs`
+
+**What to do**:
+- `--jobs 0` panics on `i % n_jobs` (`:2400-2402`): reject `jobs < 1` at the CLI.
+- A worker panic is swallowed by `let _ = h.join();` (`:2485`) and the command exits 0 with maps
+  missing: count a failed join as a failure that names its maps.
+- `--spacing` is an unchecked `f32`; `generate` loops forever at `spacing <= 0`. Reject below a
+  named minimum at the CLI and assert in `generate`.
+
+**Tests**: the pure exit-code decision with a panicked worker → `FAILURE`; CLI parse rejects
+`--jobs 0` and `--spacing 0`.
+
+**Verify**: `cargo run -p qbots -- generate-map-cache --map q2dm1 --jobs 0; echo $?` prints a
+usage error and a non-zero code; then `just all`.
+
+**Commit**: `task(T25): generate-map-cache rejects jobs 0 / bad spacing and reports worker panics`
+
+### T26: Tool binaries do not panic on ordinary input (F45)
+
+**Files**: `crates/tools/src/bin/{bsp_verify,acceptance,navinspect}.rs`
+
+**What to do**:
+- `bsp_verify.rs:52-53` indexes `spawn_points[3]` with no length check (also `:139-141,162`), and
+  prints its success banner after "NO PATH FOUND!".
+- `acceptance.rs:251-256,418-421` `drain(pos..=pos+1)` panics on a trailing flag; `:310-320`
+  discards `generate-map-cache`'s exit status.
+- `navinspect.rs:23,59-61,325-369,391-418` indexes `args[4..11]` past its only length check;
+  `scan`/`watermap` loop forever at `step <= 0`.
+
+Each becomes a usage error with a non-zero exit.
+
+**Verify**: run each binary with the bad input and paste the exit codes in the tracker;
+`just all`.
+
+**Commit**: `task(T26): tools exit with usage errors instead of panicking`
+
+### T27: Write it down, close
+
+**Files**: `context/pitfalls.md`, `context/brain_notes.md`, `context/distilled.md`,
+`context/plans/SERIES.md`, this plan and its tracker
+
+**What to do**:
+- `pitfalls.md` (and the cross-cutting one up at `../context/pitfalls.md` where it applies):
+  "spawn baselines are the delta source for new entities"; "a node origin is not a floor
+  height"; "usercmd pitch is the aim — do not port a gamecode bot's body-tilt clamp"; "`Ok` is
+  not the only way a real session ends".
+- `brain_notes.md`: one dated section for the brain changes (T3, T10–T16, T18–T22).
+- Record the two band results beside the existing band in `CLAUDE.md` § Movement Testing **only
+  if** they move the band — and that file is a root file: propose the edit and ask first.
+- Close with `/hands-plan close 75`.
+
+**Verify**: every file named in the commit message re-read before committing.
+
+**Commit**: `task(T27): Plan 75 findings in pitfalls and brain notes`
+
+---
+
+## Dependency matrix
+
+| Task | Needs | Why |
+|---|---|---|
+| T2, T3 | T1 | latent until baselines land |
+| T4 | T1 | live check of T1 |
+| T5 | — | independent; do it before any long live run |
+| T7 | T6 | separate cache versions (27, 28) so T9 can be bisected |
+| T8 | T6, T7 | measures both |
+| T9 | T8, T5 | band on the regenerated cache |
+| T10–T12 | — | independent of routing; any time after W1 |
+| T14 | T13 | smoothing re-anchors `prev_waypoint` |
+| T15, T16 | T13 | same driver; keep the routing changes in one measured wave |
+| T17 | T13–T16, T9 | compares against T9 |
+| T19 | T18 | T18 makes the parser reachable from the wire |
+| T20–T26 | — | independent small fixes |
+| T27 | all | close |
+
+---
+
+## Critical Files
+
+| File | Change | Priority |
+|------|--------|----------|
+| `crates/q2proto/src/frame.rs` | `Baselines`; delta new entities from them; zero carried `event` | P0 |
+| `crates/client/src/parse.rs` | `SvcEvent::Spawnbaseline(EntityState)` | P0 |
+| `crates/client/src/conn.rs` | own + clear the baseline table; keep print level | P0 |
+| `crates/qbots/src/supervisor.rs` | `had_session` from "reached Active"; pure session-end classifier | P0 |
+| `crates/qbots/src/stats.rs` | `mark_joined` / `has_joined` | P0 |
+| `crates/world/src/navgraph.rs` | jump drop floor-to-floor; smoothing keeps non-walk edges; edge-aware weighted A\* | P0 |
+| `crates/world/src/collision.rs` | `MASK_PLAYERSOLID` | P0 |
+| `crates/world/src/mapcache.rs` | `VERSION` 27, then 28 | P0 |
+| `crates/brain/src/aim.rs`, `brains/q3/aim.rs` | real pitch; GL lob sign | P1 |
+| `crates/brain/src/nav.rs` | `prev_waypoint` reset; edge blacklist under overlay, capped | P1 |
+| `crates/brain/src/brains/main.rs` | dodge gate; `nav.update(pos, cm)`; item-memory reset | P1 |
+| `crates/brain/src/brains/q3/mod.rs`, `brains/xon/mod.rs` | `nav.update(pos, cm)`; resets | P1 |
+| `crates/brain/src/danger.rs` | threat kind carried to the jump decision | P1 |
+| `crates/brain/src/perception.rs` | `name\skin` | P1 |
+| `crates/brain/src/observed.rs` | victim-first, print level, UTF-8 safe | P1 |
+| `crates/brain/src/fsm.rs`, `items.rs` | no health goal at full health | P1 |
+| `crates/qbots/src/main.rs` | join mark; health event; beacon slug; scenario qport; LOW POWER; cache CLI | P1 |
+| `crates/brain/src/traverse.rs` | `reset()` | P2 |
+| `crates/brain/src/brains/jev/policy.rs` | patrol give-up; 3D arrival | P2 |
+| `crates/qbots/src/scenario.rs` | `R` flag | P2 |
+| `crates/tools/src/bin/*.rs` | usage errors instead of panics | P2 |
+| `context/pitfalls.md`, `context/brain_notes.md` | corrected notes; new entries | P2 |
+
+---
+
+## Open Questions / Risks
+
+1. **Baselines change what every brain sees.** Items, doors and movers become visible with real
+   origins. `main` roams to health and armor (T3 guards the health case), `ItemMemory` starts
+   seeing stocked pads, and position-based ride matching keeps working but is no longer the only
+   option. *Mitigation*: T4's live check plus the T17 fleet smoke; any K/D comparison against
+   Plan 74's numbers is void after T1.
+2. **Removing flat jump edges may disconnect something.** They may be standing in for walk edges
+   the generator failed to make. *Mitigation*: T8's stop rule; fix the missing walk edge, do not
+   restore the bug.
+3. **`MASK_PLAYERSOLID` removes nodes and edges bots use today** (clip ramps over stairs are
+   real floors, clip walls are real walls — both become correct, but routes move).
+   *Mitigation*: separate cache versions and the T9 band.
+4. **The band is run-to-run noisy (13–15).** One batch cannot show a one-run change.
+   *Mitigation*: the stop rules use "more than two below" and a re-run before any bisect.
+5. **Live tasks need a server the agent may not control.** q2dm1 must be parked by the human.
+   *Mitigation*: T4, T9 and T17 are `blocked`, not `done`, when it is not available; offline
+   waves continue.
+6. **Unclamped pitch changes combat everywhere.** Bots now hit targets above and below them.
+   Intended; K/D baselines shift for every brain at once.
+7. **T15 routes the harness's blacklist path through the z-penalty.** A small route change on a
+   path that only runs after a fall. *Mitigation*: first suspect if T17 drops.
+8. **Full-health bots skip stimpacks and mega** (one `ItemHealth` class). *Deferred — needs a
+   perception class split; listed under Follow-ups.*
+9. **A rejoin within `sv_reconnect_limit` (3 s) of the last connect on the same qport is dropped
+   silently by the server** (`sv_conless.c:226-242`). The 1 s first backoff can hit it; the
+   retry after that succeeds. *Deferred — not a failure mode today; noted for whoever touches
+   the backoff.*
+
+### Follow-ups (not in this plan)
+
+Real, lower value, or needing a decision. Each was checked in the review.
+
+| Item | What | Why not here |
+|---|---|---|
+| N4 | Scenario runs plan unweighted; the fleet plans with the rim overlay | Changing it changes what the band measures — the human decides |
+| F14 | Ack `-1` when the held frame is `!valid` | Parity gap, no known trigger |
+| F12 | Reliable unhandled ops (centerprint, layout, inventory) cost one frame | 100 ms, no desync |
+| F44a | Match rides by inline-model `modelindex` | Wait for T4's observation |
+| N9 | Ctrl-C does not stop a staggering scenario batch | Operator annoyance |
+| N11 | Scenario credits Reached across a death/respawn | 0 cases in the current band *(audit)* |
+| N13 | `InfoString::set` lacks the vendor ASCII filter (`shared.c:1269-1297`) | Needs a name with a control byte |
+| N14 | `XonGoals` strikes are cumulative, not consecutive (`xon/goals.rs:110-113`) | xon tuning |
+| F3 | Heartbeat prints the requested bot count | T5's join flag is the start of a live count |
+| F23, F24 | Skill ratchet; blaster chase/retreat tie | Behaviour changes that need a decision |
+| F38–F43, F46–F50 | Hardening, dead API, stale docs | Fix when next in the file; see Rejected Claims for the fixes not to copy |
+| Health classes | Split `ItemHealth` so stimpack/mega are takeable at full health | Risk 8 |
+
+---
+
+## Verification Checklist
+
+- [ ] T1: `new_entity_decodes_from_baseline` fails before the change and passes after
+- [ ] T1: a level reset and a new `ServerData` both empty the baseline table
+- [ ] T2: a carried-through entity has `event == 0`
+- [ ] T3: no picker returns `ItemHealth` at health 100
+- [ ] T4: live log shows movers with `mi > 0`; `pitfalls.md` and the `main.rs` comment corrected — or `blocked` with the notes untouched
+- [ ] T5: `TimedOut` after a joined session retries; before any join it is still fleet-fatal in strict mode
+- [ ] T6: flat floor → zero jump edges; a real ledge still gets one; `VERSION == 27`
+- [ ] T7: hull trace stops at a player-clip brush; LOS and shot traces unchanged; `VERSION == 28`; per-file switch counts in the tracker
+- [ ] T8: 8/8 maps generate, zero connectivity warnings, counts recorded
+- [ ] T9: prediction committed before the run; `effective R/C` recorded
+- [ ] T10: 45° target → 45° pitch; GL lobs up at range; the rewritten tests named in the commit
+- [ ] T11: no dodge strafe or jump while a ride/ladder/swim leg is active
+- [ ] T12: a grenade never sets `jump`
+- [ ] T13: first edge of a fresh plan reports its real kind
+- [ ] T14: both ends of a non-walk edge survive smoothing
+- [ ] T15: blacklisted edge avoided with an overlay set; blacklist capped; not cleared on goal-reached
+- [ ] T16: no `update(pos, None)` left in `crates/brain/src/brains` outside tests
+- [ ] T17: prediction committed before the run; band and smoke recorded
+- [ ] T18: `"Killer\\male/grunt"` → `Killer`
+- [ ] T19: non-ASCII names do not panic; only `PRINT_MEDIUM` attributes a death; victim is the prefix
+- [ ] T20: `health_event` covers damage, death, heal, unchanged
+- [ ] T21: a given-up pad is not the next pick
+- [ ] T22: ride latch cleared on death and map change; item memory fresh per map; arrival is 3D
+- [ ] T23: the life record at a level change carries the ended map's slug
+- [ ] T24: scenario qport cannot overflow; LOW POWER at fewer than two thirds; `R` appears in a scenario log
+- [ ] T25: `--jobs 0` and `--spacing 0` are usage errors; a worker panic is a non-zero exit
+- [ ] T26: each tool exits non-zero with a message on the listed bad inputs
+- [ ] T27: pitfalls and brain notes on disk; `CLAUDE.md` change proposed, not made silently
+- [ ] `just all` green before every commit (Rule A); one commit per task, none batched (Rule B)
+- [ ] Rule C: `git mv` plan + tracker to `completed/`; `SERIES.md` marked **done**
