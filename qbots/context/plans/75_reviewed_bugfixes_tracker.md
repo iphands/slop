@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 56% complete (15/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15, T16, T17. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch; T9 measured — the band gate-form proposal is the human's call via T27)
+- Status: 59% complete (16/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15, T16, T17, T18. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch; T9 measured — the band gate-form proposal is the human's call via T27)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -55,7 +55,7 @@
 | 15 | T15: Edge blacklist under overlay, capped (F16) | `brain/src/nav.rs`, `world/src/navgraph.rs` | **done** | Two commits: `a32678e87` (the pure F16 fix + the cap, **zero heuristic change**) and `7dcbe77a3` (the blacklist reroute gains the z-penalty). Split on review so the behaviour change carries its own attribution. **Deviated from the plan's step 3: FIFO → LRU.** Gate 778/0, +11 tests, 7 mutations run. `path_excluding_edges` had **zero test coverage workspace-wide** — that is why F16 survived. See Deviations for the LRU argument, the two reviewer-caught regressions, and the mutation-I coverage gap. |
 | 16 | T16: `nav.update(pos, cm)` in main/q3/xon (N8) | `brains/{main.rs,q3/mod.rs,xon/mod.rs}`, `nav.rs`, `tests/steer.rs` | **done** | Fixed 3 traversal sites (main:471, q3:287, xon:228); HELD 2 q3 combat "keep-warm" sites with comments — a deviation from the plan's "all five", so its Verify grep does NOT go to zero. Added `update()` doc + `cm_loaded`/`wall_blocked` force-advance log for T17 interpretability. Gate 780/0, +2 tests; mutations M3/M5 caught, M2 (startsolid guard) untestable in half_space. See Deviations. |
 | 17 | T17: Band + 5-min fleet smoke after routing fixes | Evidence | **done** | **live**, run 2026-12-04, server restored + verified two ways. Two labelled findings: **band** (runtester) effective **16/24**, 0 deferred, gate passes, +0.81σ — within noise, no regression, improvement not demonstrated; **smoke** (main brain) 0 panics/aborts, **T16 live: 12× `orbit-timeout: wall blocks waypoint`** over 11 distinct waypoints, 14/14 orbit-timeouts accounted. See Evidence T17 + Deviations. |
-| 18 | T18: Player names as `name\skin` (N7) | `brain/src/perception.rs` | pending | existing test pins an invented format |
+| 18 | T18: Player names as `name\skin` (N7) | `brain/src/perception.rs`, `brain/src/observed.rs` | **done** | `player_name` parsed `CS_PLAYERSKINS` as a `\key\value\` infostring; the server writes `va("%s\\%s", netname, skin)` (`client.c:1870-1871`), so a real `"Killer\\male/grunt"` returned `None` and obituary attribution was **dead in production**. Fixed to split at the first backslash + `.filter(!is_empty)` (disconnect clears the slot to `""`, `:2039`); deleted the now-dead `infostring_value`. **A 4th edit hoodie caught as blocking:** `observed.rs`'s `enemy_skin_configstrings` fixture had the same invented format → confirmed empirically (one test FAILED, one went tautological) before fixing it. Test split into two by failure mode. Gate **781/0**. See Deviations + `pitfalls.md`. |
 | 19 | T19: Obituaries — level, victim first, UTF-8 (F10) | `brain/src/observed.rs`, `client/src/conn.rs`, `qbots/src/main.rs` | pending | |
 | 20 | T20: Heatmap sees every hit (F22) | `qbots/src/main.rs` | pending | pure `health_event` |
 | 21 | T21: jev patrol give-up moves on (F27) | `brains/jev/policy.rs` | pending | also `on_stall` |
@@ -976,3 +976,37 @@ not the edge delta.
   blacklist all read 0 because none were logged, not because none happened. A 0-match parse is not a
   finding (T9's Deviations lesson, verbatim). The prediction survives as an **assumption**, not a
   measurement — if T15's band effect matters, it needs a re-run with `brain=debug`.
+- **2026-12-04, T18 — the plan scoped this as a 3-edit file-local fix; it is a 4-edit fix across two
+  crates, and hoodie caught the 4th as BLOCKING.** The plan named only `perception.rs`. But
+  `observed.rs:529-534`'s test fixture `enemy_skin_configstrings` had the *same* invented format
+  (`format!("name\\{name}\\skin\\male/grunt")`), and once `player_name` switched to split-at-first-
+  backslash that fixture parses to the literal `"name"`. Consequence, confirmed empirically (not just
+  argued): `presence_seeds_player_node_then_obituary_attributes` FAILED at `observed.rs:461`, and
+  `obituary_ignores_stale_player` — which asserts `danger == 0` — passed **for the wrong reason**, a
+  silent tautology a real staleness regression would not trip. The plan's own Verify line
+  (`cargo test -p brain player_name`, plan `:1211`) would have shipped it: that substring does not
+  match the observed tests. **Verified with `cargo test -p brain` (full), not the substring.** The
+  fixture is now `format!("{name}\\male/grunt")`.
+- **2026-12-04, T18 — the empty-slot case is a SET `""`, the sharp case is `"\male/grunt"`, and the
+  test is split by failure mode.** The disconnect path writes `""` (`client.c:2039`), so the empty
+  case is `cs.set(idx, "")` (exercises `get → Some("") → .filter → None`), not an unset slot (which
+  exercises the rarer `slots.get() → None`). Added `"\male/grunt"` → `None`: the one case that catches
+  a filter-BEFORE-first impl (`split('\\').filter(|s| !s.is_empty()).next()`), which would return
+  `Some("male/grunt")` — attributing a skin as a player name. Added `"name\\male/grunt"` → `Some("name")`
+  and `"skin\\female/cyborg"` → `Some("skin")`: the cases where the old key-matcher returned the *skin*
+  (or `None`). Split `player_name_from_skin_infostring` into
+  `player_name_parses_name_before_first_backslash` (parse cases) +
+  `player_name_rejects_out_of_range_entity_numbers` (index guard) — different failure modes, both
+  still matching the `player_name` filter. Named after the invariant, not the storage, so a grep for
+  the bug finds it.
+- **2026-12-04, T18 — `player_name` going live is the real event; the fix unblocks dead code.** Before
+  T18, `player_name` returned `None` for every real server slot (the infostring parser never found a
+  `name` key in `name\skin`), so `HeatmapObserver`'s `known_names` stayed empty and
+  `on_print`'s obituary attribution early-returned at `observed.rs:288` **always** — the path had
+  never run against a real server. Two things follow, both deferred to keep one-logical-change-per-
+  commit: (i) `observed.rs:268`'s `known_names.iter().any(...)` is an O(enemies × known) scan per
+  tick that was dead until now — the O(1) `player_nodes.contains_key(&name)` guard is equivalent and
+  `known_names` must stay a `Vec` (`parse_obituary` uses name order as a tiebreak); filed for T19/T20.
+  (ii) T19 (obituaries) and T20 (heatmap) now build on code that is reachable from the wire for the
+  first time — `distilled.md`'s PVS-honesty bullet says so. The `Some("")`-vs-`None` distinction is
+  cache hygiene, not attribution safety: `parse_obituary`/`find_name` already skip empty names.

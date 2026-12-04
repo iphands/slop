@@ -1208,7 +1208,7 @@ at `:1195-1203`, which pins a format the server never sends.
 **Tests**: `"Killer\\male/grunt"` → `Killer` (**fails today**: `None`); empty slot → `None`; a
 name with no backslash → the whole string.
 
-**Verify**: `cargo test -p brain player_name`, then `just all`.
+**Verify**: `cargo test -p brain` (the FULL brain suite — the `player_name` substring misses `observed.rs`'s `enemy_skin_configstrings` fixture, which shares the invented format and breaks when the parser changes; T18's 4th edit), then `just all`. *(The plan's line cites `:686-688` / `:1195-1203` / `:161` are stale — the Before/After snippets and the fixture are the anchors; the anchor wins over the number.)*
 
 **Commit**: `task(T18): player names parsed as name\skin (test pinned an invented format)`
 

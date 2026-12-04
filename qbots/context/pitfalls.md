@@ -1862,3 +1862,29 @@ manifest (Plan 75 T16 mutation M2 slipped for exactly this reason).
 - qbots: crates/world/src/collision.rs (`half_space`, `recursive_hull_check`, `clip_box_to_brush`)
 - qbots: crates/brain/tests/steer.rs (T16 orbit-timeout wall test), crates/brain/src/nav.rs (flat-wall check)
 - qbots: context/plans/75_reviewed_bugfixes_tracker.md (T16 Deviations, 2026-12-04), commit `ffe6571a2`
+
+# `CS_PLAYERSKINS` is `name\skin`, not an infostring — and a test that fabricates its own wire format proves nothing
+
+The `CS_PLAYERSKINS` slot (index `1312 + client`) holds `va("%s\\%s", netname, skin)`
+(`vendor/yquake2/src/game/player/client.c:1870-1871`) — a bare `name\skin`, parsed by
+`CL_LoadClientinfo` (`client/cl_parse.c:982-990`) as everything before the first backslash. It is
+**not** a `\key\value\` infostring. qbots' `player_name` parsed it as one (`infostring_value(info,
+"name")`), which returns `None` for every real slot — so the heatmap's `known_names` stayed
+permanently empty and obituary attribution was dead in production. The bug survived because the unit
+test fabricated a matching format (`"name\\Killer\\skin\\male/grunt\\hand\\0"`) and passed against
+its own invention; the same fabrication was copy-pasted into a second crate's fixture
+(`observed.rs::enemy_skin_configstrings`), so fixing the parser broke that fixture's tests — one
+loudly, one *silently* (an `assert_eq!(danger, 0.0)` that then passed for every possible cause). A
+green suite meant nothing; the format was never pinned to the wire.
+
+**Avoid:** for any wire format, pin *captured bytes* or *cite the write site* in the test — never
+fabricate a plausible payload from the parser's own assumptions. When you change a parser, grep the
+whole workspace for fixtures that hand-craft that format (`grep -rn CS_PLAYERSKINS crates/`), and
+prefer asserting a positive outcome over a zero one (`danger > 0` catches fixture drift;
+`danger == 0` hides it). The server also clears the slot to `""` on disconnect (`client.c:2039`) —
+an empty slot must parse to `None`, never `Some("")`.
+
+## Sources
+- qbots: crates/brain/src/perception.rs (`player_name`, T18), crates/brain/src/observed.rs (`enemy_skin_configstrings`)
+- vendor/yquake2: src/game/player/client.c:1870-1871 (write), :2039 (clear), src/client/cl_parse.c:982-990 (parse), src/client/cl_download.c:317-326 (model-side corroboration)
+- qbots: context/plans/75_reviewed_bugfixes.md (T18 / N7), commit `1b0572187`

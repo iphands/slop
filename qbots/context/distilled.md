@@ -184,8 +184,14 @@ read-only; only per-node edge weights breathe.
   the guard is skipped (ratio meaningless for tiny goals).
 - **PVS-honesty**: obituary victim resolution matches known player names at word
   boundaries (`find_name`); names come from `CS_PLAYERSKINS=1312` (derived:
-  `CS_MODELS(32)+256·5`; validated vs `MAX_CONFIGSTRINGS=2080`). Self-death via
-  health, not the obituary (exact origin, no double-count).
+  `CS_MODELS(32)+256·5`; validated vs `MAX_CONFIGSTRINGS=2080`). Each slot is
+  **`name\skin`** (`va("%s\\%s")`, `game/player/client.c:1870-1871`), **not** an
+  infostring — take the text before the first backslash (`CL_LoadClientinfo`,
+  `cl_parse.c:982-990`); the server clears it to `""` on disconnect (`:2039`), so
+  an empty slot → `None`. **Obituary attribution was dead against a real server
+  until Plan 75 T18 (N7) fixed the parse** — `known_names` never populated before
+  that, so T19/T20 build on code that has only just become reachable. Self-death
+  via health, not the obituary (exact origin, no double-count).
 - **Composes with Plan 07 T3** tactical dodge by construction: strategic (this)
   picks path/goal; tactical overrides a frame to dodge an imminent rocket.
 - **Verification**: `crates/brain/tests/heatmap_pipeline.rs` deterministically
