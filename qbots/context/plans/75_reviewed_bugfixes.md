@@ -1377,6 +1377,25 @@ zb2.rs}`, `crates/brain/src/brains/jev/policy.rs`
 
 **Commit**: `task(T22): ride latch, item memory and pad arrival reset correctly`
 
+**Revised at landing (2026-12-04, `6aa0b7544`)** — three plan facts were short, all found in
+review and verified on disk:
+1. **Five owners, not four**: zb2 owns a `TraversalExecutor` too (`zb2.rs:294/:321/:511/:659`);
+   runtester owns one and its `set_map` was a no-op. All five now call `reset()` from `on_death`
+   and `set_map`; sentry is the only clean brain (0 hits).
+2. **Seven reset fields, not four**: `reset()` is `*self = Self::default()` — the lift
+   de-conflict phase/timer and the EVT flag clear too, deliberately (a hand-written reset rots
+   on the next field addition). `EVT traverse reset` is a new debug line; the `EVT traverse
+   done` counter drops on death-ended legs (intended — recorded in the tracker's Deviations).
+3. **Three XY-only `arrived` sites, not two**: `check_release`, `patrol_goal`, and
+   `track_obj_window`'s journalled `ObjectiveOutcome.arrived`. One `within_arrive_radius`
+   predicate + `ARRIVE_Z_TOL=64` (separate from `ARRIVE_RADIUS` on purpose — a 3-D check would
+   tighten horizontal arrival too). `on_death` clears `patrol_target` without the T21 mark.
+   The fix touches the objective-release path, not just patrol (q2dm3's railgun instance 1 at
+   (768,816,208) is a same-XY-different-floor pad).
+
+Gate 807/0 (+14 tests; RED captured for the four discriminating ones). Harness gap filed as
+**T22-e** (Follow-ups). Full detail in the tracker's Deviations.
+
 ### T23: Level-change life records keep their map (F9)
 
 **File**: `crates/qbots/src/main.rs`
@@ -1646,6 +1665,7 @@ Real, lower value, or needing a decision. Each was checked in the review.
 | T20-b | **Phantom `Healed` on respawn after a death outside block 2's window.** `last_health` resets ONLY on level change; if the bot dies on a non-Active/intermission tick (block 2's unconditional `Some(0)` write never lands) and respawns in the same map, block 1's `prev > 0` filter sees the stale alive value and books `record_health_pickup(respawn − prev)`. Pre-existing; T20's `health_event` inherits it (documented in the enum doc). A one-line close exists (unconditional write in block 1) but it is a STATS behaviour change — both reviewers said do not fold it into a fix task. | File, don't fix (neckbeard MED, hoodie MUST-DECIDE). Needs a decision + its own measurement (pickup telemetry). |
 | T20-c | **`on_self_damage` takes no damage amount** — `record_damage` is a fixed bump, so the F22 fix makes danger bumps damage-blind AND more frequent (ten ticks of 3-damage chip heat a node ten times harder than one 30-damage rocket). Scales nav `cost_overlay` inputs. T20's band re-run (14/24, within noise of T17's 16/24) showed no regression; if a future band drops, this is the first suspect. | Touches `observed.rs`/`heatmap.rs` — per the T18-i hand-off note, file, don't do. Needs a bump-scaling design decision. Reviewer: hoodie |
 | T20-d | **F22 is not fully closed for damage taken during intermission or non-Active ticks**: block 1 logs them (it runs on every frame tick) but block 2 never runs, so the heatmap is not marked. Pre-existing and arguably correct — a frozen bot isn't "under fire". | Not a bug to fix; a scope note so nobody re-reports it as F22. Reviewer: neckbeard |
+| T22-e | **The movement harness calls NO brain event hooks.** `scenario.rs` has zero `.on_*` hits — it builds the brain, calls `set_map` once (:566) and `tick` (:751), so T22's death/map resets (and every other event-hook state: `on_kill`, `on_stall`, …) never fire on the harness path. T22 wired the fleet path fully and gave runtester (the harness brain) the same overrides so nothing is missing the day this is accepted. | Wiring `on_death`/`on_map_change` into scenario.rs **changes the measurement instrument** — band comparability across the whole plan series hinges on the harness not moving mid-series. The human decides when (probably after Plan 75, with a fresh baseline). |
 
 ---
 

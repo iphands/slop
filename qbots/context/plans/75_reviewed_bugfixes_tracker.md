@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 70% complete (19/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T21. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch; T9 measured — the band gate-form proposal is the human's call via T27)
+- Status: 74% complete (20/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T21, T22. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch; T9 measured — the band gate-form proposal is the human's call via T27)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -59,7 +59,7 @@
 | 19 | T19: Obituaries — level, victim first, UTF-8 (F10) | `brain/src/observed.rs`, `client/src/conn.rs`, `qbots/src/main.rs` (+6 ripple files) | **done** | Three commits: `87c212aeb` victim-first `parse_obituary` (earliest known name is the victim only if it PREFIXES the text, else None — fails CLOSED on mod/color prefixes) + UTF-8-safe `find_name` (steps past the whole first char of a rejected match). `8fdc1c2dd` level gate: PRINT_LOW/MEDIUM/HIGH/CHAT in q2proto/ops.rs, `PrintMsg` buffer, `is_death_print`, gate-first `on_print(level, text, …)` — RED proved a PRINT_HIGH "Foe entered the game" (client.c:1749) false-attributed a full death bump (danger 1.0 vs 0.0). `95b8193ad` review polish: silent gate (level rides main.rs's `svc_print` debug! line), `known=?names`, q2proto value-pin test. 7 on_print test call sites carry the level (4 pre-existing updated, 3 new). Gate **787/0** (+6 tests). Plan's UTF-8 example `"éé x"` DISPROVEN — real panickers in Deviations. |
 | 20 | T20: Heatmap sees every hit (F22) | `qbots/src/main.rs` | **done** | Three commits: `60254467b` pure `health_event(prev, cur) -> HealthEvent` classifier + 3 failure-mode tests + block 1 rewired (behaviour-neutral); `106b4875f` block 2 consumes the STORED event (classified once per tick BEFORE block 1's write, outside the `>0` guard) — `on_self_damage` now fires on every living hit, not only the killing blow; `7f4fd528e` review fixes (level-change clears the stored event — neckbeard's LOW-MED verify find; saturating damage in the Died log; comment fix). Arm split: block 1 owns health-transition logging + stats, block 2 owns side effects; the Died arm is the documented exception (keeps "being hit" — block 1 is gated `> 0`). Mutations: all four runnable caught. Verify `cargo test -p qbots health_event` → **3 passed** (T3-g2 closed for T20 — it matched ZERO before). Gate **790/0**. Band re-run (hoodie's requirement): **effective 14/24**, 0 deferred, 0 contamination/LOW POWER, clean; within noise of T17's 16/24 (σ=4.22), gate ≥13 passes, no improvement claimed (n=1); server parked→run→restored + verified two ways. Damage-blind-bump band risk did NOT materialize as a regression. See Deviations + Follow-ups T20-a…d. |
 | 21 | T21: jev patrol give-up moves on (F27) | `brains/jev/policy.rs` | **done** | `0024b87f7` — one commit (both reviewers: splitting leaves a half-fixed intermediate): `patrol_goal` merges arrived/give-up into one mark-then-clear block; `on_stall` marks before clearing; `on_map_change` clears `patrol_target`+`visited` (neckbeard HIGH — per-map indices vs the now-real mark). 3 tests: give-up (walked at 20 u/s to dodge q3's stall detector — neckbeard MED, conflict resolved on disk), stall + exhaustion → `Waypoint(4)`, arrival guard (hoodie; passes pre/post). RED captured (`left: Position(512)`). Verify `cargo test -p brain patrol`: 1→**4 passed**. Gate **793/0**. No tracing (jev log-free by convention). Residual: legit >20 s trips cost a 30 s slot elsewhere (accepted; a shorter tier is Plan-76-shaped). See Deviations. |
-| 22 | T22: Resets on death / map change (N15, N16) | `brain/src/traverse.rs`, brains, `jev/policy.rs` | pending | |
+| 22 | T22: Resets on death / map change (N15, N16) | `brain/src/traverse.rs`, brains, `jev/policy.rs` | **done** | `6aa0b7544` — one commit. `TraversalExecutor::reset()` = `*self = Self::default()` + `EVT traverse reset` debug line; the plan named 4 fields, default clears **all 7** (ride latch, `exit_ticks`, lift phase/timer, air clock, EVT flag — a hand-written reset rots on the next field). Called from `on_death` **and** `set_map` in **all five owners** (main, q3, xon, **runtester**, zb2 — zb2 was the fifth owner found in review; my first "zb2 owns none" audit was a `head -8`-truncated grep, the plan's file list was right). main/xon `set_map` also replaces `ItemMemory` (old-map taken marks hid new-map items; jev's `set_map_facts` already did — `ItemMemory::new()` precedent). jev `arrived` was XY-only at **three** sites, not two (plan said `:446`/`:500`; the third is `track_obj_window`'s journalled `ObjectiveOutcome.arrived`) — one `within_arrive_radius` predicate + `ARRIVE_Z_TOL=64`, deliberately separate from `ARRIVE_RADIUS` (a 3-D check would tighten horizontal too). `on_death` clears `patrol_target` **without** the T21 mark (death relocates; marking burns the pad 30 s; `visited` stays). 14 new tests, RED captured for the 4 discriminating ones; gate **807/0**. Verify filters: `reset` 13→24, `arrived` 0→2, `patrol` 4→6. Fleet-path only — harness calls no `on_death` (**T22-e** filed). See Deviations. |
 | 23 | T23: Life record keeps the ended map (F9) | `qbots/src/main.rs` | pending | |
 | 24 | T24: Scenario batch honesty (F35, F5, F8a) | `qbots/src/{main,scenario}.rs`, `brains/core.rs` | pending | up to three commits |
 | 25 | T25: `generate-map-cache` fails loudly (F4, N10, F41h) | `qbots/src/main.rs`, `world/src/navgraph.rs` | pending | |
@@ -1151,3 +1151,68 @@ not the edge delta.
   The alternative is infinite retry of one pad — strictly worse. `visited: Vec<(usize, f32)>`
   carries no reason; a shorter give-up cooldown tier is a Plan-76-shaped change (a second clock).
   Noted in pitfalls.md.
+- **2026-12-04, T22 — the plan's field list and owner list were both short; reviews caught both.**
+  The plan named 4 reset fields (`ride_boarded`, `active_ride`, `exit_ticks`, air clock) and 4
+  brains. Reality: `TraversalExecutor` has **7** fields — `reset()` is `*self = Self::default()`,
+  so the lift de-conflict phase/timer and the EVT flag clear too (intended: a hand-written reset
+  rots the first time a field is added). And **zb2 is the fifth owner** (`traverse.rs` is at
+  :294/:321/:511/:659 there) — my first audit said "zb2 owns none" because a `head -8`-truncated
+  grep hid the hits; **the plan's file list was right, my memory was wrong. Audit owners by
+  grepping the type, uncropped.** sentry is the only clean brain (0 hits). The plan also named
+  **two** XY-only `arrived` sites (`policy.rs:446`, `:500`); there are **three** —
+  `track_obj_window`'s journalled `ObjectiveOutcome.arrived` (:321-326) feeds the objective
+  journal and would have kept lying about vertical pads after the other two were fixed. One
+  predicate (`within_arrive_radius`), three callers. `ARRIVE_Z_TOL=64` is a **separate** constant
+  from `ARRIVE_RADIUS` on purpose — a 3-D length check would also tighten horizontal arrival
+  (64 u out + 10 u up would stop counting). Name collision to remember: `steer.rs` has its own
+  `ARRIVE_RADIUS = 80.0` (nav throttle) — unrelated constant, same name.
+- **2026-12-04, T22 — `set_map` resets item memory in main/xon; the residual gap stays.**
+  `set_map` runs inside `if let Some(map_nav)` in main.rs — a nav-build failure skips it, so
+  old-map taken marks survive that path. Moving the reset to `on_death` was considered and
+  **rejected**: it would re-route bots toward pads seen empty seconds earlier (marks are keyed
+  by item index, and the new map's items at those indices are unseen until observed). The gap
+  is one nav-build failure per rotation, self-heals on the next successful `set_map`; recorded
+  here, not fixed. Both hooks carry "belt-and-braces — do not delete either" comments.
+- **2026-12-04, T22 — combat/FSM state is deliberately NOT reset in `set_map`.** The
+  level-change path always fires `on_death` (main.rs:1553-1554, unconditional), which resets
+  each brain's combat state where it belongs; `set_map` only owns per-**map** state (traversal
+  latch, item memory, roam cursor). q3 discards `BrainMap.items` entirely (`items: _` — its own
+  PVS picker, Plan 30), so its reset is traversal-only by design, not an oversight.
+- **2026-12-04, T22 — the harness gap is T22-e, a human decision, not a code fix.**
+  `scenario.rs` calls NO brain event hooks (zero `.on_*` hits; only `build_brain`, `set_map`
+  once, `tick`), so death/map resets never fire on the movement-harness path — wiring it
+  changes the measurement instrument mid-plan-series. Filed as **T22-e** in the plan's
+  Follow-ups. Fleet path (main.rs) is fully wired; runtester's new overrides are the harness
+  brain getting the same hooks so the day T22-e is accepted, nothing is missing.
+- **2026-12-04, T22 — band-visibility notes for the commit (hoodie's list, all four carried).**
+  (1) `EVT traverse done` counter **drops** on death-ended legs (`last_flag` cleared by reset —
+  intended honesty; log-diff tools should expect the delta, and `EVT traverse reset` is a NEW
+  debug line, one per death per bot — no in-repo parser matches it, external analytics may).
+  (2) `R`-flag counts can move: recovery was suspended post-respawn by a stale latch; now it
+  can fire (that is the fix, but it is band-visible in archived-comparison logs). (3)
+  `ARRIVE_Z_TOL` touches the **objective-release** path, not just patrol: same-XY-different-floor
+  pads (q2dm3's `weapon_railgun` instance 1 at (768,816,208)) release `"timeout"` (up to a 30 s
+  commitment) instead of false-`"arrived"`, and the obj-window journal's `arrived`/
+  `secs_to_arrive` shift for vertical pads. (4) item-memory reset is visible only for batches
+  spanning a level change. All fleet-path only; the harness is expected a no-op (T22-e).
+- **2026-12-04, T22 — verify-round polish, all three reviewers' asks landed before commit.**
+  (a) hoodie: the death-clear test's state pins (`patrol_target_item_for_test` /
+  `pad_marked_for_test`, `#[cfg(test)]` accessors per the `set_rim` precedent) — "cleared
+  WITHOUT marking" is now asserted as STATE, with the 1.0 s timing margin of the integration
+  walk as a secondary proof and its four coupled constants named in the comment; the walk's
+  trust margin is 132 u vs the 128 u range (4 u) — fails loudly if it ever changes, never
+  silently. (b) neckbeard: the traverse test's air asserts must run BEFORE the `gates()`
+  precondition (gates ticks air with `eyes_under=false` → clears the clamp) — fixed with a
+  comment; the post-reset `!must_surface` assert is non-vacuous and runs before the trailing
+  gates() call. (c) both: the fixture collision — `two_pad_map` was NEVER edited in place
+  (T21's tests pin `Position(512,0,0)` goals); added `two_pad_map_with_grenade_z(gz)` +
+  `two_pad_answered_brain_with(x0, gz)` wrappers; the `two_pad_map` wrapper was deleted as
+  dead code in the same commit. (d) hoodie: `respawn_time` coupling commented at both
+  item-memory tests (now=5.0 is under armor's 20 s — the SMALLEST timer; a future class under
+  5 s would stale the guard) and at both `ItemMemory::new()` sites (mirror the constructor's
+  trust range if it ever becomes custom — jev uses `with_trust_range(128)`). (e) The perl
+  incident: a repo-wide `let mut nav` → `let nav` for clippy `unnecessary_mut_passed` hit three
+  PRE-EXISTING goal_override tests whose nav IS passed mutably to `BrainContext` — E0596 caught
+  exactly those 3, restored by context-anchored edits, both reviewers read all three back as
+  semantically original. Exhaustive by mechanism: unneeded `mut` = `unused_mut` (clippy, gated),
+  needed `mut` removed = E0596 (compile, gated) — no third outcome exists.

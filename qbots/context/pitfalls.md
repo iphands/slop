@@ -1973,3 +1973,37 @@ can fire before it.
 - qbots: crates/brain/src/brains/jev/policy.rs (`patrol_goal`, `on_stall`, `on_map_change`), commit `0024b87f7`
 - qbots: crates/brain/src/brains/jev/pads.rs (`patrol_pad`'s `recent` filter — the only reader of `visited`)
 - qbots: crates/brain/src/recover.rs (`DEADBAND` 16 u/s, `HARD_REPATH_SECS` 3.5 — why the test walks)
+
+# State owned by a long-lived executor self-perpetuates unless death/map-change resets it — and audit owners by grep, not memory
+
+**Problem (qbots, Plan 75 T22/N15-N16).** A `TraversalExecutor` (ride/teleporter/lift state) lived
+inside every brain and was only mutated by live movement events. A bot killed while boarded
+respawned with its ride latch still set: `gates()` reports "riding", movement stays zeroed until
+the bot happens to see the train again, and stuck-recovery is suspended — a permanent
+post-death freeze invisible to any test that never kills the bot. Same class, two more fields:
+`ItemMemory`'s "taken" marks are keyed by item index, so old-map marks hid new-map items after a
+rotation; and jev's arrival check was XY-only, so a pad on another floor at the same XY counted
+as arrived (three sites, one of them journalled into the objective outcome — fixing two and
+missing the third leaves the journal lying). The audit itself had a trap: my first "which brains
+own a TraversalExecutor" grep was piped through `head -8`, which truncated away the zb2 hits and
+produced a confident false "zb2 owns none" — the plan's file list was right.
+
+**Fix.** One `reset()` on the executor, implemented as `*self = Self::default()` (a hand-written
+field list rots the first time a field is added — 7 fields, the plan named 4). Call it from BOTH
+`on_death` and `set_map` in every owner — they are belt-and-braces, not redundant: a nav-build
+failure can skip `set_map` while the level-change path fires `on_death` unconditionally. Arrival
+gained a separate vertical tolerance (NOT a 3-D length check — that would tighten the horizontal
+test too) in one predicate used by all three sites. Death clears a surviving patrol target
+WITHOUT the give-up mark: death relocates the bot, and leaving the target ages it past give-up on
+the first post-respawn tick, burning the pad for a cooldown.
+
+**Avoid.** Any state that only live movement clears must be reset at every lifecycle boundary
+(death, map change), or it outlives the body that earned it. Enumerate owners by grepping the
+type name UNCROPPED — a `head`-truncated grep is an absence claim you have not earned. And when
+adding a predicate for a bug, convert every call site of the old logic in the same commit, or
+keep the old behaviour alive somewhere you didn't look.
+
+## Sources
+- qbots: crates/brain/src/traverse.rs (`reset`, the `ride_active` fixed point), commit `6aa0b7544`
+- qbots: crates/brain/src/brains/jev/policy.rs (`within_arrive_radius`, `on_death`)
+- qbots: crates/brain/src/items.rs (`ItemMemory` — taken marks are index-keyed)
