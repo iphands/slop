@@ -1872,9 +1872,10 @@ The `CS_PLAYERSKINS` slot (index `1312 + client`) holds `va("%s\\%s", netname, s
 "name")`), which returns `None` for every real slot — so the heatmap's `known_names` stayed
 permanently empty and obituary attribution was dead in production. The bug survived because the unit
 test fabricated a matching format (`"name\\Killer\\skin\\male/grunt\\hand\\0"`) and passed against
-its own invention; the same fabrication was copy-pasted into a second crate's fixture
-(`observed.rs::enemy_skin_configstrings`), so fixing the parser broke that fixture's tests — one
-loudly, one *silently* (an `assert_eq!(danger, 0.0)` that then passed for every possible cause). A
+its own invention; the same fabrication was copy-pasted into a second module's fixture in the
+*same crate* (`observed.rs::enemy_skin_configstrings`, alongside `perception.rs`), so fixing the
+parser broke that fixture's tests — one loudly, one *silently* (an `assert_eq!(danger, 0.0)` that
+then passed for every possible cause). A
 green suite meant nothing; the format was never pinned to the wire.
 
 **Avoid:** for any wire format, pin *captured bytes* or *cite the write site* in the test — never

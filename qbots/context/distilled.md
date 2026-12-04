@@ -190,7 +190,7 @@ read-only; only per-node edge weights breathe.
   `cl_parse.c:982-990`); the server clears it to `""` on disconnect (`:2039`), so
   an empty slot → `None`. **Obituary attribution was dead against a real server
   until Plan 75 T18 (N7) fixed the parse** — `known_names` never populated before
-  that, so T19/T20 build on code that has only just become reachable. Self-death
+  that (as of 2026-12-04); T19/T20 build on this newly-reachable code. Self-death
   via health, not the obituary (exact origin, no double-count).
 - **Composes with Plan 07 T3** tactical dodge by construction: strategic (this)
   picks path/goal; tactical overrides a frame to dodge an imminent rocket.

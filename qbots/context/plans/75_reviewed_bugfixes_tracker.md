@@ -1005,8 +1005,11 @@ not the edge delta.
   `on_print`'s obituary attribution early-returned at `observed.rs:288` **always** — the path had
   never run against a real server. Two things follow, both deferred to keep one-logical-change-per-
   commit: (i) `observed.rs:268`'s `known_names.iter().any(...)` is an O(enemies × known) scan per
-  tick that was dead until now — the O(1) `player_nodes.contains_key(&name)` guard is equivalent and
-  `known_names` must stay a `Vec` (`parse_obituary` uses name order as a tiebreak); filed for T19/T20.
+  tick that was dead until now — the O(1) `player_nodes.contains_key(&name)` guard is equivalent; `known_names` stays a `Vec` for observation order, but the tiebreak
+  rationale is conservatism, not necessity — hoodie could not construct a *reachable* same-offset tie
+  under word-boundary matching (a strict prefix fails `after_ok`; otherwise the longer name cannot
+  match there), so a hash-backed cache is not ruled out on correctness. Filed for T19/T20 (target the
+  per-enemy allocs, not just the scan).
   (ii) T19 (obituaries) and T20 (heatmap) now build on code that is reachable from the wire for the
   first time — `distilled.md`'s PVS-honesty bullet says so. The `Some("")`-vs-`None` distinction is
   cache hygiene, not attribution safety: `parse_obituary`/`find_name` already skip empty names.
