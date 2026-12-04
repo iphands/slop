@@ -30,7 +30,7 @@ use crate::persona::Persona;
 use crate::recover::{Recovery, RecoveryAction};
 use crate::skill::BotSkill;
 use crate::steer::{move_from_world_dir, Steering};
-use crate::traverse::{TraversalExecutor, TraversalFrame};
+use crate::traverse::{TraversalApply, TraversalExecutor, TraversalFrame};
 use crate::weapons::Weapon;
 use crate::{hazard, items, los, weapons};
 
@@ -457,6 +457,16 @@ impl crate::brains::core::Brain for MainBrain {
 
         let pos = view.self_state().origin;
 
+        // Plan 75 T11 (F25): whether the traversal executor drove `mv` THIS tick. Hoisted
+        // out of the nav block because the projectile dodge below runs after it and must
+        // be able to see the answer. `Option` rather than `bool` so the suppression log can
+        // name the traversal kind ('P' ride / 'L' ladder / 'S' swim).
+        //
+        // This answers "did the executor overwrite my legs", NOT "am I on a train" — that
+        // second question is `gates.ride_active`, which the recorder's `P` flag uses. Do not
+        // reuse this binding for the other meaning.
+        let mut traversal: Option<TraversalApply> = None;
+
         if let Some(nav) = nav {
             nav.update(pos, None);
 
@@ -796,7 +806,8 @@ impl crate::brains::core::Brain for MainBrain {
                 steer_side: side,
                 dt,
             };
-            self.traverse.apply(&mut mv, gates, nav, &frame);
+            // Plan 75 T11: keep the result — the dodge below must not override these legs.
+            traversal = self.traverse.apply(&mut mv, gates, nav, &frame);
         } else if !combat_dec.should_fire {
             // No nav graph loaded yet — just walk forward.
             mv.move_forward(1.0);
@@ -811,26 +822,56 @@ impl crate::brains::core::Brain for MainBrain {
         // bot's right vector → a view-relative `side` strafe so we
         // keep facing the target while stepping off the line.
         let dodge = self.danger.evaluate(view, self.skill.combat());
+        // Plan 75 T11 (F25): the traversal executor owns the legs this tick, so a dodge
+        // must not touch them. This is not a precaution — `traverse.rs:504-511` records that
+        // a Q2 `func_train` PUSHES riders, so the executor deliberately zeroes forward/side
+        // and holds `jump = false`, because ANY movement slid bots off the small platform
+        // into the lava (verified: z holds steady while carried). The dodge undid exactly
+        // that measured suppression. It also fires every tick a rocket is in range, not once,
+        // so this was a sustained lateral fight against the carry.
+        //
+        // Three legs are covered, and `.is_some()` is what covers all three:
+        //  - ride: strafe slides off, jump launches into the pit;
+        //  - ladder: `mv.jump = dz < 24.0` is a DELIBERATE top-of-shaft hop (`:348`) that a
+        //    stray jump corrupts;
+        //  - swim: `mv.forward = 0.0` here deletes the swim thrust, and `mv.jump()` overrides
+        //    the "NEVER jump() in water" rule with a one-shot launch (`:260`).
+        // `gates.ride_active` would NOT be equivalent: it is true from the moment the path
+        // edge becomes the train edge, through the approach walk, the hop onto the deck and
+        // the dismount jump — and `apply` returning `Some` is the narrower, correct test of
+        // "the executor is driving right now". `xon/mod.rs:544` already gates on `.is_some()`.
         if dodge.is_active() {
-            tracing::debug!(?dodge.strafe_dir, jump = dodge.jump, "dodging projectile");
-            // Dodging a rocket into lava trades damage for certain death — mirror the
-            // dodge if its world direction is hazardous, cancel it if both sides are
-            // (Plan 48 L2; the jump still fires either way).
-            let mut strafe_dir = dodge.strafe_dir;
-            if let Some(c) = cm {
-                if hazard::dir_is_hazardous(c, pos, strafe_dir) {
-                    strafe_dir = -strafe_dir;
+            if let Some(t) = traversal {
+                // Greppable so T17 can tell "vetoed" from "never threatened" — without this
+                // the two are indistinguishable in a log, and the veto is invisible. The
+                // char→str mapping matches `traverse.rs:151-156`'s `EVT traverse done`.
+                let kind = match t.flag {
+                    'S' => "swim",
+                    'L' => "ladder",
+                    _ => "ride",
+                };
+                tracing::debug!(kind, jump = dodge.jump, "EVT dodge_suppressed");
+            } else {
+                tracing::debug!(?dodge.strafe_dir, jump = dodge.jump, "dodging projectile");
+                // Dodging a rocket into lava trades damage for certain death — mirror the
+                // dodge if its world direction is hazardous, cancel it if both sides are
+                // (Plan 48 L2; the jump still fires either way).
+                let mut strafe_dir = dodge.strafe_dir;
+                if let Some(c) = cm {
                     if hazard::dir_is_hazardous(c, pos, strafe_dir) {
-                        strafe_dir = Vec3::ZERO;
+                        strafe_dir = -strafe_dir;
+                        if hazard::dir_is_hazardous(c, pos, strafe_dir) {
+                            strafe_dir = Vec3::ZERO;
+                        }
                     }
                 }
-            }
-            let yaw_rad = mv.yaw.to_radians();
-            let right = Vec3::new(yaw_rad.sin(), -yaw_rad.cos(), 0.0);
-            mv.side = strafe_dir.dot(right).clamp(-1.0, 1.0);
-            mv.forward = 0.0;
-            if dodge.jump {
-                mv.jump();
+                let yaw_rad = mv.yaw.to_radians();
+                let right = Vec3::new(yaw_rad.sin(), -yaw_rad.cos(), 0.0);
+                mv.side = strafe_dir.dot(right).clamp(-1.0, 1.0);
+                mv.forward = 0.0;
+                if dodge.jump {
+                    mv.jump();
+                }
             }
         }
 
@@ -917,5 +958,94 @@ mod tests {
         assert!(matches!(brain.behavior(), BehaviorState::Roam));
         assert!(brain.roam_nodes.is_empty());
         assert!(!brain.roam_as_position);
+    }
+
+    /// Plan 75 T11 (F25): a projectile dodge must not override the traversal executor.
+    ///
+    /// Two cases share ONE fixture so neither can pass vacuously. Asserting only
+    /// `side == 0 && !jump` would be worthless — a stub that never enters a traversal, or a
+    /// worldview with no rocket, produces the same numbers. Case 1 proves the dodge fires at
+    /// all on this fixture; case 2 proves the veto.
+    ///
+    /// The swim leg stands in for a ride because it needs no new stub plumbing:
+    /// `StubNav.swim_edge` already exists, `gates()` ORs it into `swimming`, and
+    /// `apply_swim` returns `Some` unconditionally — so `.is_some()` is satisfied without a
+    /// `RideInfo`. The suppression is leg-independent by construction.
+    fn dodge_case(swim_edge: bool) -> MovementIntent {
+        use crate::brains::core::Brain as _;
+        use crate::nav_mode::StubNav;
+        use crate::perception::{EntityClass, Worldview};
+        use client::parse::ConfigStrings;
+        use q2proto::{EntityState, Frame, PlayerState};
+
+        // A rocket 200u out in −x, flying +x at 800 u/s: closing, inside ROCKET_DODGE_DIST.
+        let mut frame = Frame::default();
+        let mut ps = PlayerState::default();
+        ps.pmove.origin = [0, 0, 0];
+        ps.pmove.velocity = [0, 0, 0]; // grounded → `best_is_rocket_jump` says jump
+        frame.playerstate = ps;
+        frame.entities.push(EntityState {
+            number: 100,
+            origin: [-200.0, 0.0, 0.0],
+            ..Default::default()
+        });
+
+        let cs = ConfigStrings::default();
+        let mut view = Worldview::from_frame(&frame, &cs, 0);
+        // from_frame cannot infer class/velocity without model configstrings (same reason
+        // `danger.rs`'s own `test_view` forces them). A panic here, not a silent skip: if the
+        // fixture stops producing a perceived entity, case 2 would pass for the wrong reason.
+        match view.entities_mut().next() {
+            Some(e) => {
+                e.class = EntityClass::ProjectileRocket;
+                e.velocity = Some(Vec3::new(800.0, 0.0, 0.0));
+            }
+            None => panic!("fixture produced no perceived entity — the test would be vacuous"),
+        }
+
+        let mut nav = StubNav {
+            swim_edge,
+            ..Default::default()
+        };
+        let mut brain = MainBrain::new(BotSkill::default(), BrainConfig::default());
+        brain
+            .tick(BrainContext {
+                view: &view,
+                nav: Some(&mut nav),
+                cm: None,
+                dt: 0.1,
+                ticks: 1,
+                goal_override: None,
+            })
+            .intent
+    }
+
+    #[test]
+    fn dodge_fires_when_nothing_owns_the_legs() {
+        // The falsifiability anchor: without this, case 2 proves nothing.
+        let out = dodge_case(false);
+        assert_eq!(
+            out.forward, 0.0,
+            "an unowned leg dodges: the strafe zeroes forward"
+        );
+        assert!(out.jump, "and jumps to clear splash");
+    }
+
+    #[test]
+    fn dodge_is_suppressed_while_traversal_owns_the_legs() {
+        // F25: on a swim/ride/ladder leg the executor zeroes input to be carried and holds
+        // `jump = false`. The dodge used to undo that — strafing off the platform, and
+        // launching out of the water against the "NEVER jump() in water" rule.
+        let out = dodge_case(true);
+        assert!(
+            out.forward != 0.0,
+            "the swim leg's thrust must survive; the dodge zeroed it ({})",
+            out.forward
+        );
+        assert!(
+            !out.jump,
+            "no jump while the executor owns the legs (water: never jump; \
+             ladder: the top-of-shaft hop is deliberate)"
+        );
     }
 }
