@@ -2186,6 +2186,19 @@ fn nav_debug(cfg: &Config, map: &str, pairs: usize) -> ExitCode {
         map,
         nodes = built.graph.node_count(),
         edges = built.graph.edge_count(),
+        // Plan 75 T8. Two things this field is NOT, both of which invite a wrong reading:
+        //  1. It is not a subset of `edges`, and the two are not in the same units.
+        //     `edge_count()` sums the adjacency vectors — DIRECTED entries — while
+        //     `jump_edge_count()` is the length of a `HashSet<(usize, usize)>` of UNDIRECTED
+        //     pairs, and a jump pair can also be present in `adj` as a walk/stair edge. Do not
+        //     expect `jump_edges <= edges` to mean anything.
+        //  2. It is not "what `detect_jump_edges` produced". Jump edges come from THREE passes
+        //     (`detect_jump_edges`, then `bridge_components_via_jump`, then
+        //     `rescue_stranded_spawns` — the latter two insert into the same set), so this is a
+        //     graph-state total. Disabling one pass is not a walk-only baseline.
+        // It is `jump_edge_count()` rather than `built.added_jumps` because the latter is
+        // hardcoded 0 on the cache-load path; this accessor is correct on both.
+        jump_edges = built.graph.jump_edge_count(),
         components = comps.len(),
         in_largest = built.in_largest,
         total_spawns = built.total_spawns,
@@ -2515,9 +2528,30 @@ fn generate_map_cache(
                     let cache_path = out_path.join(format!("{map}.qnav"));
                     match world::save_mapcache(&cache_path, &built.graph, &fp) {
                         Ok(()) => {
+                            // Plan 75 T8: the counts belong on the line that WRITES the
+                            // artifact. `nav-debug` builds from the BSP at a hardcoded
+                            // spacing and never reads the cache, so a table sourced from it
+                            // describes a different path than the one that produced
+                            // `<map>.qnav`. With these keys, `just mapcache 2>&1 | grep
+                            // ' cached'` IS the measurement table — self-describing,
+                            // sortable, diffable across cache versions.
+                            //
+                            // `edges` is DIRECTED adjacency entries; `jump_edges` is
+                            // UNDIRECTED pairs from three passes (detect + bridge + rescue),
+                            // so neither is a subset of the other and they must not be
+                            // compared. `added_jumps` is `detect_jump_edges` alone and is 0
+                            // on the cache-load path — logged here only so the measure behind
+                            // any historical number is identifiable.
                             tracing::info!(
                                 map,
                                 ms = t0.elapsed().as_millis() as u64,
+                                nodes = built.graph.node_count(),
+                                edges = built.graph.edge_count(),
+                                jump_edges = built.graph.jump_edge_count(),
+                                added_jumps = built.added_jumps,
+                                in_largest = built.in_largest,
+                                total_spawns = built.total_spawns,
+                                spacing,
                                 path = %cache_path.display(),
                                 "cached"
                             );
