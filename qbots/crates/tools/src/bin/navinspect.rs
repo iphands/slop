@@ -14,7 +14,7 @@
 
 use std::path::Path;
 use world::navgraph::{walkable_stair, HULL_MAXS, HULL_MINS};
-use world::{cached_map_nav, MASK_SOLID, STEP};
+use world::{cached_map_nav, MASK_PLAYERSOLID, STEP};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -59,14 +59,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args[3] == "linetrace" {
         let a = [args[4].parse::<f32>()?, args[5].parse()?, args[6].parse()?];
         let b = [args[7].parse::<f32>()?, args[8].parse()?, args[9].parse()?];
-        let t = cm.trace(&a, &b, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+        let t = cm.trace(&a, &b, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
         println!(
             "hull trace ({:.0},{:.0},{:.0})→({:.0},{:.0},{:.0}): startsolid={} fraction={:.2} endpos=({:.0},{:.0},{:.0})",
             a[0], a[1], a[2], b[0], b[1], b[2], t.startsolid, t.fraction, t.endpos[0], t.endpos[1], t.endpos[2]
         );
         // Also a point trace (ignores hull width) for comparison.
         let z = [0.0f32; 3];
-        let p = cm.trace(&a, &b, &z, &z, MASK_SOLID);
+        let p = cm.trace(&a, &b, &z, &z, MASK_PLAYERSOLID);
         println!(
             "point trace: startsolid={} fraction={:.2}",
             p.startsolid, p.fraction
@@ -299,7 +299,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         + (w[1][2] - w[0][2]).powi(2))
                     .sqrt();
                     total += d;
-                    let t = cm.trace(&w[0], &w[1], &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+                    let t = cm.trace(&w[0], &w[1], &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
                     if t.startsolid || t.fraction < 1.0 {
                         clear = false;
                     }
@@ -340,7 +340,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             while x <= x1 {
                 let top = [x, y, zq + 64.0];
                 let bot = [x, y, zq - 600.0];
-                let d = cm.trace(&top, &bot, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+                let d = cm.trace(&top, &bot, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
                 let ch = if d.fraction >= 1.0 && !d.startsolid {
                     ' ' // void
                 } else {
@@ -500,7 +500,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let pb = g.nodes[b];
                     let dz = pb[2] - pa[2];
                     let hd = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
-                    let tr = cm.trace(&pa, &pb, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+                    let tr = cm.trace(&pa, &pb, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
                     let hull = if tr.startsolid || tr.fraction < 0.999 {
                         "BLOCKED"
                     } else {
@@ -559,7 +559,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let top = [qx, qy, qz + 64.0];
         let bot = [qx, qy, qz - 512.0];
-        let down = cm.trace(&top, &bot, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+        let down = cm.trace(&top, &bot, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
         if down.fraction >= 1.0 && !down.startsolid {
             println!("FLOOR PROBE @ ({qx},{qy},{qz}): NO floor within 512u below — void/wall");
         } else if down.startsolid {
@@ -567,7 +567,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             let fz = down.endpos[2];
             let stand = [qx, qy, fz];
-            let st = cm.trace(&stand, &stand, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+            let st = cm.trace(&stand, &stand, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
             let walk = if st.startsolid {
                 "HULL BLOCKED"
             } else {
@@ -592,7 +592,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let dz = np[2] - p[2];
             let hd = ((np[0] - p[0]).powi(2) + (np[1] - p[1]).powi(2)).sqrt();
             // Live hull-trace re-check: is this graph edge actually walkable now?
-            let t = cm.trace(&p, &np, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+            let t = cm.trace(&p, &np, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
             let hull = if t.startsolid {
                 "STARTSOLID"
             } else if t.fraction < 0.999 {

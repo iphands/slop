@@ -2305,14 +2305,14 @@ fn nav_debug(cfg: &Config, map: &str, pairs: usize) -> ExitCode {
                 &mpos,
                 &world::HULL_MINS,
                 &world::HULL_MAXS,
-                world::MASK_SOLID,
+                world::MASK_PLAYERSOLID,
             );
             let t_rev = cm.trace(
                 &mpos,
                 &pos,
                 &world::HULL_MINS,
                 &world::HULL_MAXS,
-                world::MASK_SOLID,
+                world::MASK_PLAYERSOLID,
             );
             let direct = if !t_fwd.startsolid && t_fwd.fraction >= 1.0 {
                 "CLEAR"
@@ -2340,9 +2340,12 @@ fn nav_debug(cfg: &Config, map: &str, pairs: usize) -> ExitCode {
                 "dz-exceeds-STAIR_MAX"
             };
 
-            // Point trace (ignores hull — useful to see if LoS exists at all).
+            // Point trace (ignores hull WIDTH — useful to see if LoS exists at all).
+            // Plan 75 T7: same MASK_PLAYERSOLID as the two hull traces above, so all three
+            // columns on the `hull=` line answer the same question at three extents. Leaving
+            // this one on MASK_SOLID would make `hull=BLOCKED pt-CLEAR` ambiguous.
             let zero = [0.0f32; 3];
-            let tp = cm.trace(&pos, &mpos, &zero, &zero, world::MASK_SOLID);
+            let tp = cm.trace(&pos, &mpos, &zero, &zero, world::MASK_PLAYERSOLID);
             let point = if !tp.startsolid && tp.fraction >= 1.0 {
                 "pt-CLEAR"
             } else {

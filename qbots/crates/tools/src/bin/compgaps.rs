@@ -12,7 +12,7 @@
 
 use std::path::Path;
 use world::navgraph::{walkable_stair, HULL_MAXS, HULL_MINS};
-use world::{Bsp, CollisionModel, NavGraph, MASK_SOLID, STAIR_MAX, STEP};
+use world::{Bsp, CollisionModel, NavGraph, MASK_PLAYERSOLID, STAIR_MAX, STEP};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -162,7 +162,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // report wall-blocked flat pairs as "walkable" and massively over-count gaps.
             // Only real steps (dz > STEP) use the stair trace.
             let walk = if dz <= STEP {
-                let t = cm.trace(&a, &b, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+                let t = cm.trace(&a, &b, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
                 !t.startsolid && t.fraction >= 1.0
             } else {
                 let (lo, hi) = if a[2] < b[2] { (a, b) } else { (b, a) };

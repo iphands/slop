@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use world::{Bsp, CollisionModel, HULL_MAXS, HULL_MINS, MASK_SOLID};
+use world::{Bsp, CollisionModel, HULL_MAXS, HULL_MINS, MASK_PLAYERSOLID, MASK_SOLID};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -71,7 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let spawn0 = spawn_points[0].origin;
     let top = [spawn0[0], spawn0[1], spawn0[2] + 200.0];
     let bot = [spawn0[0], spawn0[1], spawn0[2] - 200.0];
-    let trace = cm.trace(&top, &bot, &[0.0; 3], &[0.0; 3], MASK_SOLID);
+    let trace = cm.trace(&top, &bot, &[0.0; 3], &[0.0; 3], MASK_PLAYERSOLID);
     println!(
         "  Trace from ({:.0}, {:.0}, {:.0}) to ({:.0}, {:.0}, {:.0}):",
         top[0], top[1], top[2], bot[0], bot[1], bot[2]
@@ -84,7 +84,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Test 2: Trace through wall
     let wall_start = [-80.0, 800.0, 482.0]; // spawn[3]
     let wall_end = [-80.0, 800.0, 482.0];
-    let trace = cm.trace(&wall_start, &wall_end, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+    let trace = cm.trace(
+        &wall_start,
+        &wall_end,
+        &HULL_MINS,
+        &HULL_MAXS,
+        MASK_PLAYERSOLID,
+    );
     println!("  Hull at spawn[3] (-80, 800, 482):");
     println!(
         "    startsolid={}, allsolid={}",
@@ -94,7 +100,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Test 3: Trace through air (should be clear)
     let air_start = [0.0, 0.0, 1000.0];
     let air_end = [0.0, 0.0, 500.0];
-    let trace = cm.trace(&air_start, &air_end, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+    let trace = cm.trace(
+        &air_start,
+        &air_end,
+        &HULL_MINS,
+        &HULL_MAXS,
+        MASK_PLAYERSOLID,
+    );
     println!("  Trace through air from (0, 0, 1000) to (0, 0, 500):");
     println!(
         "    fraction={:.3}, startsolid={}",
@@ -117,7 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let contents = cm.point_contents(&node);
         let is_water = contents & (32 | 8 | 16) != 0;
 
-        let stand = cm.trace(&node, &node, &HULL_MINS, &HULL_MAXS, MASK_SOLID);
+        let stand = cm.trace(&node, &node, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
         let is_walkable = !stand.startsolid && !is_water;
 
         println!(
