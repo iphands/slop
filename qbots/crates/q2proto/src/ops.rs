@@ -251,4 +251,20 @@ mod tests {
     fn protocol_version_is_34() {
         assert_eq!(PROTOCOL_VERSION, 34);
     }
+
+    #[test]
+    fn print_levels_match_shared_h() {
+        // common/header/shared.h:194-197 — pin the VALUES, not just the names.
+        // Consumer tests that round-trip a named constant (e.g. the client's
+        // `parses_print_level_and_text`) are tautological about the value: if
+        // PRINT_MEDIUM drifted, both sides would follow. This test is the
+        // anchor those tests hang off. NOTE: a *second, colliding* PRINT family
+        // exists (PRINT_ALL/PRINT_DEVELOPER/PRINT_ALERT, common.h:746-747 and
+        // shared.h:203-205) with overlapping values — these four are the
+        // `svc_print` severity family only.
+        assert_eq!(
+            (PRINT_LOW, PRINT_MEDIUM, PRINT_HIGH, PRINT_CHAT),
+            (0, 1, 2, 3)
+        );
+    }
 }

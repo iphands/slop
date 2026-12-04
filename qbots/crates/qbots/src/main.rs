@@ -1778,7 +1778,13 @@ pub(crate) async fn bot_task(
                             let text = &p.text;
                             // Raw print visibility (debug): obituary grammar differs per
                             // server/mod — this is the lens for verifying classification.
-                            tracing::debug!(text = %text.trim_end(), "svc_print");
+                            // Carries the print level so a capture can answer "why was
+                            // this ignored?" (the heatmap gate drops non-PRINT_MEDIUM).
+                            tracing::debug!(
+                                level = p.level,
+                                text = %text.trim_end(),
+                                "svc_print"
+                            );
                             // NOTE: the print level is deliberately NOT gated here
                             // (T19 scoped the PRINT_MEDIUM gate to the heatmap's
                             // on_print). classify_env_death exact-matches vanilla

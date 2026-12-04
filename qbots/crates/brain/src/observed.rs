@@ -330,24 +330,23 @@ impl HeatmapObserver {
     pub fn on_print(&mut self, level: u8, text: &str, our_name: &str, frame: i32) {
         // Gate FIRST: most prints are not deaths (chat, MOTD, join/leave), and
         // the parse path allocates (names Vec, hits Vec, Strings). Filtering
-        // before any of that keeps the common path allocation-free. Without the
-        // gate, a PRINT_HIGH "Foe entered the game" broadcast (client.c:1749) —
+        // before any of that keeps the common path allocation-free AND silent —
+        // main.rs's per-print `svc_print` debug! already carries the level, so
+        // a gate-side log would only double the debug volume. Without the gate,
+        // a PRINT_HIGH "Foe entered the game" broadcast (client.c:1749) —
         // netname at position 0 — false-attributes a death to the joiner's node.
         if !is_death_print(level) {
-            tracing::debug!(
-                level,
-                text = %text.trim_end(),
-                "heatmap: non-death print level ignored"
-            );
             return;
         }
         let names: Vec<&str> = self.known_names.iter().map(String::as_str).collect();
         let Some(obit) = parse_obituary(text, &names) else {
-            // A death-level print that attributed no victim: no known name, or
-            // the victim-first prefix rule (unknown victim). Traceable so
-            // "why didn't this death register?" is answerable from a capture.
+            // Parse-stage visibility: a death-level print that attributed no
+            // victim — `known` empty ⇒ we know nobody (the common PVS case);
+            // non-empty ⇒ the victim-first prefix rule rejected it. The
+            // unobserved/stale/self returns below stay silent (pre-T19).
             tracing::debug!(
                 text = %text.trim_end(),
+                known = ?names,
                 "heatmap: death-level print attributed no victim"
             );
             return;
@@ -452,9 +451,10 @@ mod tests {
 
     #[test]
     fn obituary_parses_the_vendor_bprintf_shapes() {
-        // The real wire shapes: client.c:586 `"%s %s %s%s\n"` and client.c:608
-        // `"%s died.\n"`. Pin the trailing newline + victim-first grammar against
-        // the contract we are hardening (none of the other tests carry a `\n`).
+        // The real wire shapes: client.c:495 `"%s %s.\n"` (env death), :586
+        // `"%s %s %s%s\n"` (attacker obituary), :608 `"%s died.\n"` (suicide).
+        // Pin the trailing newline + victim-first grammar against the contract
+        // we are hardening (none of the other tests carry a `\n`).
         let o = parse_obituary("Foe was railed by Killer\n", &["Foe", "Killer"]).unwrap();
         assert_eq!(o.victim, "Foe");
         assert_eq!(o.killer.as_deref(), Some("Killer"));
@@ -462,6 +462,11 @@ mod tests {
         let o = parse_obituary("Foe died.\n", &["Foe", "Killer"]).unwrap();
         assert_eq!(o.victim, "Foe");
         assert!(o.killer.is_none(), "suicide has no attacker");
+
+        // The env form (:495): victim + message, no attacker token.
+        let o = parse_obituary("Foe cratered.\n", &["Foe", "Killer"]).unwrap();
+        assert_eq!(o.victim, "Foe");
+        assert!(o.killer.is_none(), "env death has no attacker");
     }
 
     #[test]
@@ -588,7 +593,7 @@ mod tests {
         // at position 0 — "Foe entered the game" (client.c:1749), "Foe
         // disconnected" (:2023) — and an ungated on_print reads them as
         // obituaries, painting a death on every observed enemy's join/leave.
-        // Two observers because record_death is not reversible.
+        // Three observers because record_death is not reversible.
         let cs = enemy_skin_configstrings(2, "Foe");
         let view = view_with_enemy_at(Vec3::new(200.0, 0.0, 0.0));
 
