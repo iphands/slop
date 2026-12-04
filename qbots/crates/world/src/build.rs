@@ -17,6 +17,18 @@ use crate::navgraph::NavGraph;
 pub const GRID_SPACING: f32 = 24.0;
 /// Max probe distance (units) for `NavGraph::detect_jump_edges`'s ledge-drop search.
 pub const JUMP_SPACING: f32 = 64.0;
+/// Smallest grid spacing [`NavGraph::generate`] will accept (Plan 75 T25/F41h). Two
+/// reasons, both load-bearing:
+///  - **Hull scale:** a player hull is ~32 units wide; a grid finer than a few units
+///    samples the same walkable floor into cells the movement code can never tell
+///    apart — pure combinatorial cost, zero behavioral gain.
+///  - **Cell count:** the column loop materialises `(Δx/s)·(Δy/s)` entries. At 1.0 on
+///    an 8k-unit map that is ~64M columns ≈ 1 GB for `columns` alone plus 64M floor
+///    probes — a hang that looks identical from the outside to the infinite loop this
+///    floor exists to prevent. 4.0 (~4M columns, ~64 MB, minutes) sits BELOW every
+///    deliberate grid in the codebase (gridscan 24/16/12, navmesh heightfield 8,
+///    [`GRID_SPACING`] 24), so no diagnostic use is broken by it.
+pub const MIN_SPACING: f32 = 4.0;
 /// Max horizontal distance (units) for `NavGraph::bridge_components` to stitch two
 /// disconnected-but-walkable fragments. Must be large enough to span the widest
 /// inter-component staircase gap in q2dm* maps. q2dm1 has at least one winding
@@ -61,6 +73,36 @@ pub fn spacing_subdir(spacing: f32) -> String {
     s.trim_end_matches(".0").to_string()
 }
 
+/// Validate a grid spacing before ANY path derives from it (Plan 75 T25/F41h).
+///
+/// Three distinct rejections, so the operator is never told "invalid value" about
+/// input that parsed perfectly fine as an f32: NaN and ±inf — which [`spacing_subdir`]
+/// would happily turn into an orphan `NaN/`/`inf/` cache dir, and which slip past a
+/// bare `>= MIN` comparison because `inf >= MIN` is TRUE — and finite-but-below
+/// [`MIN_SPACING`]. The qbots CLI parser and the library doors ([`cached_map_nav`],
+/// [`generate_map_nav`], and [`NavGraph::generate`]'s assert for direct callers) all
+/// route through here so the rejection sentence is one.
+pub fn validate_spacing(spacing: f32) -> Result<(), String> {
+    if spacing.is_nan() {
+        return Err(format!(
+            "spacing is NaN; must be a finite number >= {MIN_SPACING}"
+        ));
+    }
+    if spacing.is_infinite() {
+        return Err(format!(
+            "spacing is infinite; must be a finite number >= {MIN_SPACING}"
+        ));
+    }
+    if spacing < MIN_SPACING {
+        return Err(format!(
+            "spacing {spacing} is below the minimum {MIN_SPACING}: a non-positive or \
+             sub-minimum spacing leaves the grid sample loop unable to advance sanely \
+             (a hang, or a silently-degenerate graph)"
+        ));
+    }
+    Ok(())
+}
+
 /// Like `generate_map_nav` but checks `cache_dir/<spacing>/<map>.qnav` first. On a cache
 /// hit, graph generation is skipped entirely — BSP load + CM build still happen
 /// (needed for collision traces at runtime). On a miss or a stale fingerprint,
@@ -74,6 +116,11 @@ pub fn cached_map_nav(
     cache_dir: Option<&Path>,
     spacing: f32,
 ) -> Result<MapNavBuild, String> {
+    // Plan 75 T25/F41h: before anything derives a path from `spacing` — a NaN spacing
+    // would otherwise look up (or create) an orphan `data/mapcache/NaN/` dir, and this
+    // door is load-only: on a cache miss it returns Err without ever reaching
+    // NavGraph::generate's assert, so the guard has to live here too.
+    validate_spacing(spacing)?;
     let bsp = Bsp::load(baseq2, map)?;
     let cm = Arc::new(CollisionModel::from_bsp(&bsp));
     let spawn_origins: Vec<[f32; 3]> = bsp.spawn_points().iter().map(|s| s.origin).collect();
@@ -126,6 +173,11 @@ pub fn cached_map_nav(
 /// ledge-drop jump edges. Returns `Err` only on load/parse failure or a BSP with
 /// no models — never partial output.
 pub fn generate_map_nav(baseq2: &Path, map: &str, spacing: f32) -> Result<MapNavBuild, String> {
+    // Plan 75 T25/F41h: this fn already has a Result channel and its caller names the
+    // map — bad spacing returns Err here rather than tripping generate's assert, so a
+    // bad spacing in a batch is a reported failure, not a panic (neckbeard's design
+    // review). The assert in NavGraph::generate stays for its DIRECT callers.
+    validate_spacing(spacing)?;
     let bsp = Bsp::load(baseq2, map)?;
     let cm = Arc::new(CollisionModel::from_bsp(&bsp));
 
@@ -968,5 +1020,29 @@ mod tests {
         let mut g = NavGraph::from_raw(vec![[40.0, 0.0, 24.0]], vec![vec![]]);
         assert_eq!(add_teleporter_edges(&mut g, &cm, &bsp), 0);
         assert_eq!(g.node_count(), 1, "no nodes added");
+    }
+
+    #[test]
+    fn validate_spacing_three_way_rejection() {
+        // Plan 75 T25/F41h: NaN and ±inf get their OWN sentences (the input parsed
+        // fine as an f32 — "invalid value" would misdescribe it), and +inf in
+        // particular must NOT slip past a bare `>= MIN` comparison (inf >= MIN is
+        // TRUE — neckbeard's design-review find).
+        assert!(validate_spacing(f32::NAN).is_err());
+        assert!(validate_spacing(f32::INFINITY).is_err());
+        assert!(validate_spacing(f32::NEG_INFINITY).is_err());
+        assert!(validate_spacing(0.0).is_err());
+        assert!(validate_spacing(-1.0).is_err());
+        assert!(validate_spacing(3.99).is_err());
+        // The floor itself and every deliberate grid in the codebase: accepted.
+        for ok in [4.0, 8.0, 12.0, 16.0, 24.0, 64.0] {
+            assert!(validate_spacing(ok).is_ok(), "{ok} must be accepted");
+        }
+        // Messages name the reason, not just "invalid".
+        assert!(validate_spacing(f32::NAN).unwrap_err().contains("NaN"));
+        assert!(validate_spacing(f32::INFINITY)
+            .unwrap_err()
+            .contains("infinite"));
+        assert!(validate_spacing(0.0).unwrap_err().contains("minimum"));
     }
 }

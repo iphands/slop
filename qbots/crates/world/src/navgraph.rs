@@ -183,6 +183,17 @@ impl NavGraph {
     /// both parallelized with rayon; node ordering is sorted by grid key so two runs
     /// on the same BSP produce byte-identical caches.
     pub fn generate(cm: &CollisionModel, bounds: ([f32; 3], [f32; 3]), spacing: f32) -> Self {
+        // Plan 75 T25/F41h: the column loop below (`x += spacing` while `x <= end`)
+        // never advances at spacing <= 0, and NaN skips it entirely (`NaN <= x` is
+        // false) — a hang, or a silently-empty graph that gets cached. The library
+        // doors return Err via `validate_spacing`; this assert is for DIRECT callers.
+        // `is_finite` is load-bearing: +inf passes a bare `>= MIN_SPACING` and
+        // degenerates the grid to a single column (neckbeard's design-review find).
+        assert!(
+            spacing.is_finite() && spacing >= crate::build::MIN_SPACING,
+            "spacing must be a finite value >= {} (got {spacing})",
+            crate::build::MIN_SPACING
+        );
         // --- Phase 1: collect all candidate (x, y) grid columns ------------------
         let mut columns: Vec<(f32, f32, i32, i32)> = Vec::new();
         let mut x = bounds.0[0];
@@ -3473,5 +3484,25 @@ mod tests {
             vec![0, 2, 3],
             "the z-penalty must prefer the high route over the 100u-downhill one"
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "spacing must be a finite value")]
+    fn generate_rejects_zero_spacing() {
+        // Plan 75 T25/F41h: the column loop never advances at spacing <= 0 — the
+        // assert turns an infinite loop into an immediate, named panic. RED was
+        // captured live before the fix: `timeout 10 qbots generate-map-cache
+        // --spacing 0` → exit 124.
+        let cm = CollisionModel::half_space([0.0, 0.0, 1.0], 0.0);
+        let _ = NavGraph::generate(&cm, ([0.0, 0.0, 0.0], [100.0, 100.0, 50.0]), 0.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "spacing must be a finite value")]
+    fn generate_rejects_nan_spacing() {
+        // NaN skips the loop entirely (`NaN <= x` is false) — a silently-empty graph
+        // that would get cached. +inf is covered by the same is_finite leg.
+        let cm = CollisionModel::half_space([0.0, 0.0, 1.0], 0.0);
+        let _ = NavGraph::generate(&cm, ([0.0, 0.0, 0.0], [100.0, 100.0, 50.0]), f32::NAN);
     }
 }

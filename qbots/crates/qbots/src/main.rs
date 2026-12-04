@@ -317,7 +317,7 @@ enum Cmd {
         /// Grid spacing (units) of the nav graph to use. Each spacing has its own cache
         /// dir (`data/mapcache/<spacing>/`); generate it first with `generate-map-cache
         /// --spacing <n>`. Default 24.
-        #[arg(long, default_value = "24")]
+        #[arg(long, default_value = "24", value_parser = spacing_parser)]
         spacing: f32,
         /// Navigation backend: `astar` (waypoint graph, default) or `navmesh` (polygon
         /// mesh + funnel). The navmesh backend requires `generate-navmesh --map <m>` first.
@@ -356,7 +356,7 @@ enum Cmd {
         /// Grid spacing (units) of the nav graph to use. Each spacing has its own cache
         /// dir (`data/mapcache/<spacing>/`); generate it first with `generate-map-cache
         /// --spacing <n>`. Default 24.
-        #[arg(long, default_value = "24")]
+        #[arg(long, default_value = "24", value_parser = spacing_parser)]
         spacing: f32,
         /// Navigation backend: `astar` (waypoint graph, default) or `navmesh` (polygon
         /// mesh + funnel). The navmesh backend requires `generate-navmesh --map <m>` first.
@@ -396,7 +396,7 @@ enum Cmd {
         /// Grid spacing (units) of the nav graph to use. Each spacing has its own cache
         /// dir (`data/mapcache/<spacing>/`); generate it first with `generate-map-cache
         /// --spacing <n>`. Default 24.
-        #[arg(long, default_value = "24")]
+        #[arg(long, default_value = "24", value_parser = spacing_parser)]
         spacing: f32,
         /// Navigation backend: `astar` (waypoint graph, default) or `navmesh` (polygon
         /// mesh + funnel). The navmesh backend requires `generate-navmesh --map <m>` first.
@@ -433,7 +433,7 @@ enum Cmd {
         #[arg(long, default_value = "30.0")]
         max_secs: f32,
         /// Grid spacing (units) of the nav graph to use. Default 24.
-        #[arg(long, default_value = "24")]
+        #[arg(long, default_value = "24", value_parser = spacing_parser)]
         spacing: f32,
         /// Navigation backend: `astar` (default) or `navmesh`.
         #[arg(long = "navmode", value_enum, default_value_t = NavMode::Astar)]
@@ -464,14 +464,17 @@ enum Cmd {
         #[arg(long)]
         map: String,
         /// Number of parallel map-generation workers (default: available CPU threads).
-        #[arg(long)]
+        /// Maps are generated in parallel, but the nav-graph build inside each map also
+        /// uses rayon's global thread pool — jobs beyond your core count mostly add
+        /// memory pressure, not speed. Must be at least 1.
+        #[arg(long, value_parser = jobs_parser)]
         jobs: Option<usize>,
         /// Output directory for `.qnav` cache files (default: `./data/mapcache`).
         #[arg(long, default_value = "data/mapcache")]
         out_dir: String,
         /// Grid spacing (units) to generate at. Each spacing caches into its own
         /// `<out_dir>/<spacing>/` subdir, so you can flip spacings without clobbering.
-        #[arg(long, default_value = "24")]
+        #[arg(long, default_value = "24", value_parser = spacing_parser)]
         spacing: f32,
         /// Exit 0 even if some maps fail, as long as at least one cached. Caches every
         /// good map and reports the failures; lets a `q2dm*` batch succeed while one map
@@ -2549,6 +2552,64 @@ fn nav_debug(cfg: &Config, map: &str, pairs: usize) -> ExitCode {
     }
 }
 
+/// clap value parser for `--jobs` (Plan 75 T25/F4): `usize` accepts 0, and 0 workers
+/// means `i % 0` at the chunk assignment — a raw divide-by-zero panic (exit 101, no
+/// usage message), not a usage error. Reject at parse time so the operator gets clap's
+/// standard usage block + exit 2. RED captured live before the fix: panic at the old
+/// `cs[i % n_jobs]`, exit 101.
+fn jobs_parser(s: &str) -> Result<usize, String> {
+    let v: usize = s
+        .parse()
+        .map_err(|e| format!("'{s}' is not a number: {e}"))?;
+    if v < 1 {
+        return Err("--jobs must be at least 1".to_string());
+    }
+    Ok(v)
+}
+
+/// clap value parser for `--spacing` (Plan 75 T25/F41h): routes through
+/// [`world::validate_spacing`] so the CLI and the library print the SAME rejection
+/// sentence. clap's f32 parser accepts "nan"/"inf" as literals, and a bare `>= MIN`
+/// check would wave +inf through (`inf >= MIN` is TRUE) — validate_spacing's three-way
+/// rejection (NaN / infinite / below-min) is the single source of truth.
+fn spacing_parser(s: &str) -> Result<f32, String> {
+    let v: f32 = s
+        .parse()
+        .map_err(|e| format!("'{s}' is not a number: {e}"))?;
+    world::validate_spacing(v).map_err(|e| format!("--spacing: {e}"))?;
+    Ok(v)
+}
+
+/// Lock a mutex, recovering from poisoning (Plan 75 T25, neckbeard's MED). A worker
+/// that panics WHILE HOLDING a guard poisons the mutex; a plain `.lock().unwrap()`
+/// afterwards panics in turn — exit 101 with zero FAILED lines and no accounting at
+/// all, which is the exact bug class T25 exists to close. The guarded Vec is still
+/// consistent after a panic mid-push (a push either happened or didn't), so unwrapping
+/// the PoisonError's inner value is the honest recovery.
+fn cache_lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The exit-code decision for `generate-map-cache`, pure (Plan 75 T25) — extracted so
+/// the panicked-worker case is unit-testable without spawning a thread. `worker_panicked`
+/// is checked FIRST: a worker can die after its last successful map (ok > 0, err could
+/// even be 0 if it panicked after the final rows.push), and `--allow-failures` documents
+/// tolerance for known-broken MAPS (q2dm3-style connectivity), not for our own threads
+/// crashing — a panic means the batch cannot be enumerated, so it is always FAILURE.
+fn cache_exit_code(ok: usize, err: usize, allow_failures: bool, worker_panicked: bool) -> ExitCode {
+    if worker_panicked {
+        return ExitCode::FAILURE;
+    }
+    if err == 0 {
+        return ExitCode::SUCCESS;
+    }
+    if allow_failures && ok > 0 {
+        // The flag's documented tolerance: a known-broken map among good ones.
+        return ExitCode::SUCCESS;
+    }
+    ExitCode::FAILURE
+}
+
 /// `generate-map-cache` handler (Plan 18 T3). Synchronous — nav graph generation
 /// is CPU-bound so we run it on plain threads, not tokio tasks.
 #[allow(clippy::too_many_arguments)]
@@ -2562,6 +2623,14 @@ fn generate_map_cache(
 ) -> ExitCode {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+
+    // Plan 75 T25 (neckbeard's LOW): validate BEFORE deriving a path from `spacing` —
+    // the CLI parser already rejects, but this fn is a library door too (same reasoning
+    // as the n_jobs floor): make the invariant local, not inherited from the callers.
+    if let Err(e) = world::validate_spacing(spacing) {
+        tracing::error!("{e}");
+        return ExitCode::FAILURE;
+    }
 
     // Per-spacing subdir, matching cached_map_nav's load path.
     let out_path = std::path::Path::new(out_dir).join(world::spacing_subdir(spacing));
@@ -2586,11 +2655,18 @@ fn generate_map_cache(
         vec![map_arg.to_string()]
     };
 
-    let n_jobs = jobs.unwrap_or_else(|| {
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-    });
+    // Plan 75 T25/F4: the CLI parser rejects --jobs 0, but this fn is a library door
+    // too — `.max(1)` is the release-safe floor (a debug_assert is a no-op in release,
+    // and `i % 0` would return with a confusing panic). Cap at the map count: --jobs 64
+    // on 8 maps would otherwise allocate 56 empty chunks (neckbeard's design review).
+    let n_jobs = jobs
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+        })
+        .max(1)
+        .min(maps.len());
     tracing::info!(
         maps = maps.len(),
         jobs = n_jobs,
@@ -2610,22 +2686,25 @@ fn generate_map_cache(
     // diffable across cache versions.
     let rows: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
-    // Parallel over maps using a thread pool sized by --jobs.
-    std::thread::scope(|scope| {
-        // Simple bounded pool: chunk the map list into `n_jobs` slices.
-        let chunks: Vec<Vec<String>> = {
-            let mut cs: Vec<Vec<String>> = vec![Vec::new(); n_jobs];
-            for (i, m) in maps.iter().enumerate() {
-                cs[i % n_jobs].push(m.clone());
-            }
-            cs
-        };
+    // Parallel over maps using a thread pool sized by --jobs. Chunks are built OUTSIDE
+    // the scope so the post-scope panic accounting can name each worker's maps.
+    // Round-robin (`i % n_jobs`), NOT contiguous slices — the old comment said slices.
+    // With `n_jobs <= maps.len()` (floored above) no chunk is empty, so the old
+    // `is_empty` skip is gone: a skip would desync `chunks` from `handles` in the
+    // join loop below.
+    let chunks: Vec<Vec<String>> = {
+        let mut cs: Vec<Vec<String>> = vec![Vec::new(); n_jobs];
+        for (i, m) in maps.iter().enumerate() {
+            cs[i % n_jobs].push(m.clone());
+        }
+        cs
+    };
 
+    // Plan 75 T25/N10: panics collected at the join, accounted for after the scope.
+    let mut panicked: Vec<(Vec<String>, String)> = Vec::new();
+    std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for chunk in &chunks {
-            if chunk.is_empty() {
-                continue;
-            }
             let chunk = chunk.clone();
             let succeeded = &succeeded;
             let failed = &failed;
@@ -2645,10 +2724,11 @@ fn generate_map_cache(
                         Err(e) => {
                             tracing::error!(map, "generate failed: {e}");
                             failed.fetch_add(1, Ordering::Relaxed);
-                            failures
-                                .lock()
-                                .unwrap()
-                                .push((map.clone(), "generate failed".into()));
+                            // neckbeard's LOW: carry the reason — this is the path the
+                            // validate_spacing doors route bad spacing into, and the
+                            // FAILED line is what an operator greps.
+                            cache_lock(failures)
+                                .push((map.clone(), format!("generate failed: {e}")));
                             continue;
                         }
                     };
@@ -2664,7 +2744,7 @@ fn generate_map_cache(
                                 "spawns not all reachable ({}/{} in largest component)",
                                 built.in_largest, built.total_spawns
                             );
-                            failures.lock().unwrap().push((map.clone(), reason));
+                            cache_lock(failures).push((map.clone(), reason));
                             continue;
                         }
                         tracing::warn!(
@@ -2717,7 +2797,7 @@ fn generate_map_cache(
                                 "cached"
                             );
                             succeeded.fetch_add(1, Ordering::Relaxed);
-                            rows.lock().unwrap().push((
+                            cache_lock(rows).push((
                                 map.clone(),
                                 format!(
                                     "nodes={} edges={} jump_edges={} added_jumps={} in_largest={}/{} spacing={}",
@@ -2734,26 +2814,84 @@ fn generate_map_cache(
                         Err(e) => {
                             tracing::error!(map, "save failed: {e}");
                             failed.fetch_add(1, Ordering::Relaxed);
-                            failures
-                                .lock()
-                                .unwrap()
-                                .push((map.clone(), format!("save failed: {e}")));
+                            cache_lock(failures).push((map.clone(), format!("save failed: {e}")));
                         }
                     }
                 }
             }));
         }
-        for h in handles {
-            let _ = h.join();
+        // Plan 75 T25/N10: `let _ = h.join()` swallowed worker panics — the chunk's
+        // remaining maps vanished from every count and the command exited 0 with a
+        // missing cache. Worse than that: `failed` is only bumped on COMPLETING paths,
+        // so the hole was unconditional — even WITHOUT --allow-failures a panicking
+        // worker exited 0 (hoodie). Join-level detection: extract the payload here;
+        // the accounting runs after the scope. ScopedJoinHandle::join CONSUMES the
+        // panic (no scope re-panic) — pinned by `scoped_join_consumes_worker_panic`.
+        for (chunk, h) in chunks.iter().zip(handles) {
+            if let Err(payload) = h.join() {
+                let msg = payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
+                    .unwrap_or_else(|| "<no payload>".to_string());
+                tracing::error!(maps = %chunk.join(","), %msg, "worker thread panicked");
+                panicked.push((chunk.clone(), msg));
+            }
         }
     });
+
+    // Poison-resistant recovery (Plan 75 T25, neckbeard's MED): a worker that panicked
+    // WHILE HOLDING a guard left these mutexes poisoned; a plain `.unwrap()` here would
+    // panic the main thread too — exit 101, zero FAILED lines, no accounting at all.
+    // The Vecs are still consistent (a push either happened or didn't), so recovering
+    // the inner value is the honest move.
+    let mut failures = failures.into_inner().unwrap_or_else(|e| e.into_inner());
+    let mut rows = rows.into_inner().unwrap_or_else(|e| e.into_inner());
+
+    // Plan 75 T25/N10 accounting: every map in a panicked chunk that landed in NEITHER
+    // rows nor failures — the map that was in flight when the worker died, plus any it
+    // hadn't reached. Caveat (comment, not code): a duplicate map name would mask one
+    // copy's accounting; the CLI takes one name or a glob with unique matches.
+    let mut unattributed = 0;
+    if !panicked.is_empty() {
+        let done: std::collections::HashSet<String> = rows
+            .iter()
+            .chain(failures.iter())
+            .map(|(m, _)| m.clone())
+            .collect();
+        for (chunk, msg) in &panicked {
+            for m in chunk.iter().filter(|m| !done.contains(*m)) {
+                failed.fetch_add(1, Ordering::Relaxed);
+                failures.push((m.clone(), format!("worker panicked: {msg}")));
+                unattributed += 1;
+            }
+        }
+    }
 
     let ok = succeeded.load(Ordering::Relaxed);
     let err = failed.load(Ordering::Relaxed);
     let total = ok + err;
-    let mut failures = failures.into_inner().unwrap();
+    // Plan 75 T25 (neckbeard's LOW): log the invariant N10 broke — every map must land
+    // in exactly one counter. With panic accounting this holds by construction; the warn
+    // is the net for the whole bug class, forever.
+    if total != maps.len() {
+        // error! not warn! (hoodie): if this ever fires, the ACCOUNTING broke — that is
+        // error-class, not a tolerable anomaly.
+        tracing::error!(
+            ok,
+            err,
+            maps = maps.len(),
+            "accounting invariant broken: ok + err != maps.len() — a map is unattributed"
+        );
+    }
     failures.sort();
-    tracing::info!(ok, err, total, "generate-map-cache complete");
+    tracing::info!(
+        ok,
+        err,
+        total,
+        maps = maps.len(),
+        "generate-map-cache complete"
+    );
     // Name every failed map + reason so a batch failure is actionable, not a bare count.
     for (map, reason) in &failures {
         tracing::warn!(map = %map, "FAILED: {reason}");
@@ -2769,7 +2907,6 @@ fn generate_map_cache(
     //    graph is still written and still logged (main.rs warns, then proceeds), so the
     //    connectivity evidence is the `in_largest`/`total_spawns` column, never the exit
     //    code and never the `ok` count.
-    let mut rows = rows.into_inner().unwrap();
     rows.sort();
     for (map, row) in &rows {
         tracing::info!(map = %map, "ROW {row}");
@@ -2777,19 +2914,32 @@ fn generate_map_cache(
 
     // Exit semantics: by default any failure is non-zero (CI / single-map strictness). With
     // --allow-failures, a multi-map batch succeeds as long as at least one map cached — so a
-    // `q2dm*` run isn't sunk by one known-broken map while the others cache fine.
-    if err == 0 {
-        ExitCode::SUCCESS
-    } else if allow_failures && ok > 0 {
+    // `q2dm*` run isn't sunk by one known-broken map while the others cache fine. A
+    // PANICKED worker is FAILURE regardless of the flag (Plan 75 T25) — see
+    // `cache_exit_code`: the flag documents tolerance for known-broken MAPS, not for our
+    // own threads crashing.
+    let worker_panicked = !panicked.is_empty();
+    if worker_panicked {
+        // error! not warn!: the FAILED lines above are warn-level, which an operator
+        // scanning for a verdict reads as "tolerable" (hoodie). Carry the number that's
+        // actually wrong — the unattributed count.
+        tracing::error!(
+            ok,
+            err,
+            unattributed,
+            "worker thread panicked mid-batch: the result is UNTRUSTWORTHY — \
+             {unattributed} map(s) could not be accounted for; rerun to see if the panic reproduces"
+        );
+    }
+    let code = cache_exit_code(ok, err, allow_failures, worker_panicked);
+    if code == ExitCode::SUCCESS && err > 0 {
         tracing::warn!(
             ok,
             err,
             "completed with --allow-failures: {ok} cached, {err} failed (see FAILED lines above)"
         );
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
     }
+    code
 }
 
 #[tokio::main]
@@ -3839,5 +3989,123 @@ mod tests {
         note_active(&mut was_active, &stats, "qb0", true);
         assert!(was_active);
         assert_eq!(stats.joined_count(), 1);
+    }
+
+    // ---- T25: generate-map-cache fails loudly ----
+
+    #[test]
+    fn cli_rejects_jobs_below_one() {
+        // Positive control first (hoodie): a parser that rejects everything passes
+        // every negative test — pin the accepted boundary too.
+        assert!(
+            Cli::try_parse_from([
+                "qbots",
+                "generate-map-cache",
+                "--map",
+                "q2dm1",
+                "--jobs",
+                "1"
+            ])
+            .is_ok(),
+            "--jobs 1 must parse (the boundary the < 1 check must accept)"
+        );
+        // match, not unwrap_err: that needs `Cli: Debug` (E0277), and deriving Debug
+        // on the whole CLI tree is not this task's business.
+        let err = match Cli::try_parse_from([
+            "qbots",
+            "generate-map-cache",
+            "--map",
+            "q2dm1",
+            "--jobs",
+            "0",
+        ]) {
+            Ok(_) => panic!("--jobs 0 must be rejected at parse time"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("at least 1"), "jobs 0 got: {err}");
+    }
+
+    #[test]
+    fn cli_rejects_bad_spacing() {
+        // Positive controls: the floor itself and the default must parse.
+        for ok in ["4", "24"] {
+            assert!(
+                Cli::try_parse_from([
+                    "qbots",
+                    "generate-map-cache",
+                    "--map",
+                    "q2dm1",
+                    "--spacing",
+                    ok
+                ])
+                .is_ok(),
+                "--spacing {ok} must parse"
+            );
+        }
+        // The rejection shapes: below-min, zero, negative, and the float literals clap's
+        // f32 parser accepts but a bare `>= MIN` would wave through (+inf >= MIN is TRUE).
+        // Equals-form (`--spacing=-1`) for ALL of them: a separate-argument `-1` looks
+        // like a flag to clap ("unexpected argument") and never reaches the value parser
+        // — the equals form is the documented way to pass negative option values, and it
+        // exercises the validator rather than clap's arg splitting (test-first find).
+        for bad in ["0", "-1", "3.99", "nan", "inf", "-inf"] {
+            let arg = format!("--spacing={bad}");
+            let err = match Cli::try_parse_from([
+                "qbots",
+                "generate-map-cache",
+                "--map",
+                "q2dm1",
+                arg.as_str(),
+            ]) {
+                Ok(_) => panic!("--spacing {bad} must be rejected at parse time"),
+                Err(e) => e.to_string(),
+            };
+            assert!(
+                err.to_lowercase().contains("spacing"),
+                "'{bad}' should be rejected with a spacing message, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn cache_exit_code_matrix() {
+        // The panicked-worker rule (Plan 75 T25): FAILURE regardless of
+        // --allow-failures, checked BEFORE err == 0 — a worker can die after its last
+        // successful map (ok > 0, err could even be 0).
+        assert_eq!(cache_exit_code(5, 0, true, true), ExitCode::FAILURE);
+        assert_eq!(cache_exit_code(0, 0, true, true), ExitCode::FAILURE);
+        assert_eq!(cache_exit_code(1, 1, true, true), ExitCode::FAILURE);
+        assert_eq!(cache_exit_code(0, 1, false, true), ExitCode::FAILURE);
+        // No panic: the documented semantics, unchanged.
+        assert_eq!(cache_exit_code(0, 0, false, false), ExitCode::SUCCESS);
+        assert_eq!(cache_exit_code(1, 0, true, false), ExitCode::SUCCESS);
+        assert_eq!(cache_exit_code(0, 1, false, false), ExitCode::FAILURE);
+        assert_eq!(cache_exit_code(1, 1, false, false), ExitCode::FAILURE);
+        assert_eq!(
+            cache_exit_code(1, 1, true, false),
+            ExitCode::SUCCESS,
+            "the flag's documented tolerance: a known-broken map among good ones"
+        );
+    }
+
+    #[test]
+    fn scoped_join_consumes_worker_panic() {
+        // Pins the load-bearing assumption behind the join-level detection
+        // (neckbeard's design review — he couldn't verify it from his sandbox): an
+        // explicitly-joined ScopedJoinHandle CONSUMES the worker's panic — join()
+        // returns Err and the scope does NOT re-panic at drop. If std ever changes
+        // this, this test goes red before the accounting silently doesn't. (cargo
+        // captures the inner panic message; it prints only if THIS test fails.)
+        let r = std::panic::catch_unwind(|| {
+            std::thread::scope(|s| {
+                let h = s.spawn(|| panic!("probe"));
+                h.join().is_err()
+            })
+        });
+        assert!(
+            r.is_ok(),
+            "scope re-panicked for a joined handle — detection design invalid"
+        );
+        assert!(r.unwrap(), "join() did not report the panic");
     }
 }
