@@ -760,12 +760,16 @@ impl NavigationDriver {
                     // the force-advance log below reports `cm_loaded` + `wall_blocked`
                     // so an orbit timeout that did NOT replan is still interpretable —
                     // `wall_blocked = None` means no collision model was passed (the
-                    // pre-T16 behaviour), `Some(false)` means the path was genuinely
-                    // clear. Without that pair, "did not replan" is indistinguishable
-                    // from "never looked", and a fleet smoke cannot tell a fix from
-                    // coincidence. (The raw `fraction` the old wall-blocked log carried
-                    // is dropped: `wall_blocked = Some(true)` already says it blocked,
-                    // and the two new fields are what make the negative case readable.)
+                    // pre-T16 behaviour); `Some(true)` means blocked; `Some(false)`
+                    // means NOT wall-blocked — the trace was clear OR it started inside
+                    // solid geometry (an embedded bot). Those two are indistinguishable
+                    // in this one field; splitting them needs a third state (filed as a
+                    // follow-up). `cm_loaded` is the wiring guard: constant true in
+                    // production, false only for tests and the two q3 keep-warm sites,
+                    // so it catches a future caller passing None rather than diagnosing
+                    // a run. Together they make "did not replan" readable as "looked,
+                    // and clear-or-embedded" vs "never looked". (The old log's raw
+                    // `fraction` is dropped: `Some(true)` already says it blocked.)
                     let bot_pos = [position.x, position.y, position.z];
                     let wp_node = self.nav_graph.nodes[wp_idx];
                     let wall_blocked = cm.map(|cm| {
