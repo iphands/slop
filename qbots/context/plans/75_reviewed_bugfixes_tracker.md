@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 44% complete (12/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
+- Status: 48% complete (13/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -52,7 +52,7 @@
 | 12 | T12: Only rockets trigger the dodge jump (F26) | `brain/src/danger.rs` | **done** | rule is `rocket_in_play`, **not** the plan's "winning threat" (the argmax compares across different maxima, 300 vs 256); `DodgeAction` carries `rocket_in_play` so the log can name the threat |
 | 13 | T13: `prev_waypoint` reset with the path (N5, F19) | `brain/src/nav.rs` | **done** | **four** stale sites, not one (the plan named one): `commit_path`, `smooth_with_cm` (both branches), `force_replan`, and the fell-off-ledge skip `:625` found in review. One `reanchor_prev()` helper. `smooth_with_cm` fixed but **untested** — see Deviations |
 | 14 | T14: Smoothing keeps non-walk edge ends (F44c) | `world/src/navgraph.rs` | **done** | The plan's snippet was **insufficient** — its `j > commit_idx + 1` guard leaves the one edge the destroying round never consults. Mutation B proves it (3 tests fail on the plan's version). 4 new tests, all fixture-sanity-asserted first. Gate **767/0**. |
-| 15 | T15: Edge blacklist under overlay, capped (F16) | `brain/src/nav.rs`, `world/src/navgraph.rs` | pending | no clear on goal-reached |
+| 15 | T15: Edge blacklist under overlay, capped (F16) | `brain/src/nav.rs`, `world/src/navgraph.rs` | **done** | Two commits: `a32678e87` (the pure F16 fix + the cap, **zero heuristic change**) and `7dcbe77a3` (the blacklist reroute gains the z-penalty). Split on review so the behaviour change carries its own attribution. **Deviated from the plan's step 3: FIFO → LRU.** Gate 778/0, +11 tests, 7 mutations run. `path_excluding_edges` had **zero test coverage workspace-wide** — that is why F16 survived. See Deviations for the LRU argument, the two reviewer-caught regressions, and the mutation-I coverage gap. |
 | 16 | T16: `nav.update(pos, cm)` in main/q3/xon (N8) | `brains/{main.rs,q3/mod.rs,xon/mod.rs}` | pending | 5 call sites |
 | 17 | T17: Band + 5-min fleet smoke after routing fixes | Evidence | pending | **live**; compare with T9 |
 | 18 | T18: Player names as `name\skin` (N7) | `brain/src/perception.rs` | pending | existing test pins an invented format |
@@ -842,3 +842,57 @@ not the edge delta.
   every batch read as zero-distance VOID. All three were caught only by printing the underlying lines. This
   is the same family as this session's earlier partial-read errors: **before a number goes into a record,
   print the raw line it came from.** A 0-match or None-result parse is not a finding.
+- **2026-12-04, T15 — the plan's "Before" snippet was stale, and the bug was narrower than it implied.**
+  The snippet showed only `plan_path`'s `bl.is_empty()` branch, omitting the no-overlay early return at
+  `:217-221` which *already* passed `edge_blacklist` correctly. So F16 was not "the blacklist is dropped
+  everywhere" but "it is honoured in the one arm that rarely runs" — and since `main.rs:1815` installs an
+  overlay at 10 Hz, that arm is the rare one. The plan's *instruction* was still right; only the snippet
+  lied by omission. Corrected in the plan with a dated note. RULES.md's honesty rule applies to plan
+  snippets, not just commit messages, and a stale one is worse than none because it frames the bug.
+- **2026-12-04, T15 — DEVIATION: the cap is LRU, not the FIFO the plan asked for.** Plan step 3 said "a
+  FIFO cap like `LEDGE_BLACKLIST_MAX`". Both reviewers argued independently that FIFO evicts the wrong end,
+  and hoodie's version of the argument is the one to keep: **the geometry that dropped you does not expire
+  — an old fall is not a stale fall, it is just an old fall.** What should expire is an edge the bot has
+  stopped falling off, because it has demonstrably found another way. So `blacklist_edge()` does
+  `retain(|k| *k != key)` then `push_back`, making a repeat fall refresh the entry. `EDGE_BLACKLIST_MAX = 64`
+  is its own const rather than a reuse of `LEDGE_BLACKLIST_MAX`: `GIVEUP_BLACKLIST_MAX`(32) and
+  `LEDGE_BLACKLIST_MAX`(64) are already separate per-policy consts, and coupling two policies that will
+  diverge is how they end up wrong together. Mutation F (LRU downgraded to FIFO) now fails the bounded test,
+  so the deviation is pinned rather than merely asserted.
+- **2026-12-04, T15 — two regressions caught by review BEFORE any code was written.** Both were in my own
+  design, and both would have shipped. **(1)** My "collapse `plan_path` to ONE call" would have put the
+  no-overlay arm behind the degeneracy guard — today it returns at `:217-221` *before* the guard — so every
+  no-overlay query would run a **second, identical A\*** (the "desperate re-query with W_d=0" re-query is the
+  same query when the overlay is already empty) and log `"risk-weighted path degenerate"` for a path with no
+  overlay to blame. Keeping the early return resolves it without needing a guard condition at all.
+  **(2)** `HashSet::insert` is idempotent and `VecDeque::push_back` is not. The edge list had no dedup guard
+  *only because* the HashSet made it moot; porting to `VecDeque` without adding one would let repeated falls
+  on a single edge consume up to 64 slots with duplicates and evict **distinct** dangerous edges — a new bug
+  introduced by the bound meant to prevent leaks. `retain` is the guard.
+- **2026-12-04, T15 — mutation I found a coverage gap that no amount of reading would have.** With
+  `node_bl` ignored in `path_weighted_excluding_edges`'s `add_node` closure, the whole suite still passed
+  (world 69/0, brain 377/0). Every test I had written passed an **empty** `node_bl`, yet `plan_path` passes
+  a non-empty one from both the overlay arm and the degeneracy fallback. Two tests added; I now fails both,
+  in *opposite* directions (`[0,1,2]` vs `[0,3,2]` and back), which is what shows the node and edge penalties
+  bind independently rather than one masking the other. Related: mutation C (dedup guard removed) also
+  slipped my **first** version of the bounded test, because refreshing the *front* edge is indistinguishable
+  from "appended a duplicate and the cap popped the front" — the duplicate lands at the back while the
+  oldest, the same edge, leaves at the front. The test now refreshes a **middle** edge. Two vacuous
+  assertions, both found by mutation and neither by reading the test.
+- **2026-12-04, T15 — the plan's step 1 was split into its own commit, and the reason is a measurement
+  argument, not a style one.** Routing `path_excluding_edges` through `path_inner` is the only part of T15
+  that changes routing on a *currently-working* path, and `vpen` distorts worst in exactly the F16 case: a
+  fell-off-ledge reroute is characteristically downhill, and `vpen` penalises nodes below the goal at 3×.
+  So `a32678e87` is the pure fix with the no-overlay arm bit-for-bit unchanged, and `7dcbe77a3` is the
+  isolated heuristic change. My own "risk: standard" pre-screen was refuted on exactly this point.
+  **Measuring the second commit through the movement band would have been the wrong instrument** — T9 put
+  HEAD at −0.97 ± 1.89 SE against baseline, so a ±1.89 SE band cannot resolve a heuristic tie-breaker.
+  Compare node sequences and `path_len` directly instead.
+- **2026-12-04, T15 — the discontinuity was real, unprompted, and worth more than the bug it came from.**
+  `path_excluding_edges` hand-rolled its own A\* loop whose heuristic was plain Euclidean, while its own
+  empty-blacklist early return went through `path()`, which has the z-penalty. So adding the *first*
+  blacklisted item flipped the heuristic under the search: empty and populated cases were routed by two
+  different functions. `an_empty_and_a_populated_blacklist_must_agree_on_the_route` was RED at `[0,2,3]` vs
+  `[0,1,3]` and is GREEN after. The fixture needs a **decoy node** to make the blacklist non-empty without
+  changing the route, otherwise a reroute and a heuristic change are indistinguishable. Mutation D (delete
+  `vpen`) now fails it, so the z-penalty — which had **no test anywhere in the workspace** — is finally pinned.

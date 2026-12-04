@@ -1811,3 +1811,31 @@ error a misconfigured `baseq2` actually produces.
 ## Sources
 - qbots: crates/qbots/src/config.rs (test fixture), config.yaml, crates/world/src/bsp.rs (`Bsp::load`), crates/qbots/src/main.rs (`enumerate_maps`)
 - qbots: context/plans/75_reviewed_bugfixes_tracker.md (T8 Deviations, 2026-12-04)
+
+# A hand-rolled duplicate of a shared loop silently lost a heuristic term
+`NavGraph::path_excluding_edges` duplicated the ~50-line A\* loop from `path_inner` instead of routing
+through it, and its copy omitted the z-penalty `vpen = (goal_z - nb_z).max(0.0) * 3.0`. Every other entry
+point — `path`, `path_weighted`, `path_excluding` — went through `path_inner` and had it. The copy's own
+empty-blacklist early return called `path()`, which HAS the penalty, so the discontinuity was invisible
+from any single call site: an **empty** blacklist and a **one-element** blacklist were routed by two
+different heuristics, and adding the first blacklisted item could flip the answer. `vpen`'s comment says
+it prevents "catastrophic down-then-up detours that cost 30-40 s of extra travel" — and the
+fell-off-ledge reroute is characteristically *downhill*, exactly where it matters most. Nothing in the
+workspace tested `path_excluding_edges`, which is why it survived. A sibling trap: `flood_costs_weighted`
+is a third loop that honours neither blacklists nor `vpen`, so the xonnav rating session marks routes
+ignoring both — do not assume the `path*` family and the flood family behave alike.
+
+Avoidance: **one loop, and a new penalty is a closure, not a fork.** `path_inner` now takes
+`add_node(cur)` and `add_edge(cur, nb)`; every `path*` entry point is a thin wrapper, and the contract is
+written on the *loop*, because the next person who needs a new penalty will look at the loop and fork it
+rather than at the entry points. Deleting a duplicate's early return matters too — here that early return
+*was* the mechanism of the discontinuity. Two testing lessons from the same task, both found by mutation
+and neither by reading: a **decoy node** is needed to make a blacklist non-empty without changing the
+route, otherwise a reroute and a heuristic change are indistinguishable; and two assertions were vacuous —
+ignoring `node_bl` entirely passed the whole suite, and refreshing the FRONT edge of a capped LRU list is
+indistinguishable from appending a duplicate and popping the front, so the test must refresh a MIDDLE edge.
+
+## Sources
+- qbots: crates/world/src/navgraph.rs (`path_inner`, `path_excluding_edges`, `path_weighted_excluding_edges`)
+- qbots: crates/brain/src/nav.rs (`plan_path`, `blacklist_edge`)
+- qbots: context/plans/75_reviewed_bugfixes.md (T15 + follow-ups T15-a…T15-f), commits `a32678e87`, `7dcbe77a3`

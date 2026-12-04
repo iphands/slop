@@ -1082,6 +1082,24 @@ at `:2516,2549,2757` stay green.
 **After**: the same block calling the new edge-aware function with `&self.edge_blacklist` in
 both arms. Target symbol: `NavGraph::path_weighted_excluding_edges` (new), built on `path_inner`.
 
+> **CORRECTION (2026-12-04, found while implementing T15).** The "Before" snippet above is
+> **stale**: it shows only the `bl.is_empty()` branch and omits `plan_path`'s no-overlay
+> early return, which *already* passed `edge_blacklist` correctly (`nav.rs:217-221`). So the
+> bug was narrower than this snippet implies — the blacklist was honoured in the one arm that
+> rarely runs, since `main.rs:1815` installs an overlay at 10 Hz. The instruction below is
+> still exactly right; only the snippet was incomplete. RULES.md's honesty rule applies to
+> plan snippets, not just commit messages.
+>
+> Two further corrections found on review, both recorded in the tracker's Deviations:
+> - **Step 3's "FIFO cap" became LRU.** Both reviewers argued independently that FIFO evicts
+>   the wrong end: the geometry that dropped you does not expire, an old fall is not a stale
+>   fall. A repeat fall now refreshes the entry.
+> - **Step 1's "route `path_excluding_edges` through `path_inner`" was split into its own
+>   commit.** It is the only part of T15 that changes routing on a *working* path, and the
+>   z-penalty it gains distorts worst in exactly the fell-off-ledge case. Shipped separately
+>   (`a32678e87` = the pure fix, `7dcbe77a3` = the heuristic change) so the two are
+>   attributable apart.
+
 **Tests**: with an overlay set and edge (a,b) blacklisted, the plan avoids (a,b) when another
 route exists (**fails today**); inserting past the cap evicts the oldest; with an empty
 blacklist the weighted path is identical to today's.
@@ -1549,6 +1567,12 @@ Real, lower value, or needing a decision. Each was checked in the review.
 | T12-b | **`danger.rs`'s grounded-oracle premise is FALSE — the real bit already exists.** Its doc claimed we lack a cheap oracle for grounding. `PMF_ON_GROUND = 4` is defined at `traverse.rs:41-43`, and `SelfState.flags: u32` already carries `pm_flags` through from `perception.rs:671`. It is one `pub const` away; `danger.rs` cannot name it only because the const is private to `traverse.rs`. The velocity proxy (`\|v.z\| < 40`) is strictly worse — it reads TRUE at a jump's apex. | Swapping the oracle changes WHEN jumps fire, which is not F26 (the comment/code mismatch). Its own task. Reviewer: found during T12, not by review |
 | T12-c | **Open Question: should a grenade at very close range earn a jump?** The rule is that grenades never do, because they arc. But a grenade detonating at your feet is the one case where height reduces Q2's radius damage. The honest rule would be distance-gated (`is_grenade && dist < ~96-128`), needing `dist` carried through plus a fuse/bounce check to be meaningful. | **Unmeasurable today, twice over**: the movement band disables combat, and "deaths by grenade" needs the obituary path, which is dead until Bug 8 / N7 lands (`perception.rs:682-689` reads `CS_PLAYERSKINS` as the wrong InfoString format). Do not attempt without both preconditions. Reviewers: both |
 | T12-d | **T12 creates a new reachable "do nothing" state.** `main.rs:859-867` can cancel the strafe entirely (`strafe_dir = Vec3::ZERO` when both flanks are hazardous), and `:872` then jumps only `if dodge.jump`. After T12 a grenade with both flanks hazardous means **the bot stands perfectly still**, where today the jump at least did something. The comment at `:856-858` ("the jump still fires either way") is now kind-qualified in a way it isn't. | Standing still is the better answer — jumping into lava is death — but it IS a new state. Tracker line only, no code change. Reviewer: hoodie |
+| T15-a | **`path_inner` has no out-of-range guard and panics.** It indexes `self.nodes[start]` immediately, while `flood_costs_weighted` *does* guard (`if from >= n { return g; }`). Today `plan_path` is safe by construction — `nearest()` and `nearest_reachable_from()` return in-range indices — but T15 added a new **public** entry point (`path_weighted_excluding_edges`), and a new public entry point is the first thing someone calls with a stale index. | **Its own commit**, deliberately: adding `if start >= n \|\| goal >= n { return None; }` changes `path()` from panic to `None`, which would falsify the "behaviour-neutral generalisation" claim made for `a32678e87`. Folding it in would make that commit's central assertion unverifiable. Reviewer: hoodie |
+| T15-b | **`path_inner` allocates three `Vec`s of size `n` per query** (`g`, `came`, `closed`) — ~24 KB on a 20k-node graph — and a degenerate replan pays it twice. Reusing scratch vectors across calls is a larger win than any closure tuning (mutation E proved the closures are free). | Not measured as a problem. Do it as its own task **if T17 shows replan latency matters**; premature otherwise. Reviewer: hoodie |
+| T15-c | **`flood_costs_weighted` honours neither blacklists nor the z-penalty.** T15 unified the `path*` family onto one loop, which makes the asymmetry easy to miss: the xonnav rating session floods the graph once and rates N candidates against per-node costs, so it marks routes while ignoring both the fell-off-ledge blacklist and the down-then-up penalty the `path*` family now shares. | A documentation trap rather than a bug — nobody has asserted symmetry — but the next reader who assumes the families behave alike will be wrong. One `pitfalls.md` line and a doc note. Reviewer: neckbeard |
+| T15-d | **After blacklisting a fall edge with a `skip_idx`, the bot resumes on the SAME path.** At `nav.rs:658-664` the skip target is taken from `current_path`, so the new blacklist is not re-queried until the next `plan_path` — and the skip target can re-approach the bad geometry from a *different* predecessor, which is exactly the case the edge blacklist was built to handle ("lets A\* still reach `dest` via other incoming edges"). | Pre-existing and out of T15's scope, but T15 is what makes the blacklist actually reach this code path. **T17 should watch for repeat-falls-with-skip specifically.** Reviewer: hoodie |
+| T15-e | **The cap's utilisation is invisible.** `:184-185` already logs `bl_edges`; extending it to log `edge_blacklist.len()` against `EDGE_BLACKLIST_MAX` (or an evicted count) would tell a T17 run showing repeat falls whether the cap was the binding constraint. | One field, saves a guessing session. Nice-to-have, not a correctness issue. Reviewer: hoodie |
+| T15-f | **A fell-off-ledge edge is a geometric fact about the MAP, not a per-bot one.** Two bots falling off the same staircase should share the knowledge, so the second avoids it on the first replan instead of the first fall. | **Needs a human decision, not a subagent's.** A process-wide shared structure breaks AGENTS.md's per-bot-isolation rule ("no shared mutable world state across bots — they cannot see each other except through server frames"). Marked out of scope for T15. Reviewer: hoodie |
 
 ---
 
