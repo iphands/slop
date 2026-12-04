@@ -6,9 +6,25 @@
 //! updates only its own entry, so there's no cross-bot lock contention; the
 //! supervisor reads totals for the periodic heartbeat and the final shutdown
 //! report.
+//!
+//! **Writes are per-EVENT, never per tick.** At 24 bots × ~20 Hz a per-tick write
+//! would be ~480 lock acquisitions *and* ~480 `String` allocations and hashes a
+//! second on one shared mutex — every writer here does `entry(name.to_string())`.
+//! That is what the no-contention claim above promises will not happen, and it would
+//! undo the memoized per-tick configstring clone in `bot_task` (anchor:
+//! "Memoized configstring clone" — "Kills the per-tick deep clone … on every steady
+//! tick"). Keep it true: [`FleetStats::mark_joined`]
+//! is guarded on the **first** observation of `Active` in `bot_task`, so it fires once
+//! per task invocation, not once per tick.
+//!
+//! # Locks
+//!
+//! Three independent mutexes (`bots`, `maps`, `joined`). **Never call one of these
+//! methods while holding another's lock** — with that single rule they cannot
+//! deadlock, and no caller does.
 
 use brain::EnvDeath;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 /// One bot's running kill/death count.
@@ -60,6 +76,22 @@ pub struct FleetStats {
     /// the same level seen by all N bots into one entry, and the `BTreeMap` order is chronological.
     /// The map-change *count* is `len − 1`.
     maps: Arc<Mutex<BTreeMap<i32, String>>>,
+    /// Names of bots that reached `ConnState::Active` at least once, ever (Plan 75 T5 /
+    /// N2-F2). The supervisor uses it to tell a **failed join** (Plan 53's
+    /// fleet-fatal case) from a **rejoin hiccup** after a genuine session — the stall
+    /// watchdog, an ICMP-unreachable `recv` and a server restart all end a real session in
+    /// `Err`, so `Ok`-based detection misses them.
+    ///
+    /// Deliberately **not** a field on [`BotTally`], despite the plan's "a flag on the
+    /// per-bot entry": `BotTally` is a `Copy` counter bag that `totals()` sums fleet-wide
+    /// and `snapshot()` reports, and "ever reached Active" is neither summable (what does
+    /// `joined: true` across 24 bots mean — any? all?) nor report telemetry. It is
+    /// supervision input.
+    ///
+    /// The two key spaces need no reconciliation: a name absent from `joined` reads
+    /// `false`, which is the correct answer for a registered-but-never-connected bot, so
+    /// `register` deliberately does nothing here.
+    joined: Arc<Mutex<HashSet<String>>>,
 }
 
 impl FleetStats {
@@ -200,6 +232,31 @@ impl FleetStats {
     /// Number of registered bots.
     pub fn bot_count(&self) -> usize {
         self.bots.lock().unwrap().len()
+    }
+
+    /// Record that `name` reached `Active` — the moment its session became real
+    /// (Plan 75 T5). Idempotent: the caller guards it on the first observation of `Active`
+    /// so it fires once per task invocation, but nothing here depends on that.
+    ///
+    /// Does **not** register the bot. A name that was never `register`ed simply gains a
+    /// `joined` entry, which [`Self::has_joined`] answers `true` for and `snapshot()` never
+    /// reports — supervision and telemetry are deliberately separate key spaces.
+    pub fn mark_joined(&self, name: &str) {
+        self.joined.lock().unwrap().insert(name.to_string());
+    }
+
+    /// Has `name` ever reached `Active`? `false` for a bot that was registered but never
+    /// connected, and `false` for a name never seen at all.
+    pub fn has_joined(&self, name: &str) -> bool {
+        self.joined.lock().unwrap().contains(name)
+    }
+
+    /// How many bots have ever reached `Active`. Logged in the fleet heartbeat, where it is
+    /// the regression detector for T5's mark site: `bots=N` with `joined=0` means
+    /// `note_active`'s `!*was_active` guard stopped firing, and every later join failure
+    /// would be classed as never-joined.
+    pub fn joined_count(&self) -> usize {
+        self.joined.lock().unwrap().len()
     }
 }
 
@@ -361,5 +418,68 @@ mod tests {
         let s = FleetStats::new();
         assert_eq!(s.map_changes(), 0);
         assert!(s.map_sequence().is_empty());
+    }
+
+    // ── Plan 75 T5: the session mark the supervisor's fatal/retry decision reads ──────────
+    //
+    // Filter token is `has_joined`, and `cargo test -p qbots has_joined` must print
+    // "3 passed" — a 0-match filter also exits 0, so the COUNT is the assertion, never the
+    // exit code.
+
+    #[test]
+    fn has_joined_false_until_marked() {
+        let s = FleetStats::new();
+        s.register("qb0");
+        assert!(
+            !s.has_joined("qb0"),
+            "registered but never connected is NOT a session — this is Plan 53's fleet-fatal case"
+        );
+        assert_eq!(s.joined_count(), 0);
+
+        s.mark_joined("qb0");
+        assert!(s.has_joined("qb0"));
+        assert_eq!(s.joined_count(), 1);
+
+        // Idempotent: marking twice is one bot, not two.
+        s.mark_joined("qb0");
+        assert_eq!(s.joined_count(), 1);
+    }
+
+    /// The plan's "survives `register` being called again". `register` uses
+    /// `.entry(name).or_default()` on the *telemetry* map and deliberately does nothing to
+    /// `joined`, so a re-register (a supervisor restart, a roster rebuild) cannot silently
+    /// un-mark a bot that had a real session — which would make it fleet-fatal-eligible again.
+    #[test]
+    fn has_joined_survives_register() {
+        let s = FleetStats::new();
+        s.register("qb0");
+        s.record_kill("qb0");
+        s.mark_joined("qb0");
+
+        s.register("qb0");
+        s.register("qb0");
+
+        assert!(
+            s.has_joined("qb0"),
+            "re-registering must not clear the session mark"
+        );
+        assert_eq!(
+            s.snapshot()[0].1.kills,
+            1,
+            "and must not clear the tally either (existing invariant)"
+        );
+        assert_eq!(s.joined_count(), 1);
+    }
+
+    /// Cheap insurance against a future "fleet-wide joined" refactor: the mark is per bot
+    /// name, and one bot's session must never make another look like it joined.
+    #[test]
+    fn has_joined_is_per_bot() {
+        let s = FleetStats::new();
+        s.mark_joined("qb0");
+        assert!(s.has_joined("qb0"));
+        assert!(!s.has_joined("qb1"), "qb1 never reached Active");
+        assert!(!s.has_joined(""), "and an empty name is not a wildcard");
+        assert_eq!(s.joined_count(), 1);
     }
 }

@@ -415,6 +415,12 @@ pub async fn run_fleet(
             let totals = hb_stats.totals();
             tracing::info!(
                 bots = count,
+                // Plan 75 T5: how many have EVER reached Active. Read it against `bots` —
+                // `bots=N` with `joined=0` means `note_active`'s guard in `bot_task` stopped
+                // firing, and every later join failure would be classed as never-joined and
+                // could fail the fleet. That is the only fragile line in T5, so it gets a
+                // detector rather than a comment.
+                joined = hb_stats.joined_count(),
                 kills = totals.kills,
                 deaths = totals.deaths,
                 env_suicides = totals.env_total(),
@@ -1082,6 +1088,94 @@ fn log_competition_scoreboard(stats: &FleetStats, group_tags: &[String], label: 
     }
 }
 
+/// Why a session end was retryable rather than fleet-fatal (Plan 75 T5).
+///
+/// Carried so the log answers "why didn't my fleet fail loudly?" without re-deriving it.
+/// Before T5 the retry branch's only observable difference between "retryable because this
+/// bot had a real session" (the N2 case) and "retryable because the error kind was never in
+/// the fatal set" was the `io::ErrorKind` buried inside the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionWhy {
+    /// Reached `ConnState::Active` at some point in its lifetime
+    /// ([`FleetStats::has_joined`]), so a `ConnectionRefused`/`TimedOut` is a **rejoin**
+    /// hiccup — the slot existed moments ago. `was_active` inside `bot_task` cannot see this:
+    /// it is per task invocation, so a session lost in an *earlier* task is structurally
+    /// invisible to it. This divergence is why T5 is not redundant with Plan 64.
+    ///
+    /// Reported **only when the mark is what changed the outcome** — the kind was in the
+    /// fatal set and `had_session` is the sole reason this was not fatal. A kind that was
+    /// never fatal reports [`Kind`] even for a joined bot: labelling that `HadSession`
+    /// would answer "which of my bots hit a fatal error?" with a list that includes cases
+    /// that always retried anyway.
+    HadSession,
+    /// The kind alone guarantees a retry, so the session mark is **not** what saved this
+    /// bot — e.g. the frame-stall watchdog's `ConnectionReset` (anchor: "server frames
+    /// stalled while Active"), or a `bot_task` panic surfaced as
+    /// `Error::other(...)` (`Uncategorized`), which is Plan 65's "just another retryable
+    /// session end".
+    Kind,
+}
+
+/// What the supervisor does with a `bot_task` that ended in `Err` (Plan 75 T5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionEnd {
+    /// Never joined, strict mode: Plan 53's fleet-fatal join failure.
+    FatalJoin,
+    /// Never joined, `--loose-botcap`: drop this one bot with a warning.
+    DropBot,
+    /// Retry with backoff, and say why.
+    Retry(SessionWhy),
+}
+
+/// The fatal/retry/drop decision, extracted **pure** so the N2/F2 precedence is unit-testable
+/// (Plan 75 T5), the way `scenario.rs` does for its verdict.
+///
+/// Pure on purpose: no `FleetShared`, no locking, no logging, no `shutdown.fire()`. The
+/// caller owns all of those, including the first-writer-wins `join_failure` slot that
+/// `run_fleet` reads to build the returned error — so `FatalJoin`'s *effects* are not covered
+/// by these tests, only the decision.
+///
+/// **Monotone by design (Plan 64):** once `had_session`, nothing is fatal again. A
+/// post-session `ConnectionRefused`/`TimedOut` is a rejoin hiccup — the server is mid-map-
+/// rotation, briefly full of ghost slots, or still loading. Do not "fix" that.
+///
+/// `reconnect.enabled` is deliberately **not** an input. The caller must keep this call ABOVE
+/// its `if !reconnect.enabled { return }` early return: today a never-joined
+/// `ConnectionRefused` fails the fleet even with reconnects disabled, and moving the call
+/// below would silently drop Plan 53 for those configs.
+///
+/// This is supervision policy, not a measurement verdict — do not unify it with
+/// `scenario::decide_verdict`, which answers "did this run count?" and has no retry/drop
+/// concept at all.
+fn classify_session_end(
+    kind: std::io::ErrorKind,
+    had_session: bool,
+    loose_botcap: bool,
+) -> SessionEnd {
+    // The two kinds Plan 53 treats as a failed join. Computed once and reused because it
+    // decides BOTH whether this is fatal and whether `had_session` is the *reason* for the
+    // retry — the two questions share one predicate.
+    let join_kind = matches!(
+        kind,
+        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::TimedOut
+    );
+    if !had_session && join_kind {
+        return if loose_botcap {
+            SessionEnd::DropBot
+        } else {
+            SessionEnd::FatalJoin
+        };
+    }
+    // `HadSession` means "the mark is what saved this bot": the kind would have been fatal
+    // and a real session is the only thing between it and a fleet-wide shutdown. For a kind
+    // that was never fatal, `had_session` is incidental — see `SessionWhy::Kind`.
+    SessionEnd::Retry(if had_session && join_kind {
+        SessionWhy::HadSession
+    } else {
+        SessionWhy::Kind
+    })
+}
+
 /// Per-bot supervisor: run `bot_task`, and if it exits due to a disconnect
 /// (not shutdown), reconnect with exponential backoff up to `max_reconnects`.
 #[allow(clippy::too_many_arguments)]
@@ -1101,10 +1195,24 @@ async fn bot_supervisor_loop(
 ) {
     let mut attempts: u32 = 0;
     let mut backoff_ms: u64 = 1000;
-    // Plan 64: once a bot_task has completed a session (Ok = it connected and later
-    // got disconnected), later handshake failures are REJOIN failures — the server is
-    // mid-map-rotation, briefly full of ghost slots, or still loading. Those retry
-    // with backoff; only a bot that never joined keeps the fatal Plan 53 semantics.
+    // Plan 64 + Plan 75 T5: once a bot has had a session — either a completed one (`Ok`,
+    // Plan 64) or ANY run that reached `Active` however it ended, including in `Err` (the
+    // frame-stall watchdog's `ConnectionReset`, an ICMP port-unreachable on `recv`, a server
+    // restart all end a genuine session that way) — later handshake failures are REJOIN
+    // failures: the server is mid-map-rotation, briefly full of ghost slots, or still loading.
+    // Those retry with backoff; only a bot that NEVER reached Active keeps the fatal Plan 53
+    // semantics.
+    //
+    // `Ok` alone was not enough and this comment used to say so: a genuine session can end in
+    // `Err`, so `had_session` is re-derived from `FleetStats::has_joined` on EVERY pass below.
+    // That makes it a cache, not a latch — any mistaken reset is undone at the top of the next
+    // iteration. It is deliberately never reset inside the loop.
+    //
+    // NOTE the `Ok` arm still sets `had_session = true` unconditionally, and that is knowingly
+    // loose: `bot_task` returns `Ok` both for a clean `svc_disconnect` (which can in principle
+    // arrive before Active) and for the shutdown path. Tightening it would move fatality in the
+    // opposite direction of this task's purpose and is not testable through
+    // `classify_session_end`, which only ever sees `Err`. Recorded as an Open Question.
     let mut had_session = false;
     loop {
         if shared.shutdown.requested() {
@@ -1119,6 +1227,13 @@ async fn bot_supervisor_loop(
         // handshake exits within connect_timeout_ms), so its exit resets the budget.
         // Time-based rather than `Ok`-based because a genuine session can still end in
         // `Err` (e.g. the frame-stall watchdog's ConnectionReset).
+        //
+        // That parenthetical only holds while `connect_timeout_ms <= BUDGET_RESET_AFTER`:
+        // the default is 10 s (`config.rs`, anchor: "connect_timeout_ms: 10_000"), but a
+        // config with a longer timeout could
+        // have a never-joined task outlive 60 s and reset the budget without having had a
+        // session. Left as-is deliberately — Plan 75 T5 does not change this, and OR-ing
+        // `had_session` into the reset would be a behaviour change nobody asked for.
         const BUDGET_RESET_AFTER: Duration = Duration::from_secs(60);
         let session_start = time::Instant::now();
         // Plan 65: run bot_task as its OWN tokio task so a panic anywhere inside it
@@ -1164,27 +1279,30 @@ async fn bot_supervisor_loop(
                 "bot task panicked: {join_err}"
             ))),
         };
+        // Plan 75 T5: a session is real once the bot reached Active, however the task then
+        // ended — the stall watchdog, an ICMP-unreachable `recv` and a server restart all end
+        // a genuine session in `Err`. Re-derived from `FleetStats` EVERY pass, so this is a
+        // cache and not a latch: never reset `had_session` in the loop below.
+        had_session |= shared.stats.has_joined(&name);
         match result {
             Ok(()) => {
+                // Not redundant with the line above: `Ok` also covers the shutdown path and a
+                // `svc_disconnect` that can precede Active. See the note at the declaration.
                 had_session = true;
                 tracing::info!(%name, "bot task exited");
             }
             Err(e) => {
-                // An INITIAL join failure (server full / connect timeout) is never
-                // retryable — the slot won't open by trying again. In strict mode it
-                // fails the whole fleet; with --loose-botcap it just drops this one bot
-                // with a warning. After a completed session the same errors are rejoin
-                // hiccups (map rotation in progress, ghost slots timing out) and fall
-                // through to the normal retry-with-backoff below (Plan 64).
-                if !had_session
-                    && matches!(
-                        e.kind(),
-                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::TimedOut
-                    )
-                {
-                    if shared.loose_botcap {
-                        tracing::warn!(%name, "join failed ({e}); --loose-botcap set, dropping this bot");
-                    } else {
+                // Plan 75 T5: the decision is now pure and unit-tested. Its EFFECTS stay here —
+                // the first-writer-wins `join_failure` slot that `run_fleet` reads to build the
+                // returned error, and the process-wide shutdown fire.
+                //
+                // This call must stay ABOVE the `if !reconnect.enabled { return }` below: a
+                // never-joined ConnectionRefused fails the fleet even with reconnects
+                // disabled, and moving it would silently drop Plan 53 for those configs.
+                match classify_session_end(e.kind(), had_session, shared.loose_botcap) {
+                    SessionEnd::FatalJoin => {
+                        // An INITIAL join failure (server full / connect timeout) is never
+                        // retryable — the slot won't open by trying again. Plan 53.
                         tracing::error!(%name, "join failed ({e}); failing the fleet (pass --loose-botcap to proceed with warnings)");
                         let mut slot = shared.join_failure.lock().unwrap();
                         if slot.is_none() {
@@ -1192,16 +1310,31 @@ async fn bot_supervisor_loop(
                         }
                         drop(slot);
                         shared.shutdown.fire();
+                        return;
                     }
-                    return;
+                    SessionEnd::DropBot => {
+                        tracing::warn!(%name, "join failed ({e}); --loose-botcap set, dropping this bot");
+                        return;
+                    }
+                    SessionEnd::Retry(why) => {
+                        // `why` IS the answer to "why was this not fatal?" — kept as a FIELD,
+                        // not baked into the message, so logs can filter on it and past `rg`
+                        // patterns still hit. `had_session` is not logged here: on the Retry
+                        // branch `why` already determines it, and logging a derivable field is
+                        // how you train operators to ignore fields.
+                        tracing::warn!(%name, ?why, "bot task error: {e}");
+                    }
                 }
-                tracing::warn!(%name, "bot task error: {e}");
             }
         }
         if !reconnect.enabled || shared.shutdown.requested() {
             return;
         }
         if session_start.elapsed() >= BUDGET_RESET_AFTER {
+            // Resets the CONSECUTIVE-failure budget only. `had_session` is a lifetime fact and
+            // is re-derived from `FleetStats::has_joined` at the top of every pass — never
+            // reset it here: a bot that had a real session must not become fleet-fatal-eligible
+            // again 60 s in, which is N2 through the back door (Plan 75 T5).
             attempts = 0;
             backoff_ms = 1000;
         }
@@ -1556,6 +1689,179 @@ mod tests {
                     assert!(
                         name_len <= 15,
                         "name `{tag}_999` is {name_len} chars (> 15): {brain:?}/{mode:?}/{char:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // ── Plan 75 T5: N2/F2 — a bot that reached Active is never "never joined" ──────────────
+    //
+    // The bug: `had_session` was set only in the `Ok(())` arm, while a genuine session can end
+    // in `Err` (the stall watchdog's `ConnectionReset`, an ICMP port-unreachable on `recv`, a
+    // server restart). A post-Active `Err(ConnectionRefused)` was therefore classed as
+    // never-joined and, in strict mode, fired `shutdown.fire()` — one bot's rejoin hiccup
+    // killed the fleet.
+    //
+    // Filter token is `session_end`, and `cargo test -p qbots session_end` MUST print "8
+    // passed". It matched **zero** tests before this commit and a 0-match run also exits 0, so
+    // the COUNT is the assertion — never the exit code. (`active` is the trap in the other
+    // direction: it matches exactly one unrelated test, `beacon.rs`'s
+    // `the_active_bot_guard_counts_down_on_drop`.)
+    //
+    // These cover the DECISION only. `FatalJoin`'s effects (the first-writer-wins
+    // `join_failure` slot and `shutdown.fire()`) live in the caller and are not unit-tested
+    // here; `bot_supervisor_loop` needs a `FleetShared` with a BSP-derived `NavCache` plus a
+    // real `SocketAddr` and spawns tasks, so there is no offline seam for it. The mark call
+    // site in `bot_task`'s select loop is likewise review-only — there is no fake-server
+    // harness anywhere in `crates/`. T4 is its live proof.
+
+    use std::io::ErrorKind;
+
+    #[test]
+    fn session_end_never_joined_strict_is_fatal() {
+        // Plan 53's intent, unchanged: the slot never opened, so retrying cannot open it.
+        for kind in [ErrorKind::ConnectionRefused, ErrorKind::TimedOut] {
+            assert_eq!(
+                classify_session_end(kind, false, false),
+                SessionEnd::FatalJoin,
+                "{kind:?} + never joined + strict"
+            );
+        }
+    }
+
+    #[test]
+    fn session_end_never_joined_loose_drops_bot() {
+        for kind in [ErrorKind::ConnectionRefused, ErrorKind::TimedOut] {
+            assert_eq!(
+                classify_session_end(kind, false, true),
+                SessionEnd::DropBot,
+                "{kind:?} + never joined + --loose-botcap"
+            );
+        }
+    }
+
+    /// The N2 case itself: a bot that had a real session and whose REJOIN was refused.
+    /// Before T5 this was `FatalJoin` and took the fleet down with it.
+    #[test]
+    fn session_end_joined_refused_retries() {
+        for loose in [false, true] {
+            assert_eq!(
+                classify_session_end(ErrorKind::ConnectionRefused, true, loose),
+                SessionEnd::Retry(SessionWhy::HadSession),
+                "ConnectionRefused after a session must retry, loose={loose}"
+            );
+        }
+    }
+
+    /// The same case through the **seam the supervisor actually uses**: `mark_joined` →
+    /// `has_joined` → `classify_session_end`. The test above passes `had_session: true` as a
+    /// literal, so it cannot catch the mark never firing; this one derives it, which is the
+    /// only offline way to pin the two layers together. If `mark_joined` silently stops
+    /// reaching `FleetStats`, this fails with `FatalJoin` — the exact N2 failure, reproduced.
+    #[test]
+    fn session_end_marked_bot_is_not_classified_as_never_joined() {
+        let stats = FleetStats::new();
+        stats.register("qb0");
+
+        // Pre-session: a registered bot that has not reached Active IS never-joined, and a
+        // refused join is correctly fleet-fatal (Plan 53).
+        let had_session = stats.has_joined("qb0");
+        assert!(!had_session);
+        assert_eq!(
+            classify_session_end(ErrorKind::ConnectionRefused, had_session, false),
+            SessionEnd::FatalJoin,
+            "never reached Active: Plan 53's fleet-fatal join failure still applies"
+        );
+
+        // The bot reaches Active — however the task later ends, the session is real.
+        stats.mark_joined("qb0");
+        let had_session = stats.has_joined("qb0");
+        assert!(had_session);
+        assert_eq!(
+            classify_session_end(ErrorKind::ConnectionRefused, had_session, false),
+            SessionEnd::Retry(SessionWhy::HadSession),
+            "a bot that reached Active must never be classed as a failed join"
+        );
+    }
+
+    #[test]
+    fn session_end_joined_timed_out_retries() {
+        for loose in [false, true] {
+            assert_eq!(
+                classify_session_end(ErrorKind::TimedOut, true, loose),
+                SessionEnd::Retry(SessionWhy::HadSession),
+                "TimedOut after a session must retry, loose={loose}"
+            );
+        }
+    }
+
+    #[test]
+    fn session_end_connection_reset_retries_when_never_joined() {
+        // `ConnectionReset` was never in the fatal set — the stall watchdog and the
+        // post-map-change re-handshake both use it. Monotonicity (Plan 64) must not change
+        // that, and `had_session` must not change the *reason* either: the kind alone
+        // guarantees the retry, so a joined bot that hits it reports `Kind`, not
+        // `HadSession`. Labelling it `HadSession` would put cases that always retried into
+        // the answer to "which bots hit a fatal error?".
+        for had in [false, true] {
+            for loose in [false, true] {
+                assert_eq!(
+                    classify_session_end(ErrorKind::ConnectionReset, had, loose),
+                    SessionEnd::Retry(SessionWhy::Kind),
+                    "ConnectionReset + had_session={had} + loose={loose}"
+                );
+            }
+        }
+    }
+
+    /// Plan 65's contract: a brain panic surfaces as `Error::other(...)` → `Uncategorized`,
+    /// which "is just another retryable session end". Nothing pinned it before; a future
+    /// refactor that widened the fatal set to `!had_session` would silently turn one panic
+    /// into a fleet kill.
+    #[test]
+    fn session_end_panic_is_retryable_even_when_never_joined() {
+        // `ErrorKind::Uncategorized` is not nameable on stable (`io_error_uncategorized`), so
+        // obtain it the way the caller does: `bot_supervisor_loop` builds the panic case with
+        // `std::io::Error::other(format!("bot task panicked: {join_err}"))`.
+        let panicked = std::io::Error::other("bot task panicked: JoinError").kind();
+        for loose in [false, true] {
+            assert_eq!(
+                classify_session_end(panicked, false, loose),
+                SessionEnd::Retry(SessionWhy::Kind),
+                "a panicked bot_task must not fail the fleet, loose={loose}"
+            );
+        }
+    }
+
+    /// No error kind outside {ConnectionRefused, TimedOut} is ever fatal, joined or not.
+    /// Cheap, and it is the "monotone by design" contract stated as a test.
+    #[test]
+    fn session_end_no_other_kind_is_fatal() {
+        // `Uncategorized` is in here too, but is not nameable on stable — it arrives via
+        // `Error::other(...)`, exactly as the panic path produces it.
+        let panicked = std::io::Error::other("bot task panicked").kind();
+        let other = [
+            ErrorKind::ConnectionReset,
+            ErrorKind::BrokenPipe,
+            ErrorKind::UnexpectedEof,
+            panicked,
+            ErrorKind::HostUnreachable,
+            ErrorKind::NetworkUnreachable,
+            ErrorKind::NotConnected,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::WouldBlock,
+            ErrorKind::PermissionDenied,
+            ErrorKind::AddrNotAvailable,
+        ];
+        for &kind in &other {
+            for had in [false, true] {
+                for loose in [false, true] {
+                    let got = classify_session_end(kind, had, loose);
+                    assert!(
+                        matches!(got, SessionEnd::Retry(_)),
+                        "{kind:?} + had_session={had} + loose={loose} returned {got:?}; \
+                         only ConnectionRefused/TimedOut may be fatal, and only when never joined"
                     );
                 }
             }

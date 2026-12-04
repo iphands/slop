@@ -879,6 +879,47 @@ fn build_roster_specs(
     Ok(specs)
 }
 
+/// Record that this bot's connection just reached `ConnState::Active`, and fold the same
+/// observation into `was_active` (Plan 75 T5 / N2-F2).
+///
+/// Two jobs in one place, because they are the same fact and the guard is the fragile part:
+///
+/// 1. **`stats.mark_joined`** — the per-bot-lifetime fact the supervisor reads to tell a
+///    *failed join* (Plan 53's fleet-fatal case) from a *rejoin hiccup* after a genuine
+///    session. `was_active` alone cannot serve that: it is declared inside `bot_task` and so
+///    is **per task invocation**, resetting on every reconnect, while a session lost in an
+///    earlier task is exactly the case N2 is about.
+/// 2. **`*was_active = true`** — the per-task fact `bot_task` itself uses at its two
+///    `let kind = if was_active` sites to choose `ConnectionReset` (retryable) over
+///    `ConnectionRefused`/`TimedOut` (fatal).
+///
+/// Guarded on `!*was_active` so `mark_joined` fires **once per task invocation**, not once
+/// per tick: every writer in `stats.rs` does `entry(name.to_string())`, so an unguarded
+/// mark at tick rate would be ~480 lock acquisitions and String allocations per second
+/// across 24 bots on one shared mutex. Keeping the guard *inside* this function is the
+/// point — a caller cannot reorder it below a `was_active` write and silently disable it.
+///
+/// # Call sites
+///
+/// All three in `bot_task`'s `tokio::select!`, and all three are needed:
+/// - the recv arm's `prev_state`, read **before** `conn.on_recv` — "was already Active when
+///   a packet arrived", which also covers the soft map-change transition *out* of Active;
+/// - **immediately after** `conn.on_recv` — `ConnState::Active` is set at
+///   `client/src/conn.rs` (anchor: "self.state = ConnState::Active;") inside `on_recv`'s `SvcEvent::ServerData` arm, so the packet
+///   that *promotes* us reads `prev_state == Connected` and the site above misses it. Without
+///   this one, an ICMP port-unreachable on the very next `recv` (`let n = res?;`) lands
+///   before the 100 ms ticker can mark it, and a bot that had just joined looks like a failed
+///   join — the bug T5 exists to close, still open;
+/// - the tick arm's `state` — the backstop for an Active bot that receives nothing.
+fn note_active(was_active: &mut bool, stats: &supervisor::FleetStats, name: &str, active: bool) {
+    if active {
+        if !*was_active {
+            stats.mark_joined(name);
+        }
+        *was_active = true;
+    }
+}
+
 /// Wrapper that adds signal handling for graceful shutdown.
 /// Sends a disconnect packet before teardown when SIGINT/SIGTERM received.
 /// One bot's connection → frames → brain loop. Shares the nav graph via
@@ -1111,8 +1152,16 @@ pub(crate) async fn bot_task(
                 // freshly-decoded snapshot below and ack it on arrival.
                 let prev_sf = conn.frame.as_ref().map(|f| f.serverframe);
                 let prev_state = conn.state();
-                was_active |= prev_state == ConnState::Active;
+                note_active(&mut was_active, stats, name, prev_state == ConnState::Active);
                 let mut reply = conn.on_recv(&buf[..n]);
+                // Plan 75 T5: `ConnState::Active` is set INSIDE `on_recv`, at
+                // `client/src/conn.rs` (anchor: "self.state = ConnState::Active;") in its `SvcEvent::ServerData` arm — so the packet
+                // that promotes us read `prev_state == Connected` above and marked nothing.
+                // Mark at the promotion point: without this, an ICMP port-unreachable on the
+                // very next `recv` (`let n = res?;`) reaches the supervisor before the 100 ms
+                // ticker can mark it, and a bot that had just joined is classed as never-joined
+                // and fails the whole fleet in strict mode. That is the bug T5 exists to close.
+                note_active(&mut was_active, stats, name, conn.state() == ConnState::Active);
                 // Plan 64: the server pulled us out of Active — either the soft
                 // map-change stufftext flow ("changing"/"reconnect" → Connected, netchan
                 // kept) or a hard svc_reconnect (rcon `map X` restarts the game and wipes
@@ -1265,7 +1314,9 @@ pub(crate) async fn bot_task(
                     cs_rev = rev;
                 }
                 let state = conn.state();
-                was_active |= state == ConnState::Active;
+                // Plan 75 T5: backstop for an Active bot that receives nothing — the other two
+                // sites are both in the recv arm. Guarded inside `note_active`, so this fires once.
+                note_active(&mut was_active, stats, name, state == ConnState::Active);
 
                 // Measured frame delta for turn-rate limiting (Open Q1, Plan 12) AND for
                 // perception's old_origin→origin velocity (a471a2450). Ticks and received
@@ -3422,5 +3473,43 @@ mod tests {
             d.observe("D b", Duration::from_millis(100), FLUSH),
             DedupAction::Emit { prev_coda: None }
         );
+    }
+
+    // Filter token is `note_active`. Nothing outside `bot_task`'s select loop calls it, and
+    // that loop needs a real socket, so this is the only offline pin on the helper: if a
+    // future edit makes the body unconditional, `was_active` gets set on a NON-Active
+    // observation and Plan 64's kind selection (ConnectionReset vs ConnectionRefused/
+    // TimedOut) silently changes. The "once per task invocation" property is structural —
+    // the `!*was_active` guard lives inside the helper — so it needs no counter to assert.
+    #[test]
+    fn note_active_marks_only_on_active() {
+        let stats = supervisor::FleetStats::new();
+        stats.register("qb0");
+
+        let mut was_active = false;
+        note_active(&mut was_active, &stats, "qb0", false);
+        assert!(
+            !was_active,
+            "a non-Active observation must not set the per-task flag"
+        );
+        assert!(
+            !stats.has_joined("qb0"),
+            "…and must not mark a session — that is Plan 53's fleet-fatal case"
+        );
+
+        note_active(&mut was_active, &stats, "qb0", true);
+        assert!(was_active);
+        assert!(stats.has_joined("qb0"));
+
+        // Already-active: `was_active` stays true, so `note_active` preserves `|=` exactly.
+        // The `joined_count` assert below does **not** pin the once-per-task guard: that count
+        // is a name-keyed `HashSet::len()`, so it reads 1 whether the `!*was_active` guard
+        // fired once or a thousand times. It records only that a name-keyed set cannot
+        // double-count — a `FleetStats` property, also tested in `stats.rs`. The guard's
+        // property is structural, which is exactly why no assertion here can fail if a caller
+        // reordered it. Do not cite this assert as guard coverage.
+        note_active(&mut was_active, &stats, "qb0", true);
+        assert!(was_active);
+        assert_eq!(stats.joined_count(), 1);
     }
 }
