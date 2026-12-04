@@ -17,6 +17,7 @@
 //! required. Condition 2 is why this cannot be a host-side `find -mtime +N
 //! -delete`: only this process knows what it has consumed.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use anyhow::Result;
@@ -151,7 +152,17 @@ pub fn run(
         }
 
         let cp = db::checkpoint_by_name(conn, name)?;
-        let fully = cp.as_ref().is_some_and(|c| c.offset >= meta.len() as i64);
+        // The checkpoint must describe THIS file, not a previous one that shared
+        // its name: a log deleted and recreated (new inode, small size) would
+        // otherwise look "fully ingested" against the stale offset and be
+        // deleted with un-ingested data inside. tail::decide_offset makes the
+        // same inode-equality demand on the read side.
+        // Caveat: ext4 can reuse an inode number after unlink, so this is not
+        // airtight — pre-existing and inherent to inode-based tracking; the
+        // check neither improves nor worsens it.
+        let fully = cp.as_ref().is_some_and(|c| {
+            c.inode == meta.ino() as i64 && c.offset >= meta.len() as i64
+        });
 
         match may_delete(name, cutoff, today, yesterday, fully) {
             Ok(true) => match std::fs::remove_file(path) {
@@ -288,9 +299,13 @@ mod tests {
             let mut f = std::fs::File::create(&p).unwrap();
             f.write_all(b"x\n").unwrap();
             if ingested {
+                // The checkpoint must carry the file's REAL inode: prune now
+                // demands inode equality, and a fabricated inode would make the
+                // fixture lie about what it proves.
+                let real_ino = std::fs::metadata(&p).unwrap().ino() as i64;
                 let cp = crate::db::Checkpoint {
                     filename: name.to_string(),
-                    inode: 1,
+                    inode: real_ino,
                     offset: 2,
                     size_seen: 2,
                 };
@@ -316,6 +331,45 @@ mod tests {
         assert!(d.path().join(log_name_for(now)).exists(), "today: kept");
         assert!(d.path().join(NODATE_LOG).exists(), "nodate: never pruned");
         assert!(rep.nodate_bytes > 0);
+    }
+
+    #[test]
+    fn a_replaced_file_with_a_stale_checkpoint_is_not_deleted() {
+        // The file was deleted and recreated under the same name: the stale
+        // checkpoint's offset covers the fresh file's size, but its inode does
+        // not match, so the file still holds un-ingested data and must be kept.
+        // The stale side is fabricated (wrong inode) rather than produced by a
+        // real delete+recreate, because filesystems reuse inode numbers and the
+        // recreate could hand back the SAME inode, making the test flaky.
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let name = "access-2026-07-01.log"; // old enough to be pruned
+        let p = d.path().join(name);
+        let mut f = std::fs::File::create(&p).unwrap();
+        f.write_all(b"x\n").unwrap();
+
+        let real_ino = std::fs::metadata(&p).unwrap().ino() as i64;
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&mut conn);
+        let cp = crate::db::Checkpoint {
+            filename: name.to_string(),
+            inode: real_ino + 1, // deliberately wrong: a previous incarnation
+            offset: 999,         // would look "fully ingested" if inode ignored
+            size_seen: 999,
+        };
+        crate::db::commit_batch(
+            &mut conn,
+            &[],
+            &[],
+            &pkgcache_ingest::Totals::default(),
+            &[cp],
+        )
+        .unwrap();
+
+        let rep = run(&mut conn, d.path(), 1_784_500_000, 3, 30).unwrap();
+        assert_eq!(rep.logs_deleted, 0, "stale inode: never delete");
+        assert_eq!(rep.logs_kept_unread, 1, "kept and retried next hour");
+        assert!(p.exists(), "the un-ingested data is still on disk");
     }
 
     #[test]
