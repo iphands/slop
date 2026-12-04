@@ -481,11 +481,6 @@ enum Cmd {
     },
 }
 
-/// A per-process default qport (distinct across concurrent bot processes).
-pub(crate) fn default_qport() -> u16 {
-    (std::process::id() & 0xFFFF) as u16
-}
-
 /// A per-process default qport **base** for a fleet, spaced 256 apart by PID low byte.
 ///
 /// The fleet hands out `base + i` for bot `i`, so two fleets must not just differ — their
@@ -496,6 +491,14 @@ pub(crate) fn default_qport() -> u16 {
 /// multiple of 256), which is improbable for concurrent launches; `--qport-base` pins it.
 pub(crate) fn default_fleet_qport_base() -> u16 {
     ((std::process::id() & 0xFF) as u16) << 8
+}
+
+/// Bot `i`'s qport within a fleet (or scenario batch) sharing `base` — the ONE definition
+/// of "base + i", so the fleet and the batch cannot drift apart (F35, Plan 75 T24: the
+/// batch used to do `default_qport() + i as u16`, a plain `+` that panics in debug near
+/// 65535 and lets concurrent batches overlap on the server's `(ip, qport)` slot key).
+pub(crate) fn fleet_qport(base: u16, i: u16) -> u16 {
+    base.wrapping_add(i)
 }
 
 /// Squared 3D distance (for nearest-waypoint comparisons).
@@ -2149,7 +2152,11 @@ async fn run_scenario_cmd(
         }
 
         let handle = tokio::task::spawn(async move {
-            let bot_qport = crate::default_qport() + i as u16;
+            // F35 (T24): the fleet convention — a fleet-base-derived range, wrapping.
+            // (The old `default_qport() + i` overlapped concurrent batches and panicked
+            // in debug near 65535. Qport VALUES change with this fix; old logs' ports
+            // are not a reference.)
+            let bot_qport = crate::fleet_qport(crate::default_fleet_qport_base(), i as u16);
             match scenario::run_scenario(
                 &cfg,
                 addr,
@@ -2822,7 +2829,13 @@ async fn main() -> ExitCode {
                 None => None,
             };
             let name = name.unwrap_or_else(|| "qbots".to_string());
-            let qport = qport.unwrap_or_else(default_qport);
+            // F35 (T24): the single-bot path joins the fleet convention — the fleet base
+            // is the one convention scenario, batch and fleet all derive from. Honest
+            // residual: two PIDs sharing a low byte (1/256 for any concurrent pair) still
+            // collide — the old full-width `pid & 0xFFFF` traded that for a near-certain
+            // batch-vs-batch overlap on back-to-back launches, so the lattice is the right
+            // side of the trade. `--qport` pins it for reproducibility.
+            let qport = qport.unwrap_or_else(default_fleet_qport_base);
             let addr_str = addr.unwrap_or_else(|| cfg.server_addr());
             let addr = match resolve_addr(&addr_str).await {
                 Ok(a) => a,
@@ -3431,6 +3444,17 @@ mod tests {
     use std::time::Duration;
 
     const FLUSH: Duration = Duration::from_secs(5);
+
+    // ---- T24/F35: fleet qport derivation ----
+
+    #[test]
+    fn fleet_qport_wraps_instead_of_overflowing() {
+        // The boundary case is the one that catches a plain-`+` regression in debug
+        // (the others would pass under `+` too) — hence first, per the review.
+        assert_eq!(fleet_qport(65535, 1), 0, "wraps at the boundary");
+        assert_eq!(fleet_qport(0, 65535), 65535);
+        assert_eq!(fleet_qport(300, 2), 302, "the common case is unchanged");
+    }
 
     // ---- T20: health_event (the F22 classifier) ----
     // Named `health_event_*` so the plan's Verify line

@@ -157,7 +157,9 @@ pub struct Fleet {
     pub count: usize,
     /// Bots are named `<name_prefix><index>` (e.g. `qb0`, `qb1`).
     pub name_prefix: String,
-    /// Base qport; bot *i* uses `qport_base + i`. Must be distinct per bot.
+    /// Base qport; bot *i* uses `qport_base + i`, wrapping (`fleet_qport`). Must be
+    /// distinct per bot. This config value is a SEED only — the effective default is the
+    /// per-process lattice (`default_fleet_qport_base`); the CLI `--qport-base` pins it.
     pub qport_base: u16,
     /// Delay between successive connect starts (ms), to avoid a connectionless burst.
     pub connect_stagger_ms: u64,

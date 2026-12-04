@@ -308,8 +308,8 @@ struct FleetShared {
 /// `count_override` (CLI `--count`) replaces `[fleet].count`; `name_override` (CLI
 /// `--name`) replaces the roster's naming, yielding `<name>_1`, `<name>_2`, … (1-based).
 /// `qport_base_override` (CLI `--qport-base`) pins the qport base; when `None` a
-/// per-process value (`default_qport`) is used so two concurrent fleets on the same host
-/// don't collide on the server's `(ip, qport)` client-slot key.
+/// per-process fleet base (`default_fleet_qport_base`) is used so two concurrent fleets
+/// on the same host don't collide on the server's `(ip, qport)` client-slot key.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_fleet(
     cfg: Arc<Config>,
@@ -386,7 +386,7 @@ pub async fn run_fleet(
             Some(prefix) => format!("{prefix}_{}", i + 1),
             None => cfg.fleet.bot_name(i),
         };
-        let qport = qport_base.wrapping_add(i as u16);
+        let qport = crate::fleet_qport(qport_base, i as u16);
         // A selected Q3 character pins its recognizable skin; else draw once per bot (kept
         // across reconnects); `None` keeps the userinfo default.
         let xonchar = cfg.fleet.xonchar_preset();
@@ -743,7 +743,9 @@ pub async fn run_competition(
         jev,
     };
     // Contiguous per-group qport blocks (`base + running_offset + i`) are disjoint, so the
-    // server's (ip, qport) slot keys never collide across groups.
+    // server's (ip, qport) slot keys never collide across groups — while the competition
+    // stays within one base block (≤256 bots; beyond that the offsets wrap into the next
+    // base's range, the same caveat `default_fleet_qport_base` documents).
     let qport_base = qport_base_override.unwrap_or_else(crate::default_fleet_qport_base);
     tracing::info!(
         groups = num_groups,
@@ -764,7 +766,7 @@ pub async fn run_competition(
         tracing::info!(group = %spec.tag, skin = ?spec.skin, count = spec.count, "competitor entering");
         for i in 0..spec.count {
             let name = format!("{}_{}", spec.tag, i + 1);
-            let qport = qport_base.wrapping_add((qport_offset + i) as u16);
+            let qport = crate::fleet_qport(qport_base, (qport_offset + i) as u16);
             let bot_skin = spec.skin.clone();
             let (mode, bk, gc) = (spec.mode, spec.brain, spec.gc);
             let cfg = Arc::clone(&cfg);
