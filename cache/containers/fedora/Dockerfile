@@ -30,4 +30,6 @@ RUN chmod 0755 /usr/local/bin/pkgcache-setup \
 
 ENV PKGCACHE_URL=${CACHE}
 
+RUN dnf update -y && dnf clean all
+
 CMD ["/bin/bash"]
