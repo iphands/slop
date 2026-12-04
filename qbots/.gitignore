@@ -19,6 +19,11 @@
 # Sisyphus / local tooling
 /.sisyphus
 
+# Local scratch (agent review notes, one-off findings). NOT for helpers — AGENTS.md
+# §6/Constraint #4 puts reusable tools in `crates/tools/`, and durable bug notes in
+# `context/pitfalls.md`. Nothing here is committed on purpose.
+/tmp/
+
 # Local config (machine-specific paths); commit config.example.yaml instead
 /config.yaml
 
