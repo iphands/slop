@@ -1443,8 +1443,11 @@ pub(crate) async fn bot_task(
                             // T20/F22: one classifier, consumed by block 2 below.
                             // `Died` is structurally unreachable under this guard —
                             // that is what the deleted `if current_health <= 0` log
-                            // (nested inside it, hence dead) meant to say; block 2
-                            // owns the death tick.
+                            // (nested inside it, hence dead) meant to say. Block 2
+                            // owns the death tick — but only when Active &&
+                            // !intermission; a death on any other tick is logged by
+                            // this block's guard-skip and unrecorded (pre-existing,
+                            // filed: F22 intermission residual).
                             match health_ev {
                                 HealthEvent::Damaged(damage) => {
                                     dmg_this_tick = damage; // Plan 51 stall monitor
@@ -1531,6 +1534,12 @@ pub(crate) async fn bot_task(
                     last_serverframe = None;
                     motion.clear();
                     last_health = None;
+                    // The level reset already booked this life (on_death +
+                    // life.end below), so clear the tick's stored health event:
+                    // block 2 classifies BEFORE this reset runs, and a Died it
+                    // still carries would double-record the life (neckbeard's
+                    // T20 verify finding).
+                    health_ev = HealthEvent::Unchanged;
                     last_armor = None;
                     last_pickup_cs = None;
                     last_frags = None;
@@ -1751,7 +1760,7 @@ pub(crate) async fn bot_task(
                                     tracing::info!(
                                         health_before = prev,
                                         health_after = current_health,
-                                        damage = prev - current_health,
+                                        damage = prev.saturating_sub(current_health),
                                         "being hit"
                                     );
                                 }
