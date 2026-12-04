@@ -1918,3 +1918,33 @@ all victim-first, all PRINT_MEDIUM.
 - qbots: crates/client/src/conn.rs (`PrintMsg`, T19), crates/brain/src/observed.rs (`parse_obituary`, `find_name`, `is_death_print`), crates/q2proto/src/ops.rs (`PRINT_*`)
 - vendor/yquake2: src/common/header/shared.h:194-197 (levels), src/game/player/client.c:495,586,608 (PRINT_MEDIUM deaths), :1518,1523,1749,1816,2023 (PRINT_HIGH join/leave), src/game/g_main.c:349,372 (limits)
 - qbots: context/plans/75_reviewed_bugfixes.md (T19 / F10), commits `87c212aeb`, `8fdc1c2dd`, `95b8193ad`
+
+# Two comparisons of the same state in one tick: the second sees the first's write
+
+**Problem (qbots, Plan 75 T20/F22).** A frame loop tracked health in two places: block 1 compared
+`last_health` against the frame's health and then wrote `last_health = Some(current)`; block 2
+(a different condition gate, ~300 lines later, SAME tick) compared `last_health` again to decide the
+heatmap's "under fire here" signal. Because block 1 had already written the same tick's value, block
+2's comparison was always equal for a living bot — its damage and heal branches were dead code, and
+the heatmap saw damage only on the killing blow (block 1 skips its write when health ≤ 0, so block 2's
+branch fired solely then). A third copy of the same predicate sat dead in a lib
+(`Worldview::detect_damage`, zero callers) — the copy-paste origin. Unit tests of the predicate could
+never catch the ordering bug: both sites looked correct in isolation.
+
+**Fix.** Classify ONCE per tick into a stored event (`health_event(prev, cur) -> HealthEvent`)
+computed before the first write and OUTSIDE its guard (so the death tick still classifies Died), and
+have the second site consume the stored event — it never touches the mutable state again. Mark the
+two load-bearing lines (the guard that keeps fatal damage out of the stall monitor's sample; the
+unconditional dead-value write that makes the respawn-exclusion filter work) so neither gets
+"simplified" away. Clear the stored event on level change: the reset already booked that life, and a
+stale Died would double-record telemetry.
+
+**Avoid.** When two sites in one tick compare the same mutable state, make the comparison happen
+once, before the first write, and share the result — a re-read is a bug waiting for the write to land
+between them. And grep for siblings before extracting a predicate: the dead third copy tells you the
+shape was copy-pasted, not designed.
+
+## Sources
+- qbots: crates/qbots/src/main.rs (`health_event`, blocks 1–2, T20), commits `60254467b` / `106b4875f` / `7f4fd528e`
+- qbots: crates/brain/src/perception.rs (`detect_damage` — the dead third copy, filed T20-a)
+- qbots: context/plans/75_reviewed_bugfixes.md (T20 / F22), tracker Deviations T20

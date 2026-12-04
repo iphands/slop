@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 63% complete (17/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch; T9 measured — the band gate-form proposal is the human's call via T27)
+- Status: 67% complete (18/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch; T9 measured — the band gate-form proposal is the human's call via T27)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -57,7 +57,7 @@
 | 17 | T17: Band + 5-min fleet smoke after routing fixes | Evidence | **done** | **live**, run 2026-12-04, server restored + verified two ways. Two labelled findings: **band** (runtester) effective **16/24**, 0 deferred, gate passes, +0.81σ — within noise, no regression, improvement not demonstrated; **smoke** (main brain) 0 panics/aborts, **T16 live: 12× `orbit-timeout: wall blocks waypoint`** over 11 distinct waypoints, 14/14 orbit-timeouts accounted. See Evidence T17 + Deviations. |
 | 18 | T18: Player names as `name\skin` (N7) | `brain/src/perception.rs`, `brain/src/observed.rs` | **done** | `player_name` parsed `CS_PLAYERSKINS` as a `\key\value\` infostring; the server writes `va("%s\\%s", netname, skin)` (`client.c:1870-1871`), so a real `"Killer\\male/grunt"` returned `None` and obituary attribution was **dead in production**. Fixed to split at the first backslash + `.filter(!is_empty)` (disconnect clears the slot to `""`, `:2039`); deleted the now-dead `infostring_value`. **A 4th edit hoodie caught as blocking:** `observed.rs`'s `enemy_skin_configstrings` fixture had the same invented format → confirmed empirically (one test FAILED, one went tautological) before fixing it. Test split into two by failure mode. Gate **781/0**. See Deviations + `pitfalls.md`. |
 | 19 | T19: Obituaries — level, victim first, UTF-8 (F10) | `brain/src/observed.rs`, `client/src/conn.rs`, `qbots/src/main.rs` (+6 ripple files) | **done** | Three commits: `87c212aeb` victim-first `parse_obituary` (earliest known name is the victim only if it PREFIXES the text, else None — fails CLOSED on mod/color prefixes) + UTF-8-safe `find_name` (steps past the whole first char of a rejected match). `8fdc1c2dd` level gate: PRINT_LOW/MEDIUM/HIGH/CHAT in q2proto/ops.rs, `PrintMsg` buffer, `is_death_print`, gate-first `on_print(level, text, …)` — RED proved a PRINT_HIGH "Foe entered the game" (client.c:1749) false-attributed a full death bump (danger 1.0 vs 0.0). `95b8193ad` review polish: silent gate (level rides main.rs's `svc_print` debug! line), `known=?names`, q2proto value-pin test. 7 on_print test call sites carry the level (4 pre-existing updated, 3 new). Gate **787/0** (+6 tests). Plan's UTF-8 example `"éé x"` DISPROVEN — real panickers in Deviations. |
-| 20 | T20: Heatmap sees every hit (F22) | `qbots/src/main.rs` | pending | pure `health_event` |
+| 20 | T20: Heatmap sees every hit (F22) | `qbots/src/main.rs` | **done** | Three commits: `60254467b` pure `health_event(prev, cur) -> HealthEvent` classifier + 3 failure-mode tests + block 1 rewired (behaviour-neutral); `106b4875f` block 2 consumes the STORED event (classified once per tick BEFORE block 1's write, outside the `>0` guard) — `on_self_damage` now fires on every living hit, not only the killing blow; `7f4fd528e` review fixes (level-change clears the stored event — neckbeard's LOW-MED verify find; saturating damage in the Died log; comment fix). Arm split: block 1 owns health-transition logging + stats, block 2 owns side effects; the Died arm is the documented exception (keeps "being hit" — block 1 is gated `> 0`). Mutations: all four runnable caught. Verify `cargo test -p qbots health_event` → **3 passed** (T3-g2 closed for T20 — it matched ZERO before). Gate **790/0**. Band re-run (hoodie's requirement): **effective 14/24**, 0 deferred, 0 contamination/LOW POWER, clean; within noise of T17's 16/24 (σ=4.22), gate ≥13 passes, no improvement claimed (n=1); server parked→run→restored + verified two ways. Damage-blind-bump band risk did NOT materialize as a regression. See Deviations + Follow-ups T20-a…d. |
 | 21 | T21: jev patrol give-up moves on (F27) | `brains/jev/policy.rs` | pending | also `on_stall` |
 | 22 | T22: Resets on death / map change (N15, N16) | `brain/src/traverse.rs`, brains, `jev/policy.rs` | pending | |
 | 23 | T23: Life record keeps the ended map (F9) | `qbots/src/main.rs` | pending | |
@@ -1068,3 +1068,50 @@ not the edge delta.
   "nothing prefixed" — the rare F10 case; they logged identically). Deferred as scope creep (both
   reviewers agree): a reason-enum out of `parse_obituary`, and per-level print counters on the
   snapshot.
+- **2026-12-04, T20 — TWO commits, not one; and commit 1 could not carry the stored event.**
+  Hoodie's Q6 split (classifier behaviour-neutral / F22 fix), for his dead_code reason: an unwired
+  private fn is a warning → gate-red. Commit 1 also could not carry the stored `health_ev` variable:
+  with block 2 untouched its initializer has no reader and `clippy::unused_assignment` fires (observed
+  live — the first gate run failed on it). Commit 1 calls `health_event(...)` INLINE in block 1's
+  match; commit 2 adds the declaration + assignment + block 2's read, and clippy goes silent on the
+  initializer (verified: `clippy --all-targets -D warnings` exit 0). Hoodie's stored-event shape
+  survived — one commit later.
+- **2026-12-04, T20 — hoodie's test-example arithmetic error, caught before it hit the record.**
+  `(Some(32767), -32768) → Damaged(65535)` misclassifies: `cur <= 0` is checked FIRST → Died. The
+  test asserts Died; the widest reachable real Damaged payload is `(Some(32767), 1) → Damaged(32766)`.
+  Wire health is i16 (`[i16; MAX_STATS]`, playerstate.rs:70), so `saturating_sub` is defensive only —
+  the fn is total regardless.
+- **2026-12-04, T20 — the Died-arm log is the exception to "block 1 owns health logging".** Neckbeard's
+  MED: block 1's damage branch is gated `current_health > 0`, so on the death tick block 1 logs
+  NOTHING — block 2's "being hit" is the only damage-magnitude line. The Died arm keeps it (fields
+  from `health_before_tick`); the Damaged arm drops it (block 1's same-frame log is a byte-identical
+  duplicate — identity chain verified: same `frame_opt` → `from_frame_cached` → `self_state`; the only
+  mutation between is `&mut motion`, which feeds entity velocities, not self_state; and block 1 runs
+  pre-Active too — a strict superset). Healed: block 1's EVT pickup owns it; block 2 silent (a second
+  line under different field namings is schema noise, hoodie Q3).
+- **2026-12-04, T20 — neckbeard's verify round found a behaviour delta neither draft review covered:
+  the level-change Died arm.** The reset block runs BETWEEN block 1 and block 2 and sets
+  `last_health = None`; old block 2 saw `None` and skipped death handling, but the stored event was
+  classified BEFORE the reset — so a frame carrying a changed servercount AND health ≤ 0 ran the full
+  Died side effects on a life the reset had already booked (second `record_death`/`on_death`/`life.end`
+  — telemetry-only; `heatmap_obs`/`nav_driver` are `None` by then). Fixed in `7f4fd528e`: the reset
+  clears `health_ev` too. Plus two LOWs in the same commit: saturating damage in the Died log (the one
+  plain subtraction in the feature), and block 1's comment overclaiming "block 2 owns the death tick"
+  (only when Active && !intermission — the filed F22 residual). The always-true `if let Some(prev)`
+  guard in the Died arm stays as harmless defence (neckbeard: don't read it as a live branch).
+- **2026-12-04, T20 — band re-run: effective 14/24, 0 deferred.** Hoodie's requirement (damage-blind
+  + more-frequent bumps shift `cost_overlay` inputs). Parked (timelimit 0, rotation off, verified) →
+  `spawn-to-spawn --count 24 --map q2dm1` → exit 2 (expected) → restored + verified two ways
+  (rotation on, timelimit 900, q2dm1, 0 players). 0 contamination/LOW POWER/panics. Vs T17's 16/24:
+  −2, within noise (σ=4.22); vs T9 baseline mean 13.57: +0.43. AGENTS gate: ≥13 → no investigation;
+  <16 → no improvement claimed (n=1, same evidence weight as T17). The band risk did NOT materialize
+  as a regression; if a future run drops, damage-scaled bumps (T20-c) is the first suspect. Gate
+  counts (790/0 ×3, `3 passed`) are MY measurements — both reviewers verified from the tree without
+  shell access (hoodie's recording condition).
+- **2026-12-04, T20 — THREE copies of one predicate existed; T20 leaves one live classifier + one dead
+  (filed).** Hoodie's find: `Worldview::detect_damage` + `prev_health` (perception.rs:131/467/473-516)
+  — a full damage/heal/death classifier with the identical log strings (including the hardcoded
+  `error!(health = 0, ...)` main.rs inherited), ZERO callers workspace-wide (grep-verified), `pub` in
+  a lib so the zero-warning gate never flags it. Almost certainly the copy-paste origin of both
+  main.rs blocks. Retirement filed as T20-a; after T20, "being hit" has exactly one live producer per
+  tick class (block 1) + the Died-arm exception.

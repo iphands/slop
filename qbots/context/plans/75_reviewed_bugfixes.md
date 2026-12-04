@@ -1277,16 +1277,32 @@ that in the second. Pull the comparison into a small pure function so it is test
                             if *prev > 0 && current_health < *prev {
 ```
 
-**After**: the same branch reading `health_before_tick` (a copy of `last_health` taken at
-the anchor "Track health across frames for damage detection", before the first block syncs it). Target symbol: `health_event(prev, cur) ->
-HealthEvent { Damaged(i32) | Died | Healed(i32) | Unchanged }`.
+**After**: ~~the same branch reading `health_before_tick`~~ — landed as the **stored-event** shape
+(both reviewers, hoodie's must-fix #3): `health_ev` is classified ONCE per tick in block 1, BEFORE its
+`last_health` write and OUTSIDE the `> 0` guard (so the death tick still records Died), and block 2
+consumes the stored event — it never touches `last_health` again. `health_before_tick` snapshots the
+pre-write value solely for the Died arm's log fields. Commit 1 could not carry the variable
+(`clippy::unused_assignment` with no reader); it calls `health_event` inline — see tracker Deviations.
+Target symbol as planned: `health_event(prev, cur) -> HealthEvent { Damaged(i32) | Died | Healed(i32) |
+Unchanged }`.
 
 **Test**: `health_event(Some(100), 80)` → `Damaged(20)`; `(Some(80), 0)` → `Died`;
-`(Some(60), 85)` → `Healed(25)`; `(None, 100)` → `Unchanged`.
+`(Some(60), 85)` → `Healed(25)`; `(None, 100)` → `Unchanged` — PLUS edges by failure mode (three
+`health_event_*` fns): dead/first-frame class `(None,0)`, `(Some(0),100)`, `(Some(0),-5)`,
+`(Some(-5),100)` → all `Unchanged` (a false Healed inflates pickup telemetry); payloads + i16 extremes
+(`(Some(32767),1)` → `Damaged(32766)`, `(Some(32767),-32768)` → **Died** — the draft's
+`Damaged(65535)` misclassifies, `cur <= 0` is checked first); megahealth `(Some(100),150)` →
+`Healed(50)`. Mutations: all four runnable killed (filter `>0`→`>=0`, `<=0`→`<0`, comparison swap,
+payload swap).
 
-**Verify**: `cargo test -p qbots health_event`, then `just all`.
+**Verify**: `cargo test -p qbots health_event` → **expect `3 passed`** (three `health_event_*` fns —
+T3-g2 filed this filter matched ZERO before T20; record the count, never trust the exit code), then
+`just all` (gate **790/0**).
 
-**Commit**: `task(T20): heatmap records damage on living bots, not only the killing blow`
+**Commit**: ~~one~~ — landed as **three**: `60254467b` (classifier + tests + block 1, behaviour-neutral),
+`106b4875f` (block 2 consumes the stored event — the F22 fix; band-risk note in the message),
+`7f4fd528e` (verify-round review fixes: level-change clears the stored event, saturating damage,
+comment). See tracker Deviations.
 
 ### T21: jev gives up a patrol pad for real (F27)
 
@@ -1614,6 +1630,10 @@ Real, lower value, or needing a decision. Each was checked in the review.
 | T16-e | **`wall_blocked = Some(false)` conflates "trace clear" with "trace started inside solid geometry" (embedded bot).** The force-advance log field is `!t.startsolid && t.fraction < 0.9`, so `Some(false)` covers BOTH a genuinely clear path AND a startsolid (embedded) bot — indistinguishable in one field. T17's smoke logged `wall_blocked=Some(false)` on a force-advance and it is impossible to tell from the log which it was. The `nav.rs:763` comment was corrected to say "clear OR embedded" (T17 commit); the FIELD itself still cannot split them. | Give `wall_blocked` a third state (e.g. an enum `Clear \| Embedded \| Blocked`, or log `t.startsolid` alongside), so "did not replan because clear" is separable from "did not replan because embedded — which force-advances forever" (the latter is T16-b's embedded-bot replan concern). Nice-to-have interpretability, not a correctness bug. Reviewer: hoodie |
 | T16-f | **The flat-wall branch fires during combat-strafe and now abandons the chase.** `main.rs:471` calls `nav.update(pos, cm)` every tick, including while chasing/strafing — the opposite of the two `q3` keep-warm sites T16 held at `None` because "an orbit timeout during strafing is a normal combat state" (`nav.rs:577-583`). T17's smoke saw 12 wall-replans with 2143 shots fired, so a fraction are combat-strafe timeouts; each sets `goal_abandoned` → `clear_target()` + Roam (`main.rs:477-480`), dropping a chase that may be perfectly normal. | Decide whether the wall branch should be gated on a non-combat state (so a strafing bot keeps its target), or whether dropping the chase on a wall-blocked waypoint is acceptable. This is a behaviour change T16 introduced, surfaced by T17's live smoke — a genuine T18–T26 candidate, not a nice-to-have. Reviewer: neckbeard |
 | T18-i | **`sample_presence`'s O(enemies × known) scan + per-enemy `String` clone.** Filed in T18's Deviations as "for T19/T20" — T19's scope was obituary parsing and T20 is `main.rs`-only, so neither picked it up. Fix shape (T18 review, corrected at T19 by hoodie): an O(1) `player_nodes.contains_key(&name)` first-seen check retiring the `known_names.iter().any` scan — **the `player_nodes` insert/update must still happen EVERY frame**: it is the staleness refresh (`on_print`'s TTL gate is `frame - last_frame > PLAYER_NODE_TTL`), so a guard that skips the insert silently breaks staleness while every test that doesn't advance `frame` stays green. The clone retirement is the separate half (move-not-clone where borrowable); `known_names` stays a `Vec` for observation order. | **No task T20–T26 touches `observed.rs`** — if still open at T27, land it as its own micro-commit (behaviour-neutral by construction, band-safe) or hand it to the human. Reviewer: hoodie |
+| T20-a | **Retire the dead `Worldview::detect_damage` + `prev_health`** (`perception.rs:131/467/473-516`): zero callers workspace-wide (grep-verified at T20), identical log strings to main.rs's blocks (including the hardcoded `error!(health = 0, ...)` main.rs inherited), `pub` in a lib so the zero-warning gate never flags it. After T20 there is exactly one live health-transition classifier (`health_event` in main.rs) + one dead copy inviting a fourth. | Its own micro-commit (dead-code removal in a lib is public-API surface; no task T21–T26 touches perception.rs's damage path). Reviewer: hoodie |
+| T20-b | **Phantom `Healed` on respawn after a death outside block 2's window.** `last_health` resets ONLY on level change; if the bot dies on a non-Active/intermission tick (block 2's unconditional `Some(0)` write never lands) and respawns in the same map, block 1's `prev > 0` filter sees the stale alive value and books `record_health_pickup(respawn − prev)`. Pre-existing; T20's `health_event` inherits it (documented in the enum doc). A one-line close exists (unconditional write in block 1) but it is a STATS behaviour change — both reviewers said do not fold it into a fix task. | File, don't fix (neckbeard MED, hoodie MUST-DECIDE). Needs a decision + its own measurement (pickup telemetry). |
+| T20-c | **`on_self_damage` takes no damage amount** — `record_damage` is a fixed bump, so the F22 fix makes danger bumps damage-blind AND more frequent (ten ticks of 3-damage chip heat a node ten times harder than one 30-damage rocket). Scales nav `cost_overlay` inputs. T20's band re-run (14/24, within noise of T17's 16/24) showed no regression; if a future band drops, this is the first suspect. | Touches `observed.rs`/`heatmap.rs` — per the T18-i hand-off note, file, don't do. Needs a bump-scaling design decision. Reviewer: hoodie |
+| T20-d | **F22 is not fully closed for damage taken during intermission or non-Active ticks**: block 1 logs them (it runs on every frame tick) but block 2 never runs, so the heatmap is not marked. Pre-existing and arguably correct — a frozen bot isn't "under fire". | Not a bug to fix; a scope note so nobody re-reports it as F22. Reviewer: neckbeard |
 
 ---
 
