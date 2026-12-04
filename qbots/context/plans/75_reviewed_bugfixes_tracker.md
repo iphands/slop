@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 48% complete (13/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
+- Status: 52% complete (14/27 tasks done: T1, T2, T3, T5, T6, T7, T8, T10, T11, T12, T13, T14, T15, T16. **T4 blocked** on the human's go-ahead; W1 closed on its `blocked` branch)
 - Start date: 2026-12-04
 - Plan: `context/plans/75_reviewed_bugfixes.md`
 - Source: the 2026-12-04 code review (local notes in gitignored `tmp/fixes_reviewed.md`; the plan
@@ -53,7 +53,7 @@
 | 13 | T13: `prev_waypoint` reset with the path (N5, F19) | `brain/src/nav.rs` | **done** | **four** stale sites, not one (the plan named one): `commit_path`, `smooth_with_cm` (both branches), `force_replan`, and the fell-off-ledge skip `:625` found in review. One `reanchor_prev()` helper. `smooth_with_cm` fixed but **untested** — see Deviations |
 | 14 | T14: Smoothing keeps non-walk edge ends (F44c) | `world/src/navgraph.rs` | **done** | The plan's snippet was **insufficient** — its `j > commit_idx + 1` guard leaves the one edge the destroying round never consults. Mutation B proves it (3 tests fail on the plan's version). 4 new tests, all fixture-sanity-asserted first. Gate **767/0**. |
 | 15 | T15: Edge blacklist under overlay, capped (F16) | `brain/src/nav.rs`, `world/src/navgraph.rs` | **done** | Two commits: `a32678e87` (the pure F16 fix + the cap, **zero heuristic change**) and `7dcbe77a3` (the blacklist reroute gains the z-penalty). Split on review so the behaviour change carries its own attribution. **Deviated from the plan's step 3: FIFO → LRU.** Gate 778/0, +11 tests, 7 mutations run. `path_excluding_edges` had **zero test coverage workspace-wide** — that is why F16 survived. See Deviations for the LRU argument, the two reviewer-caught regressions, and the mutation-I coverage gap. |
-| 16 | T16: `nav.update(pos, cm)` in main/q3/xon (N8) | `brains/{main.rs,q3/mod.rs,xon/mod.rs}` | pending | 5 call sites |
+| 16 | T16: `nav.update(pos, cm)` in main/q3/xon (N8) | `brains/{main.rs,q3/mod.rs,xon/mod.rs}`, `nav.rs`, `tests/steer.rs` | **done** | Fixed 3 traversal sites (main:471, q3:287, xon:228); HELD 2 q3 combat "keep-warm" sites with comments — a deviation from the plan's "all five", so its Verify grep does NOT go to zero. Added `update()` doc + `cm_loaded`/`wall_blocked` force-advance log for T17 interpretability. Gate 780/0, +2 tests; mutations M3/M5 caught, M2 (startsolid guard) untestable in half_space. See Deviations. |
 | 17 | T17: Band + 5-min fleet smoke after routing fixes | Evidence | pending | **live**; compare with T9 |
 | 18 | T18: Player names as `name\skin` (N7) | `brain/src/perception.rs` | pending | existing test pins an invented format |
 | 19 | T19: Obituaries — level, victim first, UTF-8 (F10) | `brain/src/observed.rs`, `client/src/conn.rs`, `qbots/src/main.rs` | pending | |
@@ -896,3 +896,51 @@ not the edge delta.
   `[0,1,3]` and is GREEN after. The fixture needs a **decoy node** to make the blacklist non-empty without
   changing the route, otherwise a reroute and a heuristic change are indistinguishable. Mutation D (delete
   `vpen`) now fails it, so the z-penalty — which had **no test anywhere in the workspace** — is finally pinned.
+- **2026-12-04, T16 — DEVIATION: two of five call sites HELD, so the plan's Verify grep does NOT go to zero.**
+  The plan asked to pass `cm` at all five `nav.update(pos, None)` sites and verify "grep prints nothing."
+  I fixed the three that traverse (`main:471`, `q3:287`, `xon:228`) and **held** the q3 BattleFight /
+  BattleRetreat "keep nav warm" sites with comments. Reason (neckbeard, verified not assumed): those two
+  are not traversing — the BattleFight comment says "keep nav warm … for an instant chase if LOS drops."
+  An orbit timeout while strafing an enemy inside ORBIT_RADIUS (48u) for ORBIT_FRAMES (2.5s) is a **normal
+  combat state**, not a stuck signal; enabling the wall check there blacklists nodes on false positives
+  and churns the blacklist mid-fight. The LOS-drop case they exist for is already covered: LOS drops →
+  FSM → BattleChase → `other =>` (`:985`) → `locomote(nav, cm, …)` (`:1004`), the fixed `:287` site. So
+  holding loses nothing. hoodie said "all five" on consistency grounds; neckbeard's correctness mechanism
+  wins. **The grep now prints two lines (`q3/mod.rs:978`, `:986`), each commented.** This is the deviation
+  to weigh first — it is why the plan's acceptance criterion was not met as written.
+- **2026-12-04, T16 — the stranding risk neckbeard raised (HIGH-1) was REFUTED by reading, not argument.**
+  Concern: the flat-wall branch blacklists the waypoint **node**; if that node is the **goal**, A* could
+  fail → empty path → replan every tick → the bot "stops and stares." Read `path_inner`: it returns on
+  `cur == goal` **before** computing `add_node(cur)`, and the blacklist is passed only as that closure —
+  so a blacklisted goal node is never penalised, `plan_path` still succeeds, and the stranding chain
+  cannot fire. That also means neckbeard's "blacklist the edge not the node" refinement is unnecessary
+  for safety here (filed separately as a nice-to-have, not a fix).
+- **2026-12-04, T16 — the half_space geometry was a trap, and the first test draft was silently wrong.**
+  For an axis-aligned plane the trace's fast path (`recursive_hull_check`) keys on `p[axis] - plane.dist`
+  and **ignores the normal's sign** (the normal only affects `clip_box_to_brush`'s extent push-out). So
+  `half_space([-1,0,0], -35)` makes solid = `x < -35`, NOT `x > 35` — my first draft put both bot and
+  node on the EMPTY side, the fast path routed the whole sweep to the empty leaf, and the trace was
+  silently unblocked (the wall branch never fired; the test failed its abandon assertion). The correct
+  shape: the fast path reaches the SOLID leaf only when the **node** is on the solid side
+  (`node.x < dist−16`) and the **bot** on the empty side (`bot.x > dist+16`), forcing `bot.x > node.x`
+  (the bot traces in −x) with a gap in (32,48) — WP_REACH_HORIZ floors it, ORBIT_RADIUS caps it. Final
+  geometry: bot x=90, node x=50, `half_space([1,0,0], 70)` → enterfrac ≈ 0.1. Both reviewers warned the
+  fixture was a trap; one of them was right about the mechanism, and the plan's own `wall_at_x50_model`
+  suggestion carries the same trap.
+- **2026-12-04, T16 — mutation M2 (delete the `!startsolid` guard) is unkillable with half_space, and
+  that is a fact about the fixture, not a gap to paper over.** `clip_box_to_brush` **returns without
+  setting fraction** when `!startout` (start inside solid), so a startsolid trace keeps `fraction = 1.0`
+  and `!startsolid && fraction < 0.9` is **equivalent** to `fraction < 0.9` for any single-brush model —
+  deleting the guard changes nothing observable. The guard is purely defensive for real multi-brush BSPs
+  (startsolid on brush A + clip on brush B can yield startsolid ∧ fraction<0.9). Testing it needs a BSP
+  fixture, so it is filed as a follow-up with the embedded-bot replan (neckbeard MED-4: an embedded bot
+  force-advances forever; a separate concern). M3 (threshold `<0.05`) and M5 (always-fire) ARE caught by
+  the positive / negative tests respectively.
+- **2026-12-04, T16 — the plan's line refs were stale again, and the call-site wiring stays untested (M1).**
+  Plan said `main.rs:461` (actually 471) and the flat-wall check at `nav.rs:642-668` (actually ~746 after
+  T15); the anchor wins over the number. Also: the steer tests drive `NavigationDriver` directly, so
+  reverting any of the three fixed call sites to `None` (mutation M1) is caught by **nothing** — the plan's
+  "compile-level check that no `update(pos, None)` remains" was the right idea, but a grep is a one-time
+  manual check, not a regression guard. The behavioural version (`StubNav.saw_cm` asserted in a `cm: Some`
+  brain test) is filed as a follow-up; no q3/xon/main test passes `cm: Some` today, so it needs new
+  scaffolding and was out of T16's scope.

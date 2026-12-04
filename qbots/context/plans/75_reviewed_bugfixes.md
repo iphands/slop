@@ -1139,6 +1139,27 @@ prints nothing; then `just all`.
 
 **Commit**: `task(T16): main/q3/xon replan around walled-off waypoints`
 
+> **Deviations + corrections (2026-12-04, found while implementing T16).** Recorded in the
+> tracker's Deviations; summarized here so the plan is honest about what actually shipped
+> (`ffe6571a2`). RULES.md's honesty rule applies to plan snippets and criteria, not just commits:
+> - **Two of the five sites were HELD, not fixed — so the Verify grep above does NOT hold.**
+>   `q3/mod.rs` BattleFight/BattleRetreat (the "keep nav warm" sites) keep passing `None`, with a
+>   comment saying why. They are not traversing a path; an orbit timeout while strafing an enemy
+>   inside ORBIT_RADIUS is a normal combat state, and the wall check would blacklist nodes on
+>   false positives mid-fight. The LOS-drop chase they exist for is already covered by `locomote`
+>   (the `:287` site, which IS fixed): LOS drops → FSM moves to BattleChase → `other =>` →
+>   `locomote(nav, cm, …)`. Two commented `None` sites therefore remain by design. (neckbeard.)
+> - **No per-site comment.** The "After" snippet's comment moved to `update()`'s own doc comment
+>   (which had none); five copies would drift independently, and after the fix the sites stop
+>   differing so there is nothing local to explain. (hoodie.)
+> - **Stale line refs.** `main.rs:461` is `:471`; the flat-wall check is at `nav.rs:~746`
+>   post-T15, not `:642-668`. The anchor (symbol) wins over the number.
+> - **Test.** Shipped in `tests/steer.rs` — positive (wall-blocked → abandon + clear) and
+>   negative (clear → force-advance, pinning the branch is conditional) — mirroring the existing
+>   force-advance test. The plan's "compile-level call-site check" became a filed follow-up
+>   (`StubNav.saw_cm`), not a test in this task; the steer tests drive `NavigationDriver`
+>   directly, so they prove the BRANCH, not the five call sites' wiring.
+
 ### T17: Movement band and fleet smoke after the routing fixes (live)
 
 **Files**: tracker Evidence only
@@ -1573,6 +1594,10 @@ Real, lower value, or needing a decision. Each was checked in the review.
 | T15-d | **After blacklisting a fall edge with a `skip_idx`, the bot resumes on the SAME path.** At `nav.rs:658-664` the skip target is taken from `current_path`, so the new blacklist is not re-queried until the next `plan_path` — and the skip target can re-approach the bad geometry from a *different* predecessor, which is exactly the case the edge blacklist was built to handle ("lets A\* still reach `dest` via other incoming edges"). | Pre-existing and out of T15's scope, but T15 is what makes the blacklist actually reach this code path. **T17 should watch for repeat-falls-with-skip specifically.** Reviewer: hoodie |
 | T15-e | **The cap's utilisation is invisible.** `:184-185` already logs `bl_edges`; extending it to log `edge_blacklist.len()` against `EDGE_BLACKLIST_MAX` (or an evicted count) would tell a T17 run showing repeat falls whether the cap was the binding constraint. | One field, saves a guessing session. Nice-to-have, not a correctness issue. Reviewer: hoodie |
 | T15-f | **A fell-off-ledge edge is a geometric fact about the MAP, not a per-bot one.** Two bots falling off the same staircase should share the knowledge, so the second avoids it on the first replan instead of the first fall. | **Needs a human decision, not a subagent's.** A process-wide shared structure breaks AGENTS.md's per-bot-isolation rule ("no shared mutable world state across bots — they cannot see each other except through server frames"). Marked out of scope for T15. Reviewer: hoodie |
+| T16-a | **The flat-wall condition is now duplicated.** T16 made the orbit-timeout check at `nav.rs:~746` live, but `blacklist_waypoint_if_blocked()` (`:870`, condition at `:902`) is a verbatim copy of the same hull sweep — same `cm.trace(…, HULL_MINS, HULL_MAXS, MASK_PLAYERSOLID)`, same `!t.startsolid && t.fraction < 0.9`, same blacklist push with `GIVEUP_BLACKLIST_MAX` eviction. Two copies of one rule drift the moment `0.9`, the hull or the mask is tuned in only one. | Extract a shared `fn hull_blocks(cm, from, to) -> bool` used by both, leaving the logging at each site (the messages describe different events). A pure refactor, but it touches two live paths, so its own commit. Reviewer: hoodie |
+| T16-b | **The `!startsolid` guard is untestable with `half_space`, and an embedded bot force-advances forever.** Mutation M2 (delete the guard) is unobservable in a single-brush model: `clip_box_to_brush` returns WITHOUT setting `fraction` when `!startout`, so a startsolid trace keeps `fraction=1.0` and the guard is redundant there. It only matters for a real multi-brush BSP. Separately (neckbeard MED-4): a bot genuinely embedded in geometry is startsolid every tick, so it never gets a wall replan — and `force_replan()` already exists on the trait. | Needs a BSP fixture (heavy) to test the guard, and a design decision for embedded-bot replan (`if t.startsolid { self.force_replan(); }` vs leaving it). Out of T16 scope; the guard is kept as-is (polarity is correct). Reviewer: neckbeard |
+| T16-c | **Call-site wiring is untested (mutation M1).** The steer tests drive `NavigationDriver` directly, so reverting any of the three fixed sites (`main:471`, `q3:287`, `xon:228`) to `None` is caught by NOTHING — the branch just goes dead for that brain again, which is the exact T16 bug. The plan's "grep prints nothing" is a one-time manual check, not a regression guard. | Add `pub saw_cm: bool` to `StubNav` (set in `update`) and assert in a brain test that a `cm: Some` tick sets it. No q3/xon/main test passes `cm: Some` today, so it needs new scaffolding. Cheap (a field + one test) but out of T16 scope. Reviewer: hoodie |
+| T16-d | **Edge-vs-node blacklist refinement (nice-to-have).** The flat-wall branch blacklists the waypoint NODE. Verified safe (a blacklisted GOAL is a no-op in `path_inner`), but for an INTERMEDIATE node, blacklisting the specific EDGE (`prev → wp`, the pattern the fell-off-ledge branch uses at `:714`) is more surgical — it lets A* still reach `wp` via other incoming edges instead of excluding the node outright. | Not a safety issue (HIGH-1 refuted), purely routing quality. Needs `prev_in_path` recomputed (it is scoped inside the `dz > LEDGE_DZ` block). Its own commit. Reviewer: neckbeard |
 
 ---
 

@@ -1839,3 +1839,26 @@ indistinguishable from appending a duplicate and popping the front, so the test 
 - qbots: crates/world/src/navgraph.rs (`path_inner`, `path_excluding_edges`, `path_weighted_excluding_edges`)
 - qbots: crates/brain/src/nav.rs (`plan_path`, `blacklist_edge`)
 - qbots: context/plans/75_reviewed_bugfixes.md (T15 + follow-ups T15-a…T15-f), commits `a32678e87`, `7dcbe77a3`
+
+# `half_space` collision fixtures: the normal's sign is ignored, and startsolid never sets fraction
+`CollisionModel::half_space(normal, dist)` looks like it orients the solid side by `normal`, but for an
+axis-aligned plane (`typ < 3`) the trace fast path (`recursive_hull_check`) keys purely on
+`p[axis] - plane.dist` and **ignores the normal's sign**: `half_space([-1,0,0], -35)` and
+`half_space([1,0,0], -35)` give the same solid region, `x < dist` (hull-adjusted — the solid LEAF is
+`x < dist−16`, empty is `x >= dist+16`). The normal only resurfaces in `clip_box_to_brush`, which pushes
+the plane out by `mins`/`maxs`. The trap: a test that wants "solid beyond x=35" and writes
+`half_space([-1,0,0], -35)` gets solid at `x < −35` instead — both endpoints land on the EMPTY side, the
+fast path routes the whole sweep to the empty leaf, and the trace silently reports no hit
+(`fraction=1.0`). To actually block a bot→node trace the fast path must reach the SOLID leaf, which
+needs the **node on the solid side** (`node.x < dist−16`) and the **bot on the empty side**
+(`bot.x > dist+16`), forcing `bot.x > node.x` (the bot traces in −x) inside the orbit window. Second
+gotcha: `clip_box_to_brush` **returns without setting `fraction`** when the start is inside solid
+(`!startout`), so a `startsolid` trace keeps `fraction=1.0`; a guard like `!t.startsolid && t.fraction
+< 0.9` is therefore **redundant in any single-brush model** and only meaningful for a real multi-brush
+BSP. Don't try to test such a guard with a `half_space` fixture — you will chase a mutation that cannot
+manifest (Plan 75 T16 mutation M2 slipped for exactly this reason).
+
+## Sources
+- qbots: crates/world/src/collision.rs (`half_space`, `recursive_hull_check`, `clip_box_to_brush`)
+- qbots: crates/brain/tests/steer.rs (T16 orbit-timeout wall test), crates/brain/src/nav.rs (flat-wall check)
+- qbots: context/plans/75_reviewed_bugfixes_tracker.md (T16 Deviations, 2026-12-04), commit `ffe6571a2`
