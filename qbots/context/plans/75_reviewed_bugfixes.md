@@ -79,7 +79,7 @@ as `modelindex=0, origin=[0,0,0]` on first sight and on every PVS re-entry. Play
 projectiles are not baselined in a useful way (they are created or moved after level start), so
 combat works. The repo already recorded the symptom twice without naming the cause:
 
-- `context/pitfalls.md:807-809` — movers "arrive with **modelindex=0** (our delta-decode drops it)"
+- `context/pitfalls.md` "func_train deck height" entry (then :807-809) — movers "arrive with **modelindex=0** (our delta-decode drops it)" (superseded 2026-12-05 by T4 — the clause is rewritten; movers DO carry modelindex)
 - `context/brain_notes.md:364-365` — "many **null `[0,0,0]` world entities**"
 
 No offline reproduction exists yet; T1 writes it as a red test first.
@@ -501,6 +501,19 @@ sends movers differently than the vendor source says — stop and record it; do 
 **Verify**: the log lines pasted into the tracker Evidence table; `just all`.
 
 **Commit**: `task(T4): live check — movers carry their modelindex; notes corrected`
+
+**Landed 2026-12-05** — ran on the human's go-ahead; parked q2dm3, 80 s, server restored + verified.
+**599 MOVER samples, three movers (ent 146/147/155 = mi 4/5/11 = `*3`/`*4`/`*10`), every one `mi > 0`
+with a resolved `*N` name — prediction confirmed, zero counterexamples.** Evidence rests on the
+positive side (the `nonzero` filter would have dropped pre-T1 `[0,0,0]` decodes; `*?(brush)` is the
+same predicate as `mi=0`, not a second confirmation). Notes corrected: pitfalls (a)/(b) rewritten
+with the measured deltas (x=0/z=9 constant, Y ping-pong [217,265] — the old ≈[0,Y,0]/0..384 predates
+T1, recorded as deltas, not "re-confirmed"); `main.rs` diagnostic comment corrected in place;
+brain_notes bullet appended to the 2026-12-05 section superseding the 2026-06-19 QUAD REACHED bullet
+(dated log not rewritten); `frame.rs` `Baselines` doc anchors re-pointed (it quoted both stale spots
+by line number). PVS-pad: re-read, **stands — not re-measured** (T1 client-side; PVS server-side).
+F44a resolved. W1 forward clause discharged. Full record: tracker T4 row + Evidence + Deviations.
+Plan stands at **26/27** — only the T9 gate-form remains, the human's.
 
 **Wave 1 exit gate**: `just all` green; T4 observed, or T4 marked `blocked` with the reason and
 the notes left untouched.
@@ -1559,6 +1572,7 @@ with the batch-count discrepancy its evidence surfaced (HEAD arm = 5 batches, no
 six baseline batches vs the artifacts' seven; SERIES corrected in place). T5-i gate hygiene
 seen-and-deferred (own micro-commit). Full record: tracker row 27 + Deviations. Plan stands at
 **25/27** — T4 blocked and T9's gate-form are the human's, so no `git mv` and no close.
+**(Superseded 2026-12-05: T4 ran on the human's go-ahead — see §T4 Landed; plan at 26/27, only the T9 gate-form remains.)**
 
 ---
 
@@ -1661,7 +1675,7 @@ Real, lower value, or needing a decision. Each was checked in the review.
 | N4 | Scenario runs plan unweighted; the fleet plans with the rim overlay | Changing it changes what the band measures — the human decides |
 | F14 | Ack `-1` when the held frame is `!valid` | Parity gap, no known trigger |
 | F12 | Reliable unhandled ops (centerprint, layout, inventory) cost one frame | 100 ms, no desync |
-| F44a | Match rides by inline-model `modelindex` | Wait for T4's observation |
+| F44a | Match rides by inline-model `modelindex` | **Resolved by T4 (2026-12-05)**: `mi > 0` + `*N` names are on the wire, but position-matching remains the anchor (the ride mechanism in production since Plan 35/43; x=0/z=9 constant under motion is consistent with a fixed model-relative offset) — switching is an engineering call, not forced |
 | N9 | Ctrl-C does not stop a staggering scenario batch | Operator annoyance |
 | N11 | Scenario credits Reached across a death/respawn | 0 cases in the current band *(audit)* |
 | N13 | `InfoString::set` lacks the vendor ASCII filter (`shared.c:1269-1297`) | Needs a name with a control byte |
@@ -1748,7 +1762,7 @@ Real, lower value, or needing a decision. Each was checked in the review.
       which is what makes the set discriminating. GREEN after: `just all` exit 0, **737 passed / 0 failed**.
       Tracker Evidence. Verified by test **name**, not by the plan's `health` filter (see the Verify
       revision above — that filter matches 8 unrelated tests).
-- [ ] T4: live log shows movers with `mi > 0`; `pitfalls.md` and the `main.rs` comment corrected — or `blocked` with the notes untouched
+- [x] T4: live log shows movers with `mi > 0` (599 samples, three movers, all `mi>0` with resolved `*N` names — 2026-12-05); `pitfalls.md` and the `main.rs` comment corrected (+ `frame.rs` anchors re-pointed, brain_notes bullet superseding the 2026-06-19 one)
 - [x] T5: `TimedOut` after a joined session retries; before any join it is still fleet-fatal in strict mode
       — `session_end_never_joined_strict_is_fatal`, `session_end_joined_timed_out_retries`, and the
       wiring test `session_end_marked_bot_is_not_classified_as_never_joined` which asserts **both**

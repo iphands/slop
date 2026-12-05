@@ -361,7 +361,7 @@ After extensive iteration on q2dm3's movers:
 board. The whole 60-iteration stall was caused by GUESSING the platform physics; one live capture
 (`QBOTS_OBSERVE_MOVERS=1 connect-one`) + ride telemetry exposed the real bugs in minutes:
 - `*10` deck is z216 (corner-level), NOT the bbox top z410 (it's a deck with tall rails).
-- Brush models stream with **modelindex=0** → match by position; and there are many **null
+- Brush models stream with **modelindex=0** → match by position [superseded 2026-12-05 (T4): movers DO carry modelindex — see the Plan 75 T4 bullet]; and there are many **null
   `[0,0,0]` world entities** that made `platform_present` fire constantly (false `train_here`).
 - Q2 trains PUSH riders → carry = **zero input** ("sit still", per the human who plays the map).
 - The nav advances off the ride edge mid-transit → must LOCK the ride active while boarded.
@@ -919,3 +919,17 @@ durable lessons live in `context/pitfalls.md` (the Plan 75 block at the tail).
   0.98 (SEVEN usable) — indistinguishable; T17 16/24; T20 14/24. All `spawn-to-*` harness bands
   with pinned goals: they do NOT cover brain-ladder changes, and the AGENTS.md gate-form
   re-proposal (plus its six-vs-seven baseline-batch discrepancy) awaits the human.
+- **Movers: the pre-committed prediction held with zero counterexamples (T4, last code
+  task).** 599 MOVER lines / 80 s on parked q2dm3: ent 146/147/155 = mi 4/5/11 = `*3`/`*4`/`*10`,
+  every one `mi > 0` with a resolved `*N` name — T1's baseline fix is right; the pitfalls
+  "modelindex=0" clause and the 2026-06-19 QUAD REACHED bullet in this file both described the
+  pre-T1 bug and now carry the correction (the dated bullet is superseded, not rewritten).
+  `*10`'s wire origin is a fixed model-relative offset (x=0, z=9 constant under Y motion; BSP mins
+  not consulted); the logged Y band [217,265] is the PVS-visible slice — 40/72-frame gaps between
+  logged lines reconstruct the full sweep ≈[1,385], consistent with the old note (pitfalls carries
+  the measurement); movers still classify
+  `EntityClass::Unknown` (no `*N` branch in `classify_model`, fallback at perception.rs:403), so
+  position-matching stays the anchor. Plan 74's PVS-pad conclusions: re-read, stand — NOT
+  re-measured (T1 was client-side delta decode; PVS filtering is server-side). The diagnostic
+  comment that asserted the dead bug as present tense is corrected in the same commit (pitfalls:
+  "A comment that states the bug as fact becomes a lie when the fix lands").

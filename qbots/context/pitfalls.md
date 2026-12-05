@@ -814,9 +814,30 @@ asking the human who plays the map:
      **TOP z≈410** and deleted the corner-level edge — also wrong.
 
 **Measured truth.** (a) `QBOTS_OBSERVE_MOVERS=1 connect-one` logs live `*N` movers: they arrive
-with **modelindex=0** (our delta-decode drops it) and `EntityClass::Unknown`, so match movers by
-POSITION (`corner - mins`), not modelindex. (b) `*10` wire origin ≈ `[0,Y,0]` (confirms
-`corner-mins`), Y oscillates 0..384 (corners t1 y−296 ↔ t2 y88). (c) model bbox z175..401 — but
+with **modelindex > 0** and resolve to their `*N` name (T4, 2026-12-05, parked q2dm3: 599 MOVER
+samples; ent 146/147/155 = mi 4/5/11 = `*3`/`*4`/`*10` — three moving brush entities sampled;
+the MOVER line carries no classname, so train vs plat vs door is not distinguished (*10 is the
+quad train). Doors unsampled). The load-bearing evidence is the POSITIVE `mi>0` + name + origin, not the absence of
+`mi=0`: pre-T1 default-decode zeroed `origin` too, and the diagnostic's `nonzero` filter drops
+those entities, so a quiet log was never evidence either way. The earlier "modelindex=0 (our
+delta-decode drops it)" described that pre-T1 bug — `EntityState::default` instead of spawn
+baselines zeroes *every* absent field (see the `Baselines` doc in `crates/q2proto/src/frame.rs`);
+fixed by T1 `e0fdaa3a0`. Movers still classify `EntityClass::Unknown` (`classify_model` has no
+`*N` branch → `unwrap_or(Unknown)`, perception.rs:403), and ride matching stays POSITION-based
+(`corner - mins`). (b) `*10` wire origin, measured 2026-12-05: **x=0, z=9 constant** across all
+117 logged samples — z=9 constant under Y motion ⇒ a fixed model-relative (min-corner) offset
+(the BSP mins were not consulted). Logged Y ping-pongs in **[217, 265]** at ±6/frame, but logged
+lines are separated by **40/72-frame PVS gaps**, and at every re-entry the logged dorigin implies
+an old_origin one step beyond the logged leg (271 after up-legs, 211 after down-legs — never
+logged as an origin), so the logged deltas do NOT chain and the 54/63 sign split cannot be
+converted to a displacement. Gap length at 6 u/frame reconstructs the reversals at ≈1 and ≈385
+(cycle 40+9+72+9 ≈ 130 frames ≈ two 384-u sweeps) — **consistent with the earlier record's
+"Y oscillates 0..384"** (its corner-relative parenthetical "corners t1 y−296 ↔ t2 y88" contradicted
+the old note's own absolute band and is not reconciled here): [217,265] is the PVS-visible slice
+of the full sweep, not a refutation of it. A path-corner dump from the BSP would settle the
+endpoints and the parenthetical permanently. The earlier
+record's z≈0 remains a delta this run does not explain (measured z=9 constant); it predates T1.
+(c) model bbox z175..401 — but
 that is a **DECK at z≈216 with TALL RAILS up to z410**, NOT a solid box. The human's route confirms:
 board the deck from the **z216 spawn ledge** at the FAR corner (t1), **sit still** (Q2 trains PUSH
 riders — zero input carries you; verified z holds at 216), then **jump off near the near corner onto
@@ -831,6 +852,8 @@ off near the quad") beats 60 guesses. (3) Verify ride physics by a live zero-inp
 tuning board/carry/dismount.
 ## Sources
 - qbots: world/src/build.rs (try_add_train two-height search), brain/src/ride.rs, brain/src/brains/runtester.rs
+- qbots: `crates/brain/src/perception.rs` (:399-403, :743-782 — `classify_model` has no `*N`
+  branch) — Plan 75 T4 live confirmation (T1 `e0fdaa3a0`; tracker Evidence T4 row), 2026-12-05
 
 # External-client bot "loses despite perfect aim": look at fire cadence, strafe period, and loadout
 When tuning `main` to beat `q3`-major in the deathmatch competition (Plan 45), several

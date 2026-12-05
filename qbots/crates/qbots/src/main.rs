@@ -1669,12 +1669,21 @@ pub(crate) async fn bot_task(
                             &mut motion,
                         );
 
-                        // T1 (diagnostic): with QBOTS_OBSERVE_MOVERS set, log MOVING non-player
-                        // entities each frame — their live wire origin + per-frame delta. Brush
-                        // models (func_train/plat/door) arrive with modelindex=0 (our delta-decode
-                        // drops it) but a moving non-zero origin, so we key on motion, not model.
-                        // Lets us MEASURE a func_train's actual wire origin/motion (vs the assumed
-                        // `corner - mins`) and, with the model bounds, its standable top. Read-only.
+                        // T1 diagnostic (T4-confirmed 2026-12-05): with QBOTS_OBSERVE_MOVERS set,
+                        // log a MOVER line for every entity whose wire origin moved and is
+                        // non-zero, each frame — live origin + per-frame delta. Not mover-specific
+                        // and not player-filtered (players drop out incidentally: the wire's
+                        // old_origin always equals origin for them); post-T1 the net catches
+                        // anything that moves. Brush models DO carry modelindex > 0 now (q2dm3
+                        // movers logged mi=4/5/11 = *3/*4/*10 — three moving brush entities
+                        // sampled; the line carries no classname, so train vs plat vs door is NOT
+                        // distinguished (*10 is the quad train); doors unsampled), but we still key
+                        // on motion deliberately: it also catches any mover whose modelindex is
+                        // missing for another reason, at the cost of a mover whose delta never
+                        // changes origin logging nothing. Lets us MEASURE a func_train's actual
+                        // wire origin/motion (vs the assumed `corner - mins`) and, with the logged
+                        // model name (→ model bounds), whether the bbox top is the deck at all (it
+                        // is not for q2dm3 `*10`). Read-only.
                         if observe_movers {
                             for e in &frame.entities {
                                 let moved = e.origin != e.old_origin;

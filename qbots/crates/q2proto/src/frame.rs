@@ -90,10 +90,11 @@ impl Default for FrameRing {
 /// *new* entity as a delta **from its baseline** (`sv_entities.c:108-113`:
 /// `(newnum < sv.numbaselines) ? &sv.baselines[newnum] : NULL`), so every field still
 /// equal to the baseline is left off the wire. Decoding such an entity from
-/// [`EntityState::default`] instead yields `modelindex = 0, origin = [0,0,0]` — the
-/// symptom recorded without its cause in `context/pitfalls.md:807-809` (movers "arrive
-/// with modelindex=0") and `context/brain_notes.md:364-365` ("many null `[0,0,0]` world
-/// entities").
+/// [`EntityState::default`] instead yields `modelindex = 0, origin = [0,0,0]` — the symptom
+/// recorded (then, without its cause) in `context/pitfalls.md` ("func_train deck height ≠
+/// brush bbox top") and `context/brain_notes.md` (2026-06-19, QUAD REACHED); the pitfalls
+/// entry now records the post-T1 truth (movers DO carry their modelindex), and the
+/// 2026-12-05 brain_notes section supersedes the 2026-06-19 bullet.
 ///
 /// A number with no stored baseline is therefore **not** an error: above
 /// `sv.numbaselines` the server itself passes `NULL` as the delta source
