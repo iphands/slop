@@ -1547,6 +1547,19 @@ tracker's Progress row + Deviations.
 
 **Commit**: `task(T27): Plan 75 findings in pitfalls and brain notes`
 
+**Landed 2026-12-05** — harvest commit (bookkeeping ships with it). 15 local pitfalls entries (the
+four named above + eleven harvested) + 3 upstream in `../context/pitfalls.md` (stale bins after
+clippy/test, EPIPE-on-head, the T3-g zero-match test filter) + the T7-c leaf-gate vendor-parity
+entry (path corrected to `common/collision.c:809/:549`). brain_notes: dated section, framing +
+thematic bullets, T18–T22 as pointers to their during-task entries. distilled: re-topicalized —
+new `## Nav-node Z, spacing, and cache invalidation`; pitch clamp → clc_move; delta/event/
+max_health → svc_frame; exit convention → Tooling; the CS_PLAYERSKINS bullet DROPPED as a duplicate
+of :185-193. The `CLAUDE.md`/AGENTS.md band edit was **proposed, not made** (root file) — together
+with the batch-count discrepancy its evidence surfaced (HEAD arm = 5 batches, not 8; AGENTS.md's
+six baseline batches vs the artifacts' seven; SERIES corrected in place). T5-i gate hygiene
+seen-and-deferred (own micro-commit). Full record: tracker row 27 + Deviations. Plan stands at
+**25/27** — T4 blocked and T9's gate-form are the human's, so no `git mv` and no close.
+
 ---
 
 ## Dependency matrix
@@ -1830,6 +1843,6 @@ Real, lower value, or needing a decision. Each was checked in the review.
 - [x] T24: scenario qport cannot overflow; LOW POWER at fewer than two thirds; `R` appears in a scenario log — wired + unit-proven (`8d90f78aa`); first REAL-log appearance pending, tracker T24-c
 - [x] T25: `--jobs 0` and `--spacing 0` are usage errors; a worker panic is a non-zero exit — live: exit 2 each (RED: panic 101 / timeout 124); panic→FAILURE unit-proven (exit-code matrix + scoped-join pin), no live injection seam
 - [x] T26: each tool exits non-zero with a message on the listed bad inputs — 16 live rejection runs, all exit 2 named and instant (REDs: 101/124/silent-0/exit-1); bsp_verify run outcomes stay 1, its usage exit moved to 2; gate 826/0
-- [ ] T27: pitfalls and brain notes on disk; `CLAUDE.md` change proposed, not made silently
+- [x] T27: pitfalls and brain notes on disk; `CLAUDE.md` change proposed, not made silently — 15 local + 3 upstream entries, brain_notes section, distilled re-topicalization on disk; the band edit is proposed in the final report + tracker (root file, human's call); plan at 25/27, no git mv
 - [ ] `just all` green before every commit (Rule A); one commit per task, none batched (Rule B)
 - [ ] Rule C: `git mv` plan + tracker to `completed/`; `SERIES.md` marked **done**

@@ -1280,3 +1280,64 @@ battery status with every run, and gate each phase on a cooldown.
 ## Sources
 - air/bench: `bench.sh` (sampler), `compare.py` (`onset`)
 
+# A green gate does not mean the binaries on disk are current — build before you replay
+
+**Problem.** After editing Rust bin targets, the verification gate (fmt + clippy + test) passed —
+but clippy and `cargo test` compile their own artifacts and do not necessarily relink the plain
+`target/debug/<bin>` binaries. A live replay against the stale binary then "confirmed" the OLD
+panic at OLD line numbers, making a landed fix look unfixed — or worse, validating a bug that was
+already fixed. Observed in qbots Plan 75 T26: five tool binaries edited, gate green, direct-path
+replay panicked at line numbers that no longer existed in the file; `cargo build -p <pkg> --bins`
+(0.4 s relink) made the behavior current.
+
+**How to avoid.** Run `cargo build -p <pkg> --bins` (or `cargo run`) before any live binary
+replay after editing bin code. Sanity-check panic line numbers against the CURRENT file — a
+traceback pointing at deleted code is the fingerprint of a stale binary. When a "RED" re-run
+disagrees with the code you just wrote, suspect the artifact before the fix.
+
+## Sources
+- qbots: Plan 75 T26 (`crates/tools/src/bin/*`, tracker T25/T26 evidence rows) — 2026-12-05
+
+# Piping a Rust CLI to `head` panics the PRODUCER on EPIPE — that exit 101 is not the tool's bug
+
+**Problem.** `some_tool ... | head -3` exited 101 with `failed printing to stdout: Broken pipe
+(os error 32)`: Rust's `println!` panics when the write end of the pipe is closed, and `head`
+exits after N lines. The same binary with output redirected to a file exited 0 — verified with a
+VALID input, proving it was the consumer's artifact, not the tool's. This burns verify cycles:
+the panic looks like the tool's bug. The second half of the story matters too — in qbots T26,
+chasing this phantom panic is what surfaced a REAL hang in the same input family (infinite
+bounds: `x += step` never passes `x1 = inf`, so the sample loop never terminates; NaN bounds
+print a silently empty map).
+
+**How to avoid.** Verify exit codes with a file redirect, or capture the producer's stderr
+separately from the consumer's pipeline. Treat "Broken pipe" panics as consumer artifacts. When
+a panic turns out to be an artifact, ask what else the same input family can do — the scare is a
+free fuzzing pass. Long-term fix for chatty tools: EPIPE-graceful stdout (filed as qbots T26-c,
+outstanding).
+
+## Sources
+- qbots: Plan 75 T26 (compgaps/navinspect piped to head; T26-c follow-up) — 2026-12-05
+
+# A `cargo test <filter>` that matches zero tests exits 0 — the count is the assertion
+
+**Problem.** Six qbots Plan 75 Verify lines named a test filter and an implied green: T2
+`carried`, T3 `health`, T5 `session_end`, T6 `jump`, T20 `health_event`, T24 `low_power`. Five
+matched ZERO tests when written; the sixth matched 8 UNRELATED ones. `cargo test` prints
+`0 passed` and still EXITS 0, so each was a false green — the workspace gate stayed green while
+the task's own test did not exist. The worst member, `fsm.rs`'s `low_health_triggers_flee`, was
+`assert_eq!(BehaviorState::Flee, BehaviorState::Flee)` under "For now, just verify the state
+exists" — a tautology counted as evidence.
+
+**How to avoid.** A Verify line is a NAMED TEST LIST plus an EXPECTED COUNT, never a bare filter:
+"fewer than N means a test was not written." The count is the assertion — a 0-match run exits 0.
+Name tests so the filter token is on the test NAME; a token that lives only in a doc comment
+matches nothing. Read the run output for the new test names; exit 0 is not evidence. And a test
+asserting a bound on the WRONG SIDE of the bug — or a value that satisfies the bound with the bug
+present — cannot fail: `pitch <= 15.001` against a −75.96° target passed with the clamp deleted;
+`pitch <= PITCH_CLAMP_DEG` against 2.52° was vacuous. Assert the value the geometry produces, or
+the failure the fix removes.
+
+## Sources
+- qbots: `context/plans/75_reviewed_bugfixes.md` (:562-580, :668-680), tracker (:85, :88),
+  `crates/brain/src/aim.rs` (:338-342, :385-388), `crates/brain/src/brains/q3/aim.rs`
+  (:224-226) — Plan 75 T27 harvest (the tracker's T3-g assignment) — 2026-12-05

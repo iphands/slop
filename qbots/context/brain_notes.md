@@ -878,3 +878,44 @@ mover surcharge), patrol of strong-weapon/armor pads (X3: kills 19 v 11), postur
 default. B10/B11: K/D 0.36 v 0.18, deaths 192 v 272. Lava is still about two thirds of deaths
 on q2dm3 for both arms (B11: jev 67 %, q3 66 %) — the next core lever (entry instrumentation, Plan 50 style). Details:
 `context/distilled/jev_lab.md` "Plan 74 arena".
+
+## 2026-12-05 — Plan 75: the reviewed-bugfix wave (T1–T26) — brain & perception changes
+
+A 27-task wave from a 2026-12-04 code review: perception was dead on arrival (obituary
+attribution never parsed the server's actual wire format), routing carried a stale-predecessor
+bug that silently reclassified every replan's first edge, lifecycle state leaked past death and
+map change, and the aim clamp was a ported gamecode artifact. All code tasks landed
+task-by-task with gates; the test count moved 781 → 826. This section is a pointer map — the
+durable lessons live in `context/pitfalls.md` (the Plan 75 block at the tail).
+
+- **Aim: the usercmd pitch IS the aim (T10–T12).** Real pitch to the ±89° server clamp
+  (`common/pmove.c:1260-1266`); the GL lob SUBTRACTS (Q2: negative-is-up); the ±15° clamp was
+  Eraser's BODY tilt, not aim. Dodge yields to traversal legs (a strafe on a moving train is a
+  fall); only rockets trigger the dodge jump — the threat kind now reaches the scorer.
+- **Routing: `prev_waypoint` follows the path it belongs to (T13–T17).** Reset with the path at
+  commit/replan (a stale predecessor made every replan's first edge read as Walk — a jump/ride/
+  swim leg silently became a walk); smoothing keeps both ends of non-Walk edges (an edge kind is
+  an instruction, not geometry); `nav.update(pos, cm)` at three traversal sites so a walled-off
+  waypoint triggers a replan (two q3 combat keep-warm sites deliberately held at `None`).
+  T17's SMOKE (not a movement result): 12 wall-replans over 11 distinct waypoints, 2143 shots,
+  0 panics/aborts.
+- **Lifecycle: reset at both boundaries (T22).** `TraversalExecutor::reset()` (full
+  `Self::default()`) + `ItemMemory` replacement wired from death AND map-change in all five
+  brain owners — the mechanism rules (audit owners by grep; and grep itself under-counts) live
+  in pitfalls. T22-e filed: the scenario harness calls NO event hooks, so resets never fire on
+  the measurement path (human decision).
+- **Perception/attribution: dead until T18 (T18–T20).** `CS_PLAYERSKINS` is `name\skin`, not an
+  infostring; the `svc_print` level is carried and attribution gated to PRINT_MEDIUM; health is
+  classified by a pure `health_event` ONCE per tick BEFORE the first write (the heatmap compared
+  after the same-tick write — every living-bot damage branch was dead). Lessons: the T18/T19/T20
+  pitfalls entries (name\skin; svc_print levels; two-comparisons-in-one-tick).
+- **Targets and marks (T21, T3).** Every exit path from a target (give-up, stall) records the
+  failure, because the picker's recency filter cannot see an unmarked failure and re-picks the
+  same unreachable pad forever; `on_map_change` clears target+marks. T3: a `match` arm with no
+  exit rule makes the state sticky (`Flee` had no fallthrough to Roam — reachable at full
+  health). Movement outcomes only — the band harness pins `goal_override`, so T3 is invisible
+  to it (pitfalls: "The movement harness cannot see brain changes").
+- **Band measurements under this wave:** T9 HEAD 12.60 ± 4.22 (FIVE batches) vs baseline 13.57 ±
+  0.98 (SEVEN usable) — indistinguishable; T17 16/24; T20 14/24. All `spawn-to-*` harness bands
+  with pinned goals: they do NOT cover brain-ladder changes, and the AGENTS.md gate-form
+  re-proposal (plus its six-vs-seven baseline-batch discrepancy) awaits the human.

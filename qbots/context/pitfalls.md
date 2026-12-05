@@ -878,6 +878,7 @@ Third: recovery must be gated OFF *before* it runs (it has side effects — `for
 `blacklist_waypoint`), so the executor exposes a cheap `gates()` the brain calls before recovery,
 separate from `apply()` which overrides movement after. Confirm zero `R` (recovery) recorder frames
 overlap `P`/`S`/`L` frames — that's the proof the gate holds.
+
 ## Sources
 - qbots: brain/src/traverse.rs (TraversalExecutor), brains/{runtester,main,q3}.rs (Plan 46)
 
@@ -2060,3 +2061,309 @@ here) — a golden that never exercises the new signal is weaker than one that d
 ## Sources
 - qbots: `crates/brain/src/brains/q3/mod.rs` (`q3_parity_golden`, `parity_trace`),
   `crates/brain/src/brains/q3/testdata/parity_200.txt` (Plan 75 T24/F8a, `8d90f78aa`)
+
+# Spawn baselines are the delta source for new entities — clear the table at level reset, and there is no early-out to add
+
+**Problem (qbots, Plan 75 T1/T2).** `svc_spawnbaseline` entities are the reference a
+delta-decoded NEW entity is built from. Two holes: (a) the table was not connection-owned — a
+reconnecting client decoded level N+1's spawns against level N's baselines; (b) an "optimization"
+that early-outs on `event == 0` is not vendor parity — the vendor's carry-through is
+`CL_DeltaEntity(newframe, oldnum, oldstate, /*bits=*/0)` (`cl_parse.c:427`, trailing loop
+`:528`), and `CL_ParseDelta` with `bits = 0` always takes `else { to->event = 0; }`
+(`cl_parse.c:272-279`): **it has no early-out**, so every carry-through zeroes the event.
+
+**Fix / How to avoid.** The client's `Conn` owns `baselines: Baselines` (`conn.rs:115`), cleared
+on `ServerData` (`:286`) AND in `reset_level_state` (`:463`) — the ServerData clear is the one
+that stops level N's baselines poisoning level N+1's frames. Codec tests must install their OWN
+baseline and decode against it (`frame.rs:373-388`); the empty-table control (`:422`) and the
+positive case are a PAIR — a test that hands the decoder an empty table proves nothing about the
+fix. When porting a delta path, diff it against the vendor line-for-line: a change in WHEN fields
+are written is a protocol change.
+
+## Sources
+- qbots: `crates/q2proto/src/frame.rs` (:197-201 carry-through comment), `crates/client/src/conn.rs`
+  (:112-115, :286, :463) — Plan 75 T1 `e0fdaa3a0`, T2 `a776f3040`
+- vendor: `client/cl_parse.c:272-279, :427, :528`
+
+# A node origin sits 24 u above the floor — origin-to-floor "drop" invents jump edges on flat ground
+
+**Problem (qbots, Plan 75 T6/Bug 3).** Nav nodes are sampled at `floor_z + 24.0`
+(`navgraph.rs:2016`; `HULL_MINS[2] == -24.0` at `:22`). The jump-edge test computed
+`drop = an[2] - floor_z` (node origin minus a down-trace's floor) and checked
+`STEP(18)..=MAX_FALL` — on level ground that drop IS 24, so the test passed and flat ground
+produced Jump edges. The plan's audit estimated 34,911 of q2dm1's 48,250 jump edges flat —
+**an estimate never confirmed and retracted mid-task: T8 measured 3424 post-fix, and no pre-T6
+counterpart exists** (tracker T8 row: "Both predicted numbers are wrong"). Do not quote the audit
+numbers as findings. The offset is also NOT uniform: swim nodes use `SWIM_HULL_MINS[2] == -12.0`
+(`:1755`), teleporter and lift nodes are other origin producers (`:1764-1765`), and hull-rest
+nodes sit above `floor_z + 24.0` by `HULL_REST_MAX` (`:2073-2080`) — "floor-to-floor" is a
+convention, and T6's water handling (skip water as launch point) leaves a named residual (T6-x,
+`:2974-2986`).
+
+**Fix / How to avoid.** Measure the drop floor-to-floor: `(an[2] + HULL_MINS[2]) - floor_z`
+(`:1816`). Any z comparison must NAME its reference plane — origin, floor, eye — because the
+offsets are invisible at the call site. And the cache bump is load-bearing for a reason: the
+fingerprint hashes INPUTS (BSP + `STEP`/`JUMP_SPACING`) but the cache serializes the algorithm's
+RESULT (`jump_triples`) — a v26 cache would load cleanly under v27 code with every spurious edge
+intact. Any change to what the algorithm COMPUTES must bump VERSION, not just the inputs.
+
+## Sources
+- qbots: `crates/world/src/navgraph.rs` (:22, :1755, :1816, :2016, :2073-2080, :2974-2986),
+  `crates/world/src/mapcache.rs` (VERSION) — Plan 75 T6 `79cb483dc` + `e7b862e94`, T7/T8,
+  tracker T6/T8 rows + Deviations
+
+# The usercmd pitch IS the aim — do not port a gamecode bot's body-tilt clamp
+
+**Problem (qbots, Plan 75 T10/Bug 5).** `aim.rs` and `brains/q3/aim.rs` clamped the usercmd's
+pitch to ±15°, ported from Eraser — where `s.angles` is the bot's BODY: Eraser clamps the model's
+tilt (`vendor/Quake2BotArchive/extracted/src/Eraser101_SRC_b/Eraser/src/bot_wpns.c:368-369`) and
+fires along the UNCLAMPED forward vector (`:364-365` normalize, `:380` fire). qbots is an
+external client: the usercmd's `angles[PITCH]` is the aim, so an enemy 23° up was shot at 15°.
+The GL lob had the opposite sign: Q2's convention is negative-is-up (`aim.rs:200`:
+`(-dir.z).atan2(…)`) and Eraser SUBTRACTS the lob (`bot_wpns.c:1045`); we added it — the grenade
+was aimed 15° DOWN at range.
+
+**Fix / How to avoid.** Send the true pitch; the server clamps the view itself
+(`MAX_VIEW_PITCH_DEG = 89`, `vendor/yquake2/src/common/pmove.c:1260-1266` — under `common/`;
+there is no `game/pmove.c`). Pre-T10 the clamps lived at `aim.rs:96` / `q3/aim.rs:166`; at HEAD
+they are `aim.rs:121` / `q3/aim.rs:174`. And the old tests could not have caught any of this:
+one asserted an UPPER bound against a lower-side bug and passed with the clamp deleted
+(`aim.rs:338-342`), one was vacuous (`q3/aim.rs:224-226`), one asserted the bug under a name
+describing the opposite (`aim.rs:385-406`) — see "A `cargo test <filter>` that matches zero
+tests exits 0". When porting from vendor bot C, identify what each angle field controls in ITS
+context (body vs view vs aim).
+
+## Sources
+- qbots: `crates/brain/src/aim.rs`, `crates/brain/src/brains/q3/aim.rs` — Plan 75 T10 `7a7c2995c`
+- vendor: Eraser `bot_wpns.c:364-369, :380, :1045` (archive path above — 22 copies exist under
+  `vendor/Quake2BotArchive/`, this is the one that matches); yquake2 `common/pmove.c:1260-1266`
+
+# `Ok` is not the only way a real session ends — mark state where it is ENTERED, not where the call returns
+
+**Problem (qbots, Plan 75 T5).** The supervisor's `had_session` was set only on connect's `Ok`
+path. A bot that reached `Active` and then got `ConnectionRefused` (server kick/restart mid-run)
+was classified "never joined" — and strict mode failed the WHOLE fleet on it. The deeper trap:
+`ConnState::Active` is set inside `on_recv`, so the packet that promotes the state marks nothing
+at the call site; a mark on the Ok side can never see it.
+
+**Fix / How to avoid.** Three mark sites behind one guarded `note_active` helper (`main.rs:920`,
+called at `:1199`/`:1208`/`:1363`) — mark lifecycle flags where the state is ENTERED (event
+handlers), not at the return of the operation that starts it; one helper keeps the sites
+grep-auditable. `joined: Arc<Mutex<HashSet>>` on `FleetStats`; `classify_session_end` is pure and
+carries a `SessionWhy` so the log answers "why wasn't this fatal?". Two deliberate residuals, or
+the next reader "fixes" them wrong: `SessionWhy::HadSession` means "the mark is what saved this
+bot" (reported only when `had_session` AND the join kind is in the fatal set — plan :602-614),
+and the `Ok(())` arm still sets `had_session = true` unconditionally, knowingly loose
+(plan :625-629).
+
+## Sources
+- qbots: `crates/qbots/src/main.rs` (:920, :1199, :1208, :1363), `supervisor.rs` (:425-426
+  guard-is-detector) — Plan 75 T5 `567675eeb` + `c4be3ad5d` + `df02df836`
+
+# `let _ = handle.join()` — a swallowed worker panic deletes results silently and exits 0
+
+**Problem (qbots, Plan 75 T25).** `generate-map-cache` joined its workers with
+`let _ = h.join()`. A panicking worker's remaining maps vanished from every count; the command
+printed a summary and exited 0 with a missing cache. The hole was wider than "--allow-failures
+masks it": `failed` is only bumped on COMPLETING paths, so even without the flag a panicking
+worker exited 0 — CI green, cache silently absent. (Honesty flag: the pre-fix behavior is
+inferred from the post-fix shape and proven by the exit-code matrix; no live panic was ever
+injected — the tracker says so in as many words.)
+
+**Fix / How to avoid.** Never discard a JoinHandle's Result in batch processing. Extract the
+payload at the join (`downcast_ref` String/&str); hoist the work chunks outside the scope so each
+worker's maps can be NAMED; make the accounting structures poison-resistant (`cache_lock` /
+`into_inner().unwrap_or_else(|e| e.into_inner())`) — the accounting must survive the panic it
+exists to report; a pure `cache_exit_code(ok, err, allow_failures, worker_panicked)` checks panic
+FIRST (a worker can die after its last map); `ok + err != maps.len()` is an `error!` tripwire for
+the whole class; and pin the load-bearing std semantics (an explicitly-joined ScopedJoinHandle
+consumes the panic; the scope does not re-panic) with a test.
+
+## Sources
+- qbots: `crates/qbots/src/main.rs` (`generate_map_cache`, `cache_exit_code`, `cache_lock`,
+  `scoped_join_consumes_worker_panic`) — Plan 75 T25 `67524be01`, tracker T25 row + Deviations
+
+# Silent fallbacks in tools lie: an unparseable argument that gets a default inspects the WRONG thing and says nothing
+
+**Problem (qbots, Plan 75 T26).** A family, in one commit: `gridscan`'s `filter_map(parse.ok())`
+turned `gridscan b q2dm1 abc` into a table header with zero rows and EXIT 0 — success with an
+empty table; `compgaps`' `unwrap_or(24.0)` put `--built` in the spacing slot and silently ran the
+built analysis at spacing 24; `navinspect`'s `QBOTS_SPACING` typo silently inspected the DEFAULT
+grid; cell/band/step `unwrap_or`s silently inspected the wrong geometry. And the worst one is a
+performance lie: a NaN radius disables compgaps' squared-distance filter entirely
+(`hd2 > NaN` is false for every pair), turning the gap scan into an O(n²) hull-trace storm with a
+wrong count.
+
+**Fix / How to avoid.** One rule: ABSENT → default is fine; PRESENT-but-unparseable-or-invalid →
+name the token (and its position), exit non-zero. Validate through a single source of truth
+(`world::validate_spacing`) so tools and library speak the same rejection sentence. Exit
+vocabulary that makes the rule actionable: **2 = "you called me wrong", 1 = "I ran and found
+something wrong"** — run outcomes stay 1 even where usage is 2. Audit CLIs by grepping
+`unwrap_or` / `filter_map(...ok())` near parse sites — every silent default is a future
+wrong-answer. (A family entry on purpose; the file licenses them — see the Plan 72/73 `jev`
+entry.)
+
+## Sources
+- qbots: `crates/tools/src/bin/{gridscan,compgaps,navinspect}.rs`, `crates/world/src/build.rs`
+  (`validate_spacing`) — Plan 75 T26 `0defdb751`, tracker T26 row + Deviations
+
+# A published count must be computed the way the loop counts — ceil() where the loop floors is a systematic lie
+
+**Problem (qbots, Plan 75 T26).** scan/watermap sample-count headers computed
+`ceil((x1-x0)/step) + 1`; the loop `while x <= x1 { x += step }` runs
+`floor((x1-x0)/step) + 1` times. Identical on exact multiples — the hand-check used 48/16,
+exact, and passed; systematically HIGH on non-clean divisions (span 24, step 16: the loop runs
+twice, the header said 3). The count exists to be TRUSTED about stride; over-stating in the
+common case defeats it.
+
+**Fix / How to avoid.** A diagnostic count published next to a loop must reuse the loop's formula
+(or be derived from the same expression). Verify by hand with a NON-exact division. And
+`saturating_add(1)` against the inf-bounds case: `INFINITY as usize` saturates to `usize::MAX`,
+and `+ 1` overflow-panics in debug builds — "no panics on bad input" includes the count
+arithmetic itself.
+
+## Sources
+- qbots: `crates/tools/src/bin/navinspect.rs` (SCAN/WATERMAP headers) — Plan 75 T26 verify-round
+  MED-2, `0defdb751`, tracker T26 Deviations
+
+# A single-batch threshold gate on a noisy process fires at its own baseline — count the batches before you quote a band
+
+**Problem (qbots, Plan 75 T9/T17/T20).** AGENTS.md gates movement on a single-batch count
+("`effective < 13/24` with 0 deferred is an investigation"). The measured band is a
+DISTRIBUTION: HEAD `34083a5e8` = FIVE batches (10, 19, 8, 14, 12 → 12.60 ± 4.22); the on-disk
+baseline arm = SEVEN usable n=24 batches (13, 14, 15, 13, 12, 14, 14 → 13.57 ± 0.98, plus two
+all-void and two partial batches). A process sitting AT baseline fails the "< 13" gate roughly
+45% of the time — the gate measures the server's mood, not the change. Three further traps from
+the same wave: (i) "8 clean batches" is the TOTAL across both arms (5 HEAD + 3 T8-gate) — quoting
+it for the HEAD arm doubles its apparent weight, the exact error this entry warns about; (ii)
+AGENTS.md's prose lists SIX baseline batches ("13, 14, 15, 13 … then 13, 14") while the tracker's
+artifacts give SEVEN ("…then 12, 14, 14") — a root file's stated baseline disagreed with its own
+evidence (surfaced to the human 2026-12-05, not silently edited); (iii) the prescribed "bisect T6
+against T7" could not answer its own question — it would split a 0.46-SE sum into two
+less-resolved halves. Not run; recorded instead of performed.
+
+**Fix / How to avoid.** Compare bands (mean ± spread over ≥5 independent batches under stated
+constants), never single-batch counts; quote which arm each number came from. A threshold gate on
+a high-variance process needs the variance first — keep an unchanged control in every run, or
+gate on a repeatable suite / principle + deterministic tests. Neighbours: "Combat A/B on single
+competition runs is noise", the arena-interleaving entry, and "a benchmark that prints a
+confident false number". The AGENTS.md gate-form re-proposal is a HUMAN decision (root file) —
+proposed, not made.
+
+## Sources
+- qbots: `context/plans/75_reviewed_bugfixes_tracker.md` (T8/T9 rows — batch numbers, proposal
+  status), AGENTS.md § Movement Testing (prose vs artifacts discrepancy) — Plan 75 T9/T17/T20
+
+# The movement harness cannot see brain changes — know which code path your instrument exercises
+
+**Problem (qbots, Plan 75 T3).** `scenario.rs` pins `goal_override` EVERY TICK for the
+`spawn-to-spawn`/`-weapon`/`-item` harnesses (`:757`) — the exact batch the `effective 13–15/24`
+band is defined on. `fsm_intent.nav_goal` has exactly ONE consumer (`brains/main.rs`), in the
+`else if` AFTER the `goal_override` branch — so T3's roam-ladder change was UNREACHABLE in the
+band measurement, not merely deprioritised. Anyone "measuring" an FSM/item-goal change with
+`spawn-to-*` would conclude it did nothing. Related, filed as T22-e: the harness calls NO brain
+event hooks — death/map-change resets never fire on that path.
+
+**Fix / How to avoid.** Before reading a number as evidence about a change, trace the change's
+code path through the instrument: is it reachable under the harness's pinned configuration? A
+negative band result from an instrument that cannot see the change is not evidence of no effect.
+State the instrument's coverage beside the number — the band measures spawn-to-spawn movement with
+pinned goals; brain-ladder changes are verified by unit tests and live-fleet observation instead.
+
+## Sources
+- qbots: `crates/qbots/src/scenario.rs` (:757), `crates/brain/src/brains/core.rs` (:56-59),
+  `brains/main.rs` (fsm_intent.nav_goal consumer) — Plan 75 tracker T3 Deviations, T22-e
+
+# Filter, do not re-weight: zeroed scores still win an argmax when everything is zero
+
+**Problem (qbots, Plan 75 T3).** The item pickers "disabled" unwanted candidates by zeroing their
+value — but `max_by` over an all-zero field returns the FIRST candidate, so a health-pad-only
+scene still returned `Some((_, ItemHealth))` and its test passed while the bug shipped.
+
+**Fix / How to avoid.** Exclude unwanted candidates with `.filter()` BEFORE the argmax; never
+express exclusion as a defaulted weight. And write the test that fails with the bug: a
+health-pad-only-at-full-health fixture, red-with-guards-off, pins the exclusion rather than the
+ranking.
+
+## Sources
+- qbots: `crates/brain/src/items.rs` (pickers), `health_pack_only_at_full_health_is_not_a_goal` —
+  Plan 75 T3 `ca4bb7041`, tracker T3 Deviations
+
+# When the plan's expected value is impossible, pin the ACTUAL ranking and name why — don't tune until green
+
+**Problem (qbots, Plan 75 T3).** The plan expected "health 60 → the health pack". Under the
+low-health ×2 multiplier, armor (base 4.0) outranks health (base 2.0) at EVERY health value —
+the expectation is arithmetically impossible, and the vendor gate it was ported from is
+`other->health >= other->max_health` (`game/g_items.c:835-848`), not `>= 100`.
+
+**Fix / How to avoid.** When a prescribed test cannot pass, do not tune fixtures/distances until
+it goes green — that "repairs" the test into a lie. Use fixtures where the expectation holds
+(health-only), and add a NAMED test pinning the actual invariant
+(`armor_outranks_health_at_every_health_value`) so the impossible expectation is on record with
+its reason. Also verify the plan's vendor cites: this one pointed at `server/g_items.c`, which
+does not exist.
+
+## Sources
+- qbots: `crates/brain/src/items.rs`, `armor_outranks_health_at_every_health_value` — Plan 75 T3
+  `ca4bb7041`, tracker T3 Deviations
+- vendor: `game/g_items.c:835-848`, `game/player/client.c:888`
+
+# A comment that states the bug as fact becomes a lie when the fix lands — and a quiet log is not evidence
+
+**Problem (qbots, Plan 75).** Two evidence-hygiene traps from the same wave. (a) `main.rs`
+carried a comment asserting "Brush models … arrive with modelindex=0 (our delta-decode drops it)"
+— the moment T1 landed, the comment was false while still being the first thing a reader saw; it
+had to be DELETED, not just corrected. (b) The observation log's filter (`moved && nonzero`) meant
+a STATIC mover never logged — a quiet log read as "modelindex still 0", but it was absence of
+evidence, not evidence.
+
+**Fix / How to avoid.** When a fix lands, grep for comments that ASSERT the bug as fact and
+delete or rewrite them in the same commit — a stale comment is a bug report about code that no
+longer exists. And when a log's absence is being read as a measurement, check the filter first:
+state what a quiet log does NOT prove beside every "the log shows…" claim.
+
+## Sources
+- qbots: `crates/qbots/src/main.rs` (modelindex comment), observation-log filter — Plan 75
+  tracker pre-T1/T4 Deviations, T1 `e0fdaa3a0`
+
+# A site count from a plan or a first grep is a floor, not a census
+
+**Problem (qbots, Plan 75).** The plan's own Files/After snippets under-counted edit sites four
+times in one wave: T2's carry-through needed TWO loops (not one), T3's health guard needed FOUR
+sites (the plan said three — `flee()` IS reachable at full health), T5 needed THREE mark sites
+(the first audits said two; `ConnState::Active` is set inside `on_recv`), T22 needed FIVE brain
+owners (zb2 and runtester found in review) and a 7-field executor reset (the plan's snippet
+showed 4). Two greps under-count on their own: `head`-truncated output (T22's "zb2 owns none"
+audit was a `head -8` grep) and generics — `impl<P: GoalPolicy + Send> Brain for` defeats a naive
+`impl Brain for` pattern (T24's real count was 7 impls / 8 construction sites, not 6/9).
+
+**Fix / How to avoid.** Treat every enumerated site list — the plan's, a reviewer's, your first
+grep's — as a floor. Re-derive the census at implementation time with an untruncated,
+generic-aware grep, and reconcile the count BEFORE editing (a missed site is a silent partial
+fix). Adjacent but distinct: "State owned by a long-lived executor self-perpetuates…" — that
+entry is memory-vs-grep; this one is the grep itself under-counting.
+
+## Sources
+- qbots: Plan 75 T2/T3/T5/T22/T24 tracker rows + Deviations; `crates/brain/src/brains/*`
+
+# The nav leaf gate is vendor parity, not a gap — do not "fix" it
+
+**Problem (qbots, Plan 75 T7-c).** `trace_to_leaf` returns before scanning brushes when the
+leaf's contents don't match the trace mask, and `point_contents` is leaf-only with no mask
+parameter. Both mirror the server exactly (`vendor/yquake2/src/common/collision.c:809` — the
+`if (!(leaf->contents & trace_contents)) return;` gate — and `CM_PointContents` at `:549`; note
+`common/`, not `server/`). Consequence: brush-level clip brushes are invisible to *either* mask
+unless the leaf carries the bit, and switching a mask at a `point_contents` site cannot change
+that. T7's census: 239/240 target brushes reachable, the one exception a single brush on
+`chaosctf_fury`.
+
+**Fix / How to avoid.** Do NOT "fix" the gate by dropping it: `CM_RecursiveHullCheck` applies
+the same gate against the same clipmask, so dropping it would make qbots *stricter than the
+server* — and parity is non-negotiable. When a mask-related surprise shows up at a
+`point_contents` site, check the leaf's contents bits first; the census number is map-dependent,
+not universal.
+
+## Sources
+- qbots: `crates/world/src/collision.rs` (`point_contents` :201, `trace_to_leaf` :453) —
+  Plan 75 T7-c, harvested at T27 per the plan's follow-up table
+- vendor: `common/collision.c:809, :549`

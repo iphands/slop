@@ -38,6 +38,10 @@ Reaches "test connected" / "test entered the game" on a real yquake2 server:
 - A connect `--addr` may be a **hostname** (`noir.lan`): resolve with
   `tokio::net::lookup_host`, not `SocketAddr::from_str` (which rejects hostnames). Pass
   the owned `String` into `lookup_host` to avoid a borrow-across-`await` error.
+- **Exit-code convention (Plan 75 T26)**: tools binaries — `2` = "you called me wrong" (usage:
+  bad/missing/unparseable args, named token + position), `1` = "I ran and found something wrong"
+  (run outcomes). EXCEPTION: the movement scenario harnesses keep their own codified `0`/`2`/`3`
+  (reached / capped / all-deferred) — do not apply the tools convention to them.
 
 ## svc_frame — perception (VERIFIED LIVE)
 - `svc_frame` body (`CL_ParseFrame`, cl_parse.c:739): `serverframe`(i32) `deltaframe`(i32)
@@ -74,6 +78,18 @@ Reaches "test connected" / "test entered the game" on a real yquake2 server:
     same-frame re-observation returns the same answer, cleared on level change). The original
     Q2 client never needs this: it lerps `centity.prev → current`, and uses `old_origin` only
     to seed `prev` when an entity (re)appears (cl_parse.c:343).
+- **`CL_DeltaEntity(…, 0)` has NO early-out** (Plan 75 T2): the vendor's carry-through passes
+  `bits = 0` (`cl_parse.c:427`, trailing loop `:528`) and `CL_ParseDelta` with `bits = 0` always
+  takes `else { to->event = 0; }` (`:272-279`) — every carry-through zeroes the event. The story
+  lives in pitfalls "Spawn baselines are the delta source…"; distilled carries the fact only.
+- **The vendor consumes `event` INSIDE the delta site**: a teleport event forces
+  `serverframe = -99` (no lerp) — `centity_t` bookkeeping qbots does not model, so any later
+  lerp/trail work must read `event` at the delta site, not from a stored frame.
+- **`max_health` is NOT wire-visible** (Plan 75 T3): no `STAT_*` for it; a successful pickup
+  clamps to it (`game/g_items.c:835-848` — gate is `>= other->max_health`, NOT `>= 100`;
+  default 100 at `game/player/client.c:888`, `Pickup_AncientHead` raises it with no deathmatch
+  guard). The only observable is "health stopped moving"; `perception::DEFAULT_MAX_HEALTH = 100`
+  is a documented proxy.
 
 ## clc_move — movement (VERIFIED LIVE)
 - Format (`CL_SendMove`, cl_input.c:786): `clc_move` op + checksum byte + serverframe ack
@@ -95,6 +111,9 @@ Reaches "test connected" / "test entered the game" on a real yquake2 server:
   move; a lost header-only packet makes the server replay the filler slot as a real cmd). Until
   then ack reliables immediately — the handshake pull needs it, and `ConnState::Active` is
   entered on `svc_serverdata`, NOT on the first frame (see pitfalls).
+- **Aim pitch is sent true; the server clamps the view** (Plan 75 T10): `MAX_VIEW_PITCH_DEG = 89`
+  at `common/pmove.c:1260-1266` (clamps to 89 / 271≡−89). A client-side clamp is a gamecode-bot
+  BODY-tilt artifact, not wire semantics — see pitfalls "The usercmd pitch IS the aim".
 
 ## Ping = reply phase + RTT, not RTT (Plan 57, VERIFIED LIVE)
 The scoreboard ping is **not** network RTT. `SV_CalcPings` (`server/sv_main.c:131-164`)
@@ -368,3 +387,24 @@ kept as the safety net for the next custom map.
 **Live-run gotcha**: `spawn-to-point --map X` skips the server-map preflight match — if the
 server rotates mid-session the bot drives map-X routes on the wrong geometry and wedges at
 nonsense coordinates. Check `qbots status` before interpreting a bad run.
+
+## Nav-node Z, spacing, and cache invalidation (Plan 75, VERIFIED)
+
+- **A nav-node origin sits at `floor_z + 24.0`** (`navgraph.rs:2016`; `HULL_MINS[2] == -24.0`) —
+  it is NOT a floor height. Every z comparison must name its reference plane (origin / floor /
+  eye): the jump-edge drop is measured floor-to-floor as `(an[2] + HULL_MINS[2]) - floor_z`
+  (T6). The offset is not uniform: swim nodes `SWIM_HULL_MINS[2] == -12.0`; teleporter
+  (`tr.endpos[2] + 24.0`) and lift (`add_lift`) nodes are other origin producers; hull-rest
+  nodes sit above by `HULL_REST_MAX`. Story: pitfalls "A node origin sits 24 u above the floor".
+- **`world::validate_spacing` is the single source of truth for spacing rejection** (T25):
+  three-way (NaN / infinite / below-min — `!(v >= MIN)` alone lets +inf through), `MIN_SPACING =
+  4.0` (cell-count math: 1.0 on an 8k map ≈ 64M columns ≈ 1 GB). CLI parsers, library guards,
+  and the tools binaries all route through it so every door speaks the same sentence. Same
+  shape as the "safety fixes must land in BOTH nav builders" / "hand-rolled duplicate lost a
+  heuristic term" pitfalls.
+- **Cache invalidation is a RESULT rule, not an input rule**: the mapcache fingerprint hashes
+  INPUTS (BSP + `STEP`/`JUMP_SPACING`/etc.) but the cache serializes the algorithm's RESULT
+  (`jump_triples`, node positions…). A v26 cache loads cleanly under v27 code with every spurious
+  edge intact — any change to what the algorithm COMPUTES must bump `VERSION` (v27: jump drop
+  floor-to-floor; v28: `MASK_PLAYERSOLID` movement traces), and regeneration must be re-measured
+  per map, not assumed from the version delta.
