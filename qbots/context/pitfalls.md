@@ -2259,9 +2259,11 @@ all-void and two partial batches). A process sitting AT baseline fails the "< 13
 45% of the time — the gate measures the server's mood, not the change. Three further traps from
 the same wave: (i) "8 clean batches" is the TOTAL across both arms (5 HEAD + 3 T8-gate) — quoting
 it for the HEAD arm doubles its apparent weight, the exact error this entry warns about; (ii)
-AGENTS.md's prose lists SIX baseline batches ("13, 14, 15, 13 … then 13, 14") while the tracker's
+AGENTS.md's prose listed SIX baseline batches ("13, 14, 15, 13 … then 13, 14") while the tracker's
 artifacts give SEVEN ("…then 12, 14, 14") — a root file's stated baseline disagreed with its own
-evidence (surfaced to the human 2026-12-05, not silently edited); (iii) the prescribed "bisect T6
+evidence (surfaced to the human 2026-12-05 and corrected on their instruction the same day —
+seven batches, the 12–15 band, window + exclusions in the prose; the gate-form re-proposal
+remains the human's); (iii) the prescribed "bisect T6
 against T7" could not answer its own question — it would split a 0.46-SE sum into two
 less-resolved halves. Not run; recorded instead of performed.
 
@@ -2280,8 +2282,9 @@ proposed, not made.
 # The movement harness cannot see brain changes — know which code path your instrument exercises
 
 **Problem (qbots, Plan 75 T3).** `scenario.rs` pins `goal_override` EVERY TICK for the
-`spawn-to-spawn`/`-weapon`/`-item` harnesses (`:757`) — the exact batch the `effective 13–15/24`
-band is defined on. `fsm_intent.nav_goal` has exactly ONE consumer (`brains/main.rs`), in the
+`spawn-to-spawn`/`-weapon`/`-item` harnesses (`:757`) — the exact batch the `effective 12–15/24`
+band is defined on (the band read 13–15 when this entry was written; AGENTS.md corrected
+2026-12-05, decision #2). `fsm_intent.nav_goal` has exactly ONE consumer (`brains/main.rs`), in the
 `else if` AFTER the `goal_override` branch — so T3's roam-ladder change was UNREACHABLE in the
 band measurement, not merely deprioritised. Anyone "measuring" an FSM/item-goal change with
 `spawn-to-*` would conclude it did nothing. Related, filed as T22-e: the harness calls NO brain

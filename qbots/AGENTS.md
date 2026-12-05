@@ -367,12 +367,15 @@ cargo run -p qbots -- spawn-to-weapon railgun --instance 1 --map q2dm3
   — its "Recognising a voided run from the numbers alone" table is the fallback for
   pre-verdict archives and for when a tag itself looks wrong.
 
-The **baseline** for regression comparison is `effective 13–15/24` on a parked q2dm1
-(measured 2026-09-12 across six *independent* full 24-bot batches — 13, 14, 15, 13 at
+The **baseline** for regression comparison is `effective 12–15/24` on a parked q2dm1
+(measured 2026-09-12 across seven *independent* full 24-bot batches — 13, 14, 15, 13 at
 14:07–15:43 UTC after the cmd-window and wire-velocity commits `d72095ba5`/`a471a2450`, then
-13, 14 on `8d8645f24` after the ack-path and velocity-tracker commits — so the band is
-run-to-run variance, not an average), stated in the tool's own units: compare `effective
-R/C`, deferred runs excluded. Read it as a gate, not a vibe: **`effective < 13/24` with 0
+12, 14, 14 on `8d8645f24` after the ack-path and velocity-tracker commits — so the band is
+run-to-run variance, not an average; all seven sit inside one 14:07–17:55 UTC afternoon
+window, so the observed spread is within-window rather than a population sd, and two
+all-`distance=0` VOID batches (05:41Z, 05:44Z) plus two partials (n=2, n=14) from the same
+day are excluded), stated in the tool's own units: compare `effective R/C`, deferred runs
+excluded. Read it as a gate, not a vibe: **`effective < 13/24` with 0
 deferred is an investigation**; `effective >= 16/24` is an improvement; and if the effective
 denominator is itself below ~16 the batch is LOW POWER (the tool warns) and is not comparable
 at all — fix the server conditions before believing any number.
@@ -385,7 +388,10 @@ at all — fix the server conditions before believing any number.
 > longer duplicated in the READMEs. The dated handoffs that still assert the retired `24/24`
 > gate — `context/nav_state_2026-06-18.md`, `context/navmesh_spike_2026-06-18.md` and
 > `context/map_errors.notes.log.md` — are left unedited on purpose: they record what was true
-> when written. Treat this section as what supersedes them.
+> when written. Treat this section as what supersedes them. The single-batch **`<13`** gate is a
+> reform proposal pending the human (Plan 75 T9/T27; see the single-batch-threshold-gate entry in
+> `context/pitfalls.md`) — measured against the baseline's own spread it fires ~45% of the time on
+> a process sitting AT baseline.
 
 Do NOT compare against the Baseline table in
 `context/plans/completed/10_movement_test_harness_tracker.md`: it is two single-run

@@ -1569,7 +1569,8 @@ new `## Nav-node Z, spacing, and cache invalidation`; pitch clamp → clc_move; 
 max_health → svc_frame; exit convention → Tooling; the CS_PLAYERSKINS bullet DROPPED as a duplicate
 of :185-193. The `CLAUDE.md`/AGENTS.md band edit was **proposed, not made** (root file) — together
 with the batch-count discrepancy its evidence surfaced (HEAD arm = 5 batches, not 8; AGENTS.md's
-six baseline batches vs the artifacts' seven; SERIES corrected in place). T5-i gate hygiene
+six baseline batches vs the artifacts' seven; SERIES corrected in place; AGENTS.md's baseline
+paragraph itself corrected on the human's instruction 2026-12-05 — seven batches, 12–15 band). T5-i gate hygiene
 seen-and-deferred (own micro-commit). Full record: tracker row 27 + Deviations. Plan stands at
 **25/27** — T4 blocked and T9's gate-form are the human's, so no `git mv` and no close.
 **(Superseded 2026-12-05: T4 ran on the human's go-ahead — see §T4 Landed; plan at 26/27, only the T9 gate-form remains.)**

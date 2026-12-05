@@ -1349,9 +1349,10 @@ not the edge delta.
   audit figures are RETRACTED (tracker: "Both predicted numbers are wrong"; T8 measured 3424
   post-fix, no pre-T6 counterpart) — the entry labels them never-confirmed estimates; "8 clean
   batches" is the TOTAL across both arms (HEAD = 5: 10,19,8,14,12 → 12.60 ± 4.22; baseline = 7
-  usable: 13,14,15,13,12,14,14 → 13.57 ± 0.98) and AGENTS.md's prose lists SIX baseline batches
+  usable: 13,14,15,13,12,14,14 → 13.57 ± 0.98) and AGENTS.md's prose listed SIX baseline batches
   where the artifacts give SEVEN — surfaced to the human, not silently edited (SERIES corrected in
-  place); the four pre-T10 Rust cites were replaced with HEAD-current ones and the vendor paths
+  place; AGENTS.md itself corrected 2026-12-05 on the human's instruction — decision #2, see the
+  Deviations entry at the tail); the four pre-T10 Rust cites were replaced with HEAD-current ones and the vendor paths
   corrected (`common/pmove.c`, the Eraser archive path — 22 copies exist); the swallowed-join
   entry carries the honesty flag (unit-proven, no live panic injected).
   (4) **hoodie's dedup caught a real one**: the CS_PLAYERSKINS `name\skin` bullet drafted for
@@ -1422,3 +1423,18 @@ not the edge delta.
   clause discharged by bracketed append (not rewrite); SERIES both places 26/27 + the arena-server
   line now reads q2dm3 (post-T4, timelimit 900, rotation on); plan :1560 T27 Landed note carries a
   superseding parenthetical.
+- **2026-12-05, decision #2 (human-approved) — AGENTS.md baseline paragraph corrected.** The six-vs-seven
+  discrepancy surfaced at T27 item (3) above was ruled on by the human: the prose now reads SEVEN usable
+  batches (13, 14, 15, 13, 12, 14, 14), the artifacts-confirmed **12–15** band (the floor moved 13→12
+  because the seventh batch is 12), the 14:07–17:55Z within-window clause (the retraction's point: the
+  0.98 sd is a within-window spread, not a population sd — stated without the dangling number), and the
+  exclusions in the tracker's own vocabulary (two all-`distance=0` VOID batches 05:41Z/05:44Z + two
+  partials n=2/n=14 — NOT AGENTS.md's :360-364 "void" = all-deferred sense). One pointer clause added to
+  the blockquote: the single-batch `<13` gate is a reform proposal pending the human (decision #1) — the
+  gate sentences themselves are byte-untouched. Ripples in the same commit (present-tense carriers):
+  pitfalls E10 clause, pitfalls E12 band cite (living doc; the entry was written when the band read
+  13–15), T27 Deviations item (3), SERIES plan-75 note, plan T27 Landed parenthetical. LEFT as dated
+  history per the 24/24 precedent: tracker :283 + :64 band cites, plan :1641 risk register, the T9
+  Evidence row's quote of the old prose (historical — it says what the prose SAID at reconstruction
+  time, not a live discrepancy), completed/72 tracker. No code ripple: nothing hardcodes the band
+  (`main.rs` points at the section by reference; LOW_POWER is denominator-based).
