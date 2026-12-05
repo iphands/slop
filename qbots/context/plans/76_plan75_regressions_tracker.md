@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 0% complete (0/5 tasks done)
+- Status: 20% complete (1/5 tasks done: T1)
 - Start date: 2026-12-04
 - Plan: `context/plans/76_plan75_regressions.md`
 - Map cache: v28 at plan start → v29 (T1)
@@ -20,7 +20,7 @@
 
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
-| 1 | T1: either-direction flat sweep, exit scans, headroom, directed test, cache v29 | `world/src/{navgraph,build,mapcache}.rs`, `navmesh/heightfield.rs` | in-progress | |
+| 1 | T1: either-direction flat sweep, exit scans, headroom, directed test, cache v29 | `world/src/{navgraph,build,mapcache}.rs`, `navmesh/heightfield.rs`, `world/tests/spawn_reach.rs` | **done** | `flat_hull_clear` (reverse sweep only when the forward one did not start in solid); both column exit scans back to `MASK_SOLID`; heightfield headroom retries from `STEP` above the floor; `directed_spawn_reach` + `tests/spawn_reach.rs` (q2dm5 0, q2dm4 0, q2dm3 ≤ 16). **Red first:** with the reverse sweep stubbed out the test reports q2dm5 36/72 (min reach 4) and q2dm3 33/42 (min reach 123); q2dm4 passes on the exit-scan revert alone. No synthetic fixture: the asymmetry needs real brush geometry, so the regression test is pak-backed (skips without the pak). Gate 829/0 on rustc 1.100.1. v29 regenerated, 8/8. |
 | 2 | T2: `sg` hands the leg to A\* when the mesh has no route | `brain/src/hybrid/segment.rs` | pending | |
 | 3 | T3: item-avoid list for pickers + FSM pickup rule | `brain/src/{items,fsm}.rs`, brains | pending | |
 | 4 | T4: megahealth rot is not damage | `qbots/src/main.rs` | pending | |
@@ -38,6 +38,28 @@
 - **Navmesh spawn→item routes with no path** (fleet build parameters, v28 tree): q2dm1
   272/830, q2dm2 407/476, q2dm3 201/364, q2dm4 406/891, q2dm5 363/657, q2dm6 387/488,
   q2dm7 65/174, q2dm8 42/504.
+
+### T1 — after (v29, 2026-12-04)
+
+Directed spawn→spawn pairs with no A\* route (fresh generate; the v29 caches match):
+q2dm1 0/90, q2dm2 0/42, q2dm3 16/42, q2dm4 0/110, q2dm5 0/72, q2dm6 0/56, q2dm7 8/30,
+q2dm8 0/30. One-way edges now equal the jump-edge count on every map but q2dm1/q2dm4 (the
+remainder are ride/teleport edges), i.e. no stray one-way walk edges are left.
+
+`just mapcache` ROW table: q2dm1 nodes 14602 jump 3426; q2dm2 9205 / 538; q2dm3 6297 / 2500;
+q2dm4 23253 / 4266; q2dm5 15009 / 1488; q2dm6 11308 / 5220; q2dm7 6442 / 569; q2dm8 16274 /
+3529; `in_largest == total_spawns` on all eight (that column is the UNDIRECTED measure).
+
+A\* spawn→item pairs with no route (nearest-node snap), v28 → v29: q2dm2 7 → 0, q2dm3 229 →
+105, q2dm4 334 → 44, q2dm5 305 → 9, q2dm6 8 → 8, q2dm1 90 → 90, q2dm7 36 → 36, q2dm8 60 → 48.
+
+### Head-to-head r2 (pre-fix, the human's roster shape)
+
+q2dm3, 10 min, 2 bots per group, one match, pre-75 vs HEAD (v28): main/nm 15 K / 39 D / 21 env
+vs 26 / 45 / 24; main/sg 25 / 48 / 29 vs 26 / 60 / 40; q3-cam/nm 10 / 33 / 23 vs 7 / 36 / 22;
+q3-cam/sg 11 / 43 / 23 vs 11 / 47 / 23. Kills are within noise; about half of all deaths are
+lava in both builds. Main-brain ticks with no pursue point at t=462 s: nm 3749 vs 5364,
+sg 2911 vs 4656 (of ~9,240 bot-ticks each).
 
 ## Deviations
 

@@ -256,10 +256,16 @@ fn column_floors(cm: &CollisionModel, x: f32, y: f32, bounds: ([f32; 3], [f32; 3
 
         let floor_z = down.endpos[2];
         let oz = floor_z + 24.0; // player origin sits 24u above the floor (hull mins.z = -24)
-        let head_bot = [x, y, floor_z + 2.0];
         let head_top = [x, y, floor_z + PLAYER_HEIGHT];
-        let up = cm.trace(&head_bot, &head_top, &zero, &zero, MASK_PLAYERSOLID);
-        let headroom = up.fraction >= 1.0 && !up.startsolid;
+        let headroom = headroom_clear(cm, [x, y, floor_z + 2.0], head_top)
+            // Plan 76 T1: the floor above was located with `MASK_SOLID`, so a player-clip
+            // slab resting ON it puts the probe's start inside the slab and reads
+            // `startsolid` — yet a slab no taller than `STEP` is just an invisible step the
+            // player walks onto (q2dm4 has 386 such cells: strips at z=648 and z=448, a
+            // threshold at z=256). Retry from one step up; a clip VOLUME (a capped rooftop)
+            // is still solid there and still drops the cell. The A* generator gets the same
+            // result from `hull_rest_z`; the heightfield has no such fallback.
+            || headroom_clear(cm, [x, y, floor_z + STEP + 2.0], head_top);
         // NB: no horizontal hull-fit erosion here — at any grid spacing it severs Q2 doorways
         // (a 32u door's only hull-fit point is its exact center, which no cell samples), so the
         // mesh fragments. Recast-style distance-field erosion (keep cells whose distance-to-
@@ -279,7 +285,12 @@ fn column_floors(cm: &CollisionModel, x: f32, y: f32, bounds: ([f32; 3], [f32; 3
         let mut exit_z = floor_z - 8.0;
         let mut found_next = false;
         while exit_z > floor_min_z {
-            if cm.point_contents(&[x, y, exit_z]) & MASK_PLAYERSOLID == 0 {
+            // `MASK_SOLID`, deliberately (Plan 76 T1 reverts Plan 75 T7 here):
+            // `point_contents` answers for the whole LEAF, and a leaf carries `PLAYERCLIP`
+            // from any detail clip brush inside it, filled or not. Scanning with the player
+            // mask walked straight past open cavities whose floor is perfectly standable.
+            // The headroom probe above is the brush-accurate player-clip test.
+            if cm.point_contents(&[x, y, exit_z]) & MASK_SOLID == 0 {
                 probe_z = exit_z;
                 found_next = true;
                 break;
@@ -292,6 +303,14 @@ fn column_floors(cm: &CollisionModel, x: f32, y: f32, bounds: ([f32; 3], [f32; 3
     }
 
     out
+}
+
+/// Point trace `bot → top` under the player mask: true when nothing a player collides with
+/// is in the way and the probe did not start inside it.
+fn headroom_clear(cm: &CollisionModel, bot: [f32; 3], top: [f32; 3]) -> bool {
+    let zero = [0.0f32; 3];
+    let up = cm.trace(&bot, &top, &zero, &zero, MASK_PLAYERSOLID);
+    up.fraction >= 1.0 && !up.startsolid
 }
 
 #[cfg(test)]

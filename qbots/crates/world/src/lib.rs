@@ -19,8 +19,9 @@ pub use bsp::{
     SpawnPoint, NUM_LUMPS,
 };
 pub use build::{
-    cached_map_nav, check_spawn_connectivity, generate_map_nav, spacing_subdir, validate_spacing,
-    MapNavBuild, GRID_SPACING, JUMP_SPACING, MIN_SPACING,
+    cached_map_nav, check_spawn_connectivity, directed_spawn_reach, generate_map_nav,
+    spacing_subdir, validate_spacing, MapNavBuild, SpawnReach, GRID_SPACING, JUMP_SPACING,
+    MIN_SPACING,
 };
 pub use collision::{
     water_channel_world, CollisionModel, Trace, CONTENTS_LAVA, CONTENTS_MONSTER,

@@ -871,6 +871,69 @@ fn try_add_vertical_door(
     ))
 }
 
+/// What each DM spawn can actually reach, following edges in their stored direction — the
+/// only direction A\* will traverse them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnReach {
+    /// Ordered spawn pairs `(a, b)`, `a != b`, with no directed route from `a` to `b`.
+    pub unreachable_pairs: usize,
+    /// All ordered spawn pairs: `n * (n - 1)`.
+    pub total_pairs: usize,
+    /// The smallest number of nodes any one spawn can reach (itself included).
+    pub min_nodes_reached: usize,
+}
+
+/// Directed spawn reachability (Plan 76 T1).
+///
+/// [`check_spawn_connectivity`] groups nodes over the **undirected** view of the graph, so it
+/// answers "is there an edge chain, ignoring direction". A\* does not ignore direction. A
+/// spawn whose only edges point INTO it sits in the largest undirected component and reaches
+/// nothing: after Plan 75 T6 that was two q2dm5 spawns reaching 4 and 6 nodes while the gate
+/// reported `in_largest = 9/9`.
+///
+/// Spawns are snapped with [`NavGraph::nearest`], the same snap the navigator uses. Jump-down
+/// and ride edges are legitimately one-way, so a non-zero count is not automatically a
+/// generation bug — but on a DM map every spawn must reach every other, so it IS a bug in
+/// the graph as a whole. Until the pre-existing q2dm3/q2dm7 gaps are fixed this is a measure
+/// pinned by `tests/spawn_reach.rs`, not the load gate.
+pub fn directed_spawn_reach(built: &MapNavBuild) -> SpawnReach {
+    let g = &built.graph;
+    let n = g.node_count();
+    let spawns: Vec<usize> = built
+        .spawn_origins
+        .iter()
+        .filter_map(|s| g.nearest(s))
+        .collect();
+    let mut unreachable_pairs = 0;
+    let mut min_nodes_reached = usize::MAX;
+    for &s in &spawns {
+        let mut seen = vec![false; n];
+        let mut stack = vec![s];
+        seen[s] = true;
+        let mut reached = 1;
+        while let Some(u) = stack.pop() {
+            for &(v, _) in g.neighbors(u) {
+                if !seen[v] {
+                    seen[v] = true;
+                    reached += 1;
+                    stack.push(v);
+                }
+            }
+        }
+        unreachable_pairs += spawns.iter().filter(|&&t| !seen[t]).count();
+        min_nodes_reached = min_nodes_reached.min(reached);
+    }
+    SpawnReach {
+        unreachable_pairs,
+        total_pairs: spawns.len() * spawns.len().saturating_sub(1),
+        min_nodes_reached: if spawns.is_empty() {
+            0
+        } else {
+            min_nodes_reached
+        },
+    }
+}
+
 /// Returns `Ok(())` if every DM spawn point is reachable from the largest
 /// connected component of the nav graph. On failure returns a detailed
 /// multi-line diagnostic string intended as the body of a fatal error log.

@@ -111,7 +111,14 @@ const MAGIC: &[u8; 7] = b"QBNAVC2";
 // given map means that map has no clip geometry, not that the fix failed. The leaf gate in
 // `trace_to_leaf` (`collision.c:809`) is vendor parity, NOT a gap: the server applies the
 // same gate against the same clipmask, so do not "fix" a missed brush by dropping it.
-const VERSION: u8 = 28;
+// Version 29: (Plan 76 T1) flat walk edges accept either sweep direction (`flat_hull_clear`):
+// a hull starting flush against a wall sweeps `fraction = 0.0` outward where the inward sweep
+// completes, which left walk edges INTO some spawn alcoves and none out — hidden until Plan 75
+// T6 removed the bogus jump edges that were the accidental exits (q2dm5: two spawns reaching
+// 4 and 6 nodes). The two column exit scans go back to `MASK_SOLID` (`point_contents` is
+// leaf-level and a leaf inherits `PLAYERCLIP` from unfilled detail clip brushes, so v28 skipped
+// standable cavities — 59–267 nodes per stock map). Node and edge sets change → regen.
+const VERSION: u8 = 29;
 
 /// Generation-constant + BSP-structural snapshot for cache invalidation.
 #[derive(Debug, Clone, PartialEq)]

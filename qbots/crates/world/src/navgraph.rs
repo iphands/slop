@@ -338,8 +338,7 @@ impl NavGraph {
                                 // over a lava trench narrower than CONNECT_RADIUS between
                                 // two safe rim nodes — a passing trace must ALSO show
                                 // continuous non-deadly floor (Plan 50 E1, cache v22).
-                                let t = cm.trace(&a, &b, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
-                                if !t.startsolid && t.fraction >= 1.0 {
+                                if flat_hull_clear(cm, &a, &b) {
                                     segment_has_floor(cm, a, b)
                                 } else if dz.abs() > 0.5 {
                                     let (lower, upper) = if dz > 0.0 { (a, b) } else { (b, a) };
@@ -2036,18 +2035,17 @@ fn floor_waypoints_multi(
         // Step downward through the solid brush we just hit to find the next
         // empty cavity below. Steps of 8 u handle the thinnest realistic Q2 brush.
         //
-        // Plan 75 T7 — note the deliberate asymmetry with the locator above, which stays
-        // MASK_SOLID. This is the same column walk answering "what is solid here" with the
-        // player mask, and `point_contents` is LEAF-only (it descends to the leaf and never
-        // tests its brushes), so the widened mask only bites where the LEAF itself carries
-        // PLAYERCLIP — the 239/240 case in the T7 census — where it can end the scan earlier
-        // and drop a floor waypoint. That is the intended semantics: a node inside a
-        // player-solid leaf would be rejected by the HULL_MINS stand trace above anyway, so
-        // stopping here just declines it sooner.
+        // `MASK_SOLID`, deliberately (Plan 76 T1 reverts Plan 75 T7 here). `point_contents`
+        // answers for the whole LEAF — it never tests brushes — and a leaf carries `PLAYERCLIP`
+        // from any detail clip brush inside it, filled or not. Scanning with the player mask
+        // therefore walked straight past open cavities whose floor a hull stands on perfectly
+        // well (59–267 nodes per stock map; it alone split q2dm4's spawns 7/4). The hull stand
+        // trace above is brush-accurate and stays `MASK_PLAYERSOLID`: THAT is the test that
+        // decides whether a player fits, not this scan.
         let mut exit_z = floor_z - 8.0;
         let mut found_next = false;
         while exit_z > floor_min_z {
-            if cm.point_contents(&[x, y, exit_z]) & MASK_PLAYERSOLID == 0 {
+            if cm.point_contents(&[x, y, exit_z]) & MASK_SOLID == 0 {
                 probe_z = exit_z;
                 found_next = true;
                 break;
@@ -2315,6 +2313,35 @@ pub fn walkable_stair(cm: &CollisionModel, lower: [f32; 3], upper: [f32; 3]) -> 
         pos = forward;
     }
     true
+}
+
+/// Is the flat hull corridor between `a` and `b` clear — in the direction A\* will store it?
+///
+/// A swept box between two points is the same volume whichever end it starts from, but the
+/// trace is not symmetric: a hull that *starts* flush against a wall can report
+/// `fraction = 0.0, startsolid = false` for a move that the opposite sweep completes at
+/// `fraction = 1.0` (measured on q2dm5's spawn alcove at (-128,1128,280): outward 0.00,
+/// inward 1.00, flat floor, `segment_has_floor` true). `generate()` builds each direction
+/// independently, so trusting only the forward sweep produced walk edges INTO such a spot and
+/// none OUT of it.
+///
+/// Nobody noticed until Plan 75 T6, because the bogus level-ground jump edges that T6 removed
+/// were — by accident — the only way out of those spots. With them gone, spawns on q2dm3,
+/// q2dm4 and q2dm5 could reach as few as 4 nodes (Plan 76 T1).
+///
+/// The reverse sweep is only consulted when the forward one was blocked WITHOUT starting in
+/// solid: a start that is genuinely embedded must stay unconnected. Same either-direction
+/// rule `walkable_stair_link_orig` has always used for bridge edges.
+fn flat_hull_clear(cm: &CollisionModel, a: &[f32; 3], b: &[f32; 3]) -> bool {
+    let fwd = cm.trace(a, b, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
+    if fwd.startsolid {
+        return false;
+    }
+    if fwd.fraction >= 1.0 {
+        return true;
+    }
+    let rev = cm.trace(b, a, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
+    !rev.startsolid && rev.fraction >= 1.0
 }
 
 /// Can a bot walk between `a` and `b` for the purpose of bridging two disconnected
