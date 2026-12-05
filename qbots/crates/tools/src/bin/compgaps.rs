@@ -14,22 +14,87 @@ use std::path::Path;
 use world::navgraph::{walkable_stair, HULL_MAXS, HULL_MINS};
 use world::{Bsp, CollisionModel, NavGraph, MASK_PLAYERSOLID, STAIR_MAX, STEP};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() < 3 {
-        eprintln!("usage: compgaps <baseq2> <map> [spacing=24] [radius=96]");
-        std::process::exit(2);
+/// radius guard — deliberately NOT `validate_spacing`: a 2u radius is legitimate here
+/// (different semantics), but NaN/±inf/≤0 are broken in ways THIS tool's math turns
+/// into hangs or lies. The filter compares SQUARED distances (`hd2 > r2`), so a
+/// negative radius is silently identical to the positive one, and NaN disables the
+/// filter entirely (`hd2 > NaN` is false for every pair) → an O(n²) hull-trace storm
+/// with a wrong count (neckbeard's correction: radius is hang-shaped, not cosmetic).
+fn validate_radius(radius: f32) -> Result<(), String> {
+    if radius.is_nan() {
+        return Err(
+            "radius is NaN — a NaN radius disables the within-radius filter (NaN comparisons are false), turning the gap scan into an O(n^2) hull-trace storm".into(),
+        );
     }
-    let baseq2 = Path::new(&args[1]);
-    let map = &args[2];
-    let spacing: f32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(24.0);
-    let radius: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(96.0);
+    if radius.is_infinite() {
+        return Err(
+            "radius is infinite — every pair counts as within radius (same O(n^2) storm)".into(),
+        );
+    }
+    if radius <= 0.0 {
+        return Err(format!(
+            "radius must be > 0 (got {radius}) — the filter compares squared distances, so a negative radius is silently identical to the positive one"
+        ));
+    }
+    Ok(())
+}
 
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let all: Vec<String> = std::env::args().skip(1).collect();
     // `--built` (Plan 35 T3): analyze the FULLY BUILT graph (seeds + connectors + bridges +
     // prune) instead of the raw generate-only one — the question becomes "what still separates
     // the FINAL components", answered as the nearest cross-component node pairs regardless of
     // walkability (so a structural gap needing a NEW mechanism is visible too).
-    let built_mode = args.iter().any(|a| a == "--built");
+    //
+    // Stripped BEFORE positionals are read (hoodie's trap): today
+    // `compgaps b m --built 16` puts `--built` in the spacing slot, silently
+    // re-defaults spacing to 24, and runs the built analysis on the WRONG grid.
+    let built_mode = all.iter().any(|a| a == "--built");
+    let pos: Vec<&String> = all.iter().filter(|a| a.as_str() != "--built").collect();
+    if pos.len() < 2 {
+        eprintln!("usage: compgaps <baseq2> <map> [spacing=24] [radius=96] [--built]");
+        std::process::exit(2);
+    }
+    let baseq2 = Path::new(pos[0]);
+    let map = pos[1].as_str();
+    // T26 rule: silent defaults for ABSENT args only; PRESENT-but-unparseable is a
+    // usage error naming the token.
+    let spacing: f32 = match pos.get(2) {
+        None => 24.0,
+        Some(tok) => match tok.parse::<f32>() {
+            Ok(v) => v,
+            Err(_) => {
+                eprintln!("compgaps: spacing '{tok}' is not a number");
+                std::process::exit(2);
+            }
+        },
+    };
+    // Through the library validator (T25): turns the NavGraph::generate assert-panic
+    // (exit 101 — RED: `compgaps ... nan`) into exit 2 with the library's own sentence.
+    if let Err(e) = world::validate_spacing(spacing) {
+        eprintln!("compgaps: {e}");
+        std::process::exit(2);
+    }
+    let radius: f32 = match pos.get(3) {
+        None => 96.0,
+        Some(tok) => match tok.parse::<f32>() {
+            Ok(v) => v,
+            Err(_) => {
+                eprintln!("compgaps: radius '{tok}' is not a number");
+                std::process::exit(2);
+            }
+        },
+    };
+    // Verify-round LOW-6 (neckbeard): don't reject a radius the header is about to
+    // say is UNUSED in --built mode — the two would contradict each other. Parse
+    // strictness stays unconditional (a garbage token is a usage error in any
+    // mode); only the semantic validation is mode-gated.
+    if !built_mode {
+        if let Err(e) = validate_radius(radius) {
+            eprintln!("compgaps: {e}");
+            std::process::exit(2);
+        }
+    }
 
     let bsp = Bsp::load(baseq2, map)?;
     let cm = CollisionModel::from_bsp(&bsp);
@@ -44,9 +109,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let comps = g.components();
     println!(
-        "map={map} spacing={spacing} built={built_mode} nodes={} components={} radius={radius}\n",
+        "map={map} spacing={spacing} built={built_mode} nodes={} components={} radius={radius}{}\n",
         g.node_count(),
-        comps.len()
+        comps.len(),
+        // neckbeard: --built returns before radius is ever used — don't print a
+        // parameter as if it shaped the output when it didn't.
+        if built_mode {
+            " (unused in --built mode)"
+        } else {
+            ""
+        }
     );
 
     if built_mode {
@@ -206,4 +278,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("\n=> No walkable inter-component links within {radius}u: fragmentation looks structural.");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn radius_rejects_the_hang_and_silence_shapes() {
+        assert!(validate_radius(96.0).is_ok());
+        assert!(
+            validate_radius(2.0).is_ok(),
+            "a 2u radius is legitimate here — deliberately NOT validate_spacing's floor"
+        );
+        assert!(validate_radius(0.0).is_err());
+        assert!(validate_radius(-96.0).unwrap_err().contains("squared"));
+        assert!(validate_radius(f32::NAN).unwrap_err().contains("NaN"));
+        assert!(validate_radius(f32::INFINITY)
+            .unwrap_err()
+            .contains("infinite"));
+    }
 }

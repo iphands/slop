@@ -18,6 +18,23 @@ use std::path::Path;
 use std::time::Instant;
 use world::{Bsp, CollisionModel, NavGraph};
 
+/// Split spacing tokens into (parsed, bad-with-positions). PURE so the `first_arg`
+/// position math and the all-or-nothing rule are unit-testable — the arg-position
+/// arithmetic is exactly the kind of thing that rots silently (neckbeard, verify
+/// round). `first_arg` is the 1-based argv position of `tokens[0]` (3 for
+/// `gridscan <baseq2> <map> <spacing...>`).
+fn classify_spacings(tokens: &[String], first_arg: usize) -> (Vec<f32>, Vec<String>) {
+    let mut ok = Vec::new();
+    let mut bad = Vec::new();
+    for (i, s) in tokens.iter().enumerate() {
+        match s.parse::<f32>() {
+            Ok(v) => ok.push(v),
+            Err(_) => bad.push(format!("'{s}' (arg {})", first_arg + i)),
+        }
+    }
+    (ok, bad)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
@@ -27,10 +44,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let baseq2 = Path::new(&args[1]);
     let map = &args[2];
     let spacings: Vec<f32> = if args.len() > 3 {
-        args[3..].iter().filter_map(|s| s.parse().ok()).collect()
+        // T26: the old `filter_map(parse.ok())` SILENTLY DROPPED bad tokens —
+        // `gridscan b q2dm1 abc` printed a table header with zero rows and exited 0
+        // (looks like success with an empty table), and `24 abc 12` ran [24, 12] with
+        // no word. Name ALL bad tokens with their positions (hoodie: operators fix
+        // typos in bulk; one-at-a-time iteration is maddening).
+        let (ok, bad) = classify_spacings(&args[3..], 3);
+        if !bad.is_empty() {
+            // Singular/plural so a one-token typo reads as a sentence, not a grammar
+            // test; ALL bad tokens are still named.
+            let (noun, tail) = if bad.len() == 1 {
+                ("spacing", "is not a number")
+            } else {
+                ("spacings", "are not numbers")
+            };
+            eprintln!(
+                "gridscan: {noun} {} {tail} — every spacing must parse",
+                bad.join(", ")
+            );
+            std::process::exit(2);
+        }
+        ok
     } else {
         vec![24.0, 16.0, 12.0]
     };
+    // Through the library validator BEFORE the generate loop: NavGraph::generate's
+    // assert (T25) would otherwise panic with exit 101 where a usage error belongs
+    // (RED: `gridscan ... 0` → assert panic, exit 101). The validator's own
+    // sentence already carries the value — no redundant prefix (hoodie).
+    for &sp in &spacings {
+        if let Err(e) = world::validate_spacing(sp) {
+            eprintln!("gridscan: {e}");
+            std::process::exit(2);
+        }
+    }
 
     let bsp = Bsp::load(baseq2, map)?;
     let cm = CollisionModel::from_bsp(&bsp);
@@ -64,4 +111,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_spacings_names_bad_tokens_with_positions() {
+        let toks: Vec<String> = ["24", "abc", "12", "xyz"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let (ok, bad) = classify_spacings(&toks, 3);
+        assert_eq!(
+            ok,
+            vec![24.0, 12.0],
+            "good tokens still parse around a bad one"
+        );
+        assert_eq!(
+            bad,
+            vec!["'abc' (arg 4)".to_string(), "'xyz' (arg 6)".to_string()],
+            "EVERY bad token is named, with its 1-based argv position"
+        );
+        // Offset param: a caller with different positional depth gets different numbers.
+        let one: Vec<String> = vec!["oops".into()];
+        let (_, bad) = classify_spacings(&one, 5);
+        assert_eq!(bad, vec!["'oops' (arg 5)"]);
+    }
 }

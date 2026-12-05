@@ -248,11 +248,48 @@ const MATRIX: &[MatrixRow] = &[
 ];
 
 /// Pull `--flag <value>` out of `args`, returning the value.
+///
+/// PURE part ([try_take_flag]) + exiting wrapper: the old `drain(pos..=pos + 1)`
+/// panicked (exit 101, std backtrace, no flag named) when the flag was the LAST
+/// argument — `get(pos + 1)` is None-safe but the inclusive drain range is not.
+/// RED: `acceptance matrix --addr` → panic.
 fn take_flag(args: &mut Vec<String>, flag: &str) -> Option<String> {
-    let pos = args.iter().position(|a| a == flag)?;
-    let v = args.get(pos + 1).cloned();
-    args.drain(pos..=pos + 1);
-    v
+    match try_take_flag(args, flag) {
+        Ok(v) => v,
+        Err(e) => {
+            // 2 = "you called me wrong", this tool's usage-error code. process::exit
+            // rather than returning ExitCode: every call site is in the arg-parsing
+            // phase of run_matrix, before any work has started.
+            eprintln!("acceptance matrix: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn try_take_flag(args: &mut Vec<String>, flag: &str) -> Result<Option<String>, String> {
+    let Some(pos) = args.iter().position(|a| a == flag) else {
+        return Ok(None);
+    };
+    let Some(v) = args.get(pos + 1).cloned() else {
+        return Err(format!(
+            "{flag} requires a value (found as the last argument)"
+        ));
+    };
+    // `--addr --brains x` would silently consume the next FLAG as the value.
+    if v.starts_with("--") {
+        return Err(format!(
+            "{flag} requires a value — the next argument '{v}' looks like a flag"
+        ));
+    }
+    args.drain(pos..pos + 2);
+    Ok(Some(v))
+}
+
+/// Last `n` lines of `text` — for child-process stderr tails in the matrix regen.
+fn tail_lines(text: &str, n: usize) -> String {
+    let ls: Vec<&str> = text.lines().collect();
+    let start = ls.len().saturating_sub(n);
+    ls[start..].join("\n")
 }
 
 fn run_matrix(mut args: Vec<String>) -> ExitCode {
@@ -288,7 +325,9 @@ fn run_matrix(mut args: Vec<String>) -> ExitCode {
         })
         .collect();
     if rows.is_empty() {
-        eprintln!("matrix: no rows match the filters");
+        // Verify-round Q1 (hoodie): name the filters — a typo'd --maps/--rows
+        // otherwise gets a dead end with no hint which one missed.
+        eprintln!("matrix: no rows match the filters (check --maps / --rows spelling)");
         return ExitCode::from(2);
     }
 
@@ -297,6 +336,10 @@ fn run_matrix(mut args: Vec<String>) -> ExitCode {
     type RunResult<'a> = (&'a MatrixRow, String, Option<(u32, u32)>);
     let mut results: Vec<RunResult> = Vec::new();
     let mut current_map = "";
+    // Maps whose cache regen exited nonzero — surfaced as a durable note under the
+    // final table, because the in-run warnings scroll away (the table is the artifact
+    // an operator reads after a long afternoon).
+    let mut regen_failed: Vec<&'static str> = Vec::new();
     for row in &rows {
         if row.map != current_map {
             current_map = row.map;
@@ -308,7 +351,12 @@ fn run_matrix(mut args: Vec<String>) -> ExitCode {
             // Regenerate the map's cache (one variant per map — the lift-penalty hack was
             // deleted in Plan 31; lifts always carry their honest cost now).
             eprintln!("[matrix] regenerating {current_map} cache…");
-            let _ = std::process::Command::new(&bin)
+            // T26: this status was DISCARDED (`let _ = ....output()`) — a missing
+            // binary or a failed regen made every row below silently measure a
+            // stale/absent cache. Spawn failure is a setup error (every row would fail
+            // identically) → abort. Nonzero exit → loud warning + stderr tail + the
+            // durable note under the final table; row verdicts stay the arbiter.
+            match std::process::Command::new(&bin)
                 .args([
                     "generate-map-cache",
                     "--map",
@@ -317,7 +365,41 @@ fn run_matrix(mut args: Vec<String>) -> ExitCode {
                     "24",
                     "--allow-failures",
                 ])
-                .output();
+                .output()
+            {
+                Err(e) => {
+                    eprintln!(
+                        "[matrix] FATAL: could not spawn generate-map-cache from '{bin}': {e}"
+                    );
+                    // Verify-round LOW-5 (neckbeard): say what the abort costs —
+                    // rows for EARLIER maps already ran against a good cache and
+                    // are the only movement data you have.
+                    eprintln!(
+                        "[matrix] every later row would fail the same way — aborting; {} completed row(s) discarded",
+                        results.len()
+                    );
+                    return ExitCode::from(2);
+                }
+                Ok(out) if !out.status.success() => {
+                    let code = out
+                        .status
+                        .code()
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "signal".into());
+                    eprintln!(
+                        "[matrix] WARNING: generate-map-cache exited {code} for {current_map} — the cache may be STALE or MISSING; rows below run against whatever exists"
+                    );
+                    let tail = tail_lines(&String::from_utf8_lossy(&out.stderr), 3);
+                    if !tail.is_empty() {
+                        eprintln!("[matrix] child stderr:\n{tail}");
+                    }
+                    eprintln!(
+                        "[matrix] caveat: exit 0 under --allow-failures can still mean a partially-connected cache — the row verdicts are the arbiter, not this line"
+                    );
+                    regen_failed.push(current_map);
+                }
+                Ok(_) => {}
+            }
         }
         for brain in &brains {
             let nm = navmode.as_deref().unwrap_or("as");
@@ -380,8 +462,24 @@ fn run_matrix(mut args: Vec<String>) -> ExitCode {
     for row in &rows {
         println!("  {:<18} {}", row.name, row.note);
     }
+    if !regen_failed.is_empty() {
+        println!(
+            "\nWARNING: cache regeneration FAILED for: {} — those rows ran against a stale or missing cache (see the in-run warnings above). Re-run generate-map-cache before trusting those verdicts.",
+            regen_failed.join(", ")
+        );
+    }
     if all_pass {
-        println!("\nALL ROWS PASS");
+        // Verify-round Q2 (hoodie): a skimming operator or a CI gate reads the
+        // headline and stops — don't let it say PASS when rows ran against a
+        // stale/missing cache. The caveat lives IN the headline, not just above it.
+        if regen_failed.is_empty() {
+            println!("\nALL ROWS PASS");
+        } else {
+            println!(
+                "\nALL ROWS PASS — but cache regen FAILED for {}; those verdicts ran against a stale/missing cache (see WARNING above)",
+                regen_failed.join(", ")
+            );
+        }
         ExitCode::SUCCESS
     } else {
         println!("\nFAILURES PRESENT (see table)");
@@ -414,11 +512,16 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("matrix") {
         return run_matrix(args.split_off(1));
     }
-    let mut control: Option<String> = None;
-    if let Some(pos) = args.iter().position(|a| a == "--control") {
-        control = args.get(pos + 1).cloned();
-        args.drain(pos..=pos + 1);
-    }
+    // Same drain bug as take_flag's — reuse the pure helper, but here main() can
+    // RETURN a code instead of exiting (neckbeard's style note: this file's dominant
+    // pattern is `return ExitCode::from(2)`).
+    let control: Option<String> = match try_take_flag(&mut args, "--control") {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("acceptance: {e}");
+            return ExitCode::from(2);
+        }
+    };
     if args.is_empty() {
         eprintln!(
             "usage:\n  acceptance [--control <group>] <run1.log> <run2.log> ...\n\
@@ -629,5 +732,38 @@ mod tests {
             out.contains("noise — inconclusive"),
             "q3's spread dwarfs the main-vs-q3 gap → inconclusive; got:\n{out}"
         );
+    }
+
+    #[test]
+    fn try_take_flag_takes_absent_and_trailing_cases_right() {
+        let mut args: Vec<String> = ["--addr", "h:1", "--yes"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        // absent → None, args untouched
+        assert_eq!(try_take_flag(&mut args, "--brains").unwrap(), None);
+        assert_eq!(args.len(), 3);
+        // present → value + both consumed
+        assert_eq!(try_take_flag(&mut args, "--addr").unwrap().unwrap(), "h:1");
+        assert_eq!(args, vec!["--yes"]);
+        // TRAILING flag → Err (the old drain(pos..=pos+1) panicked here, exit 101)
+        let mut t: Vec<String> = vec!["--addr".into()];
+        let e = try_take_flag(&mut t, "--addr").unwrap_err();
+        assert!(e.contains("last argument"), "{e}");
+        // next-arg-is-a-flag → Err, consuming nothing
+        let mut f: Vec<String> = ["--addr", "--brains", "x"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let e = try_take_flag(&mut f, "--addr").unwrap_err();
+        assert!(e.contains("looks like a flag"), "{e}");
+        assert_eq!(f.len(), 3);
+    }
+
+    #[test]
+    fn tail_lines_takes_the_last_n() {
+        assert_eq!(tail_lines("a\nb\nc\nd", 2), "c\nd");
+        assert_eq!(tail_lines("a", 5), "a");
+        assert_eq!(tail_lines("", 3), "");
     }
 }
