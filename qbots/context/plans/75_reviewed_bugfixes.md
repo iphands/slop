@@ -1496,7 +1496,9 @@ tracker's Deviations. Gate 819/0; live verify exit 2/2/0.
 
 ### T26: Tool binaries do not panic on ordinary input (F45)
 
-**Files**: `crates/tools/src/bin/{bsp_verify,acceptance,navinspect}.rs`
+**Files**: `crates/tools/src/bin/{bsp_verify,acceptance,navinspect,compgaps,gridscan}.rs`
+(expanded from three at the design consult — T25-a's compgaps/gridscan legs are the same
+unchecked-spacing family and land here; the repair is recorded in the tracker's Deviations)
 
 **What to do**:
 - `bsp_verify.rs:52-53` indexes `spawn_points[3]` with no length check (also `:139-141,162`), and
@@ -1512,6 +1514,19 @@ Each becomes a usage error with a non-zero exit.
 `just all`.
 
 **Commit**: `task(T26): tools exit with usage errors instead of panicking`
+
+**Landed 2026-12-05** — `0defdb751`. Deviations from the prescription above: five binaries, not
+three (Files line repaired above); navinspect's checks all moved ABOVE the cache/nav load so
+rejections are instant (measured 0.001 s), with a MODES table (10 modes — `contents` was missing
+from the catalog and would have shipped a live panic) and a FINITE rule on every required
+coordinate slot (inf bounds hang the sample loops; NaN prints a silently empty map — a
+verify-round extension beyond the plan's `step <= 0`); compgaps gets `validate_radius` (NaN
+disables the squared-distance filter → O(n²) hull-trace storm) and `--built` stripped before
+positionals; gridscan names ALL bad tokens via a unit-tested `classify_spacings`. bsp_verify's
+issues-gated summary keeps run outcomes at exit 1 while its usage exit moves to 2 (suite
+uniformity; overrides the reviewer's contrary Q2 preference — recorded in Deviations). Gate
+819→**826/0**; 16 live rejection runs, all exit 2 named. T25-a closes here. Full record in the
+tracker's Progress row + Deviations.
 
 ### T27: Write it down, close
 
@@ -1814,7 +1829,7 @@ Real, lower value, or needing a decision. Each was checked in the review.
 - [x] T23: the life record at a level change carries the ended map's slug
 - [x] T24: scenario qport cannot overflow; LOW POWER at fewer than two thirds; `R` appears in a scenario log — wired + unit-proven (`8d90f78aa`); first REAL-log appearance pending, tracker T24-c
 - [x] T25: `--jobs 0` and `--spacing 0` are usage errors; a worker panic is a non-zero exit — live: exit 2 each (RED: panic 101 / timeout 124); panic→FAILURE unit-proven (exit-code matrix + scoped-join pin), no live injection seam
-- [ ] T26: each tool exits non-zero with a message on the listed bad inputs
+- [x] T26: each tool exits non-zero with a message on the listed bad inputs — 16 live rejection runs, all exit 2 named and instant (REDs: 101/124/silent-0/exit-1); bsp_verify run outcomes stay 1, its usage exit moved to 2; gate 826/0
 - [ ] T27: pitfalls and brain notes on disk; `CLAUDE.md` change proposed, not made silently
 - [ ] `just all` green before every commit (Rule A); one commit per task, none batched (Rule B)
 - [ ] Rule C: `git mv` plan + tracker to `completed/`; `SERIES.md` marked **done**
