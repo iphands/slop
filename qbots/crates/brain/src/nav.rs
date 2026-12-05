@@ -599,6 +599,13 @@ impl NavigationDriver {
             // don't cause the bot to orbit a node it's already passed laterally.
             // Eraser uses horiz < 12 && |dz| < 16; we relax for the 64-unit graph.
             let reached = horiz < WP_REACH_HORIZ && dz < WP_REACH_DZ;
+            // A ladder's top is not reached from below: ending the leg there leaves the bot
+            // hanging on the rungs with a walk leg to follow (Plan 76 T6).
+            let hanging = position.z < wp_pos.z - 8.0
+                && self
+                    .current_ride_info()
+                    .is_some_and(|i| i.ladder && i.dismount[2] > i.board[2]);
+            let reached = reached && !hanging;
 
             // Orbit watchdog: if the bot circles within ORBIT_RADIUS without
             // reaching, force-advance after ORBIT_FRAMES ticks.
@@ -1064,6 +1071,35 @@ pub enum StuckAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plan 76 T6: within reach tolerance BELOW a ladder's top is still on the ladder.
+    #[test]
+    fn a_ladder_top_is_not_reached_from_the_rungs() {
+        let mut g = NavGraph::from_raw(
+            vec![[0.0, 0.0, 0.0], [20.0, 0.0, 300.0], [90.0, 0.0, 300.0]],
+            vec![Vec::new(); 3],
+        );
+        let info = world::RideInfo {
+            board: [0.0; 3],
+            far: [20.0, 0.0, 300.0],
+            dismount: [20.0, 0.0, 300.0],
+            model_index: 0,
+            vertical: true,
+            board_ent: [10.0, 0.0, 150.0],
+            far_ent: [10.0, 0.0, 150.0],
+            ladder: true,
+            mount: world::LadderMount::Walk,
+            stand_offset: [0.0; 3],
+        };
+        g.add_ride_edge(0, 1, 300.0, info);
+        g.add_edge(1, 2, 70.0);
+        let mut nav = NavigationDriver::new(Arc::new(g));
+        nav.set_goal(NavGoal::Waypoint(2), Vec3::ZERO);
+        nav.update(Vec3::new(5.0, 0.0, 278.0), None); // 22 u short, still on the rungs
+        assert_eq!(nav.current_waypoint(), Some(1), "the leg is not over");
+        nav.update(Vec3::new(15.0, 0.0, 298.0), None);
+        assert_eq!(nav.current_waypoint(), Some(2), "now it is");
+    }
 
     /// Plan 76 T6: a ladder takes longer to climb than the walking give-up cap allows.
     #[test]

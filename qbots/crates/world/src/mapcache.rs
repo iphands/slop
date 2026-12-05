@@ -124,7 +124,9 @@ const MAGIC: &[u8; 7] = b"QBNAVC2";
 // are anchored by a jump mount, and `RideInfo` serializes it (`LadderMount`: tag byte + f32).
 // Uphill walk edges with a riser over 18 u are typed Jump (`type_riser_hops`).
 // Edge sets and the ride record layout change → regen.
-const VERSION: u8 = 30;
+// Version 31: (Plan 76 T6) `hull_rest_z` rejects rests on slopes too steep to stand on
+// (`plane.normal[2] < 0.7`) — q2dm7's moat banks grew nodes that led bots into the slime.
+const VERSION: u8 = 31;
 
 /// Generation-constant + BSP-structural snapshot for cache invalidation.
 #[derive(Debug, Clone, PartialEq)]

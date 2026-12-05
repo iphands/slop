@@ -2183,6 +2183,13 @@ fn hull_rest_z(cm: &CollisionModel, x: f32, y: f32, floor_z: f32) -> Option<f32>
     if down.startsolid {
         return None; // no clearance even at the top of the window
     }
+    // The hull fits — but can a player STAND there? Below this slope the engine gives no ground
+    // contact (`pmove.c` `PM_CatagorizePosition`: `plane.normal[2] < 0.7`) and the bot slides
+    // off. q2dm7's 65° moat banks grew nodes this way, and routes led bots into the slime
+    // (Plan 76 T6).
+    if down.fraction < 1.0 && down.plane.normal[2] < 0.7 {
+        return None;
+    }
     if down.fraction >= 1.0 {
         return None; // hull never contacts — the startsolid came from something else
     }
