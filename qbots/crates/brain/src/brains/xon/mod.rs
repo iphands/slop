@@ -102,6 +102,9 @@ pub struct XonBrain {
     traverse: TraversalExecutor,
     /// Skill for the shared PVS item picker used by the interim roam ladder.
     item_skill: BotSkill,
+    /// Visible items not worth walking to right now (Plan 76 T3) — the interim roam ladder's
+    /// `items::best_item_goal` consults it.
+    item_avoid: items::ItemAvoid,
 }
 
 impl XonBrain {
@@ -142,13 +145,15 @@ impl XonBrain {
             recovery: Recovery::new(),
             traverse: TraversalExecutor::new(),
             item_skill: BotSkill::default(),
+            item_avoid: items::ItemAvoid::new(),
         }
     }
 
     /// Interim roam ladder (T1; replaced by the T2 rating session): best visible item, else
     /// the roam cursor, else hold — the same shape every brain boots with.
     fn roam_goal(&mut self, view: &crate::perception::Worldview, ticks: u32, pos: Vec3) -> NavGoal {
-        if let Some((item_pos, _)) = items::best_item_goal(view, &self.item_skill) {
+        if let Some((item_pos, _)) = items::best_item_goal(view, &self.item_skill, &self.item_avoid)
+        {
             return NavGoal::Position(item_pos);
         }
         if !self.roam_nodes.is_empty() {
@@ -225,6 +230,10 @@ impl XonBrain {
         view: &crate::perception::Worldview,
         mv: &mut MovementIntent,
     ) -> (bool, f32, bool) {
+        let walk_to = match &goal {
+            NavGoal::Position(p) => Some(*p),
+            _ => None,
+        };
         nav.update(pos, cm);
         nav.set_goal(goal, pos);
         if let Some(cm) = cm {
@@ -236,6 +245,12 @@ impl XonBrain {
             Some(c) => nav.pursue_target_safe(pos, c),
             None => nav.pursue_target(pos),
         };
+
+        // Plan 76 T3: judge the walk to an item goal — no route, standing on it with it still
+        // there, or not closing — so an item that cannot be had drops out of the pickers.
+        if let Some(p) = walk_to {
+            self.item_avoid.observe(view, p, pursue_pt.is_some());
+        }
 
         // View yaw: steer along the path look-ahead.
         let ideal_yaw = pursue_pt
@@ -355,6 +370,8 @@ impl Brain for XonBrain {
         self.roam_as_position = roam_as_position;
         // The static item table feeds the rating sessions (values × ItemMemory availability).
         self.map_items = items;
+        // Plan 76 T3: entity numbers belong to the old level.
+        self.item_avoid.reset();
         // N15/N16 (T22): per-map state — the traversal latch and old-map "taken" marks.
         // set_map can be skipped on a nav-build failure; on_death is the load-bearing
         // hook — keep both. Fresh table ⇒ no timestamps to misjudge; `self.time` stays
@@ -378,6 +395,7 @@ impl Brain for XonBrain {
             goal_override,
         } = ctx;
         self.time += dt;
+        self.item_avoid.tick(dt);
 
         let pos = view.self_state().origin;
         let health = view.self_state().health;
@@ -645,6 +663,8 @@ impl Brain for XonBrain {
         self.fired_at = None;
         // N15 (T22): the traversal latch must not outlive the death.
         self.traverse.reset();
+        // Plan 76 T3: the respawn loadout is empty — what was refused is wanted again.
+        self.item_avoid.reset();
     }
 }
 

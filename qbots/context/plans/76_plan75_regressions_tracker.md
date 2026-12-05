@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 40% complete (2/5 tasks done: T1, T2)
+- Status: 60% complete (3/5 tasks done: T1, T2, T3)
 - Start date: 2026-12-04
 - Plan: `context/plans/76_plan75_regressions.md`
 - Map cache: v28 at plan start → v29 (T1)
@@ -22,7 +22,7 @@
 |---|------|---------------|--------|-------|
 | 1 | T1: either-direction flat sweep, exit scans, headroom, directed test, cache v29 | `world/src/{navgraph,build,mapcache}.rs`, `navmesh/heightfield.rs`, `world/tests/spawn_reach.rs` | **done** | `flat_hull_clear` (reverse sweep only when the forward one did not start in solid); both column exit scans back to `MASK_SOLID`; heightfield headroom retries from `STEP` above the floor; `directed_spawn_reach` + `tests/spawn_reach.rs` (q2dm5 0, q2dm4 0, q2dm3 ≤ 16). **Red first:** with the reverse sweep stubbed out the test reports q2dm5 36/72 (min reach 4) and q2dm3 33/42 (min reach 123); q2dm4 passes on the exit-scan revert alone. No synthetic fixture: the asymmetry needs real brush geometry, so the regression test is pak-backed (skips without the pak). Gate 829/0 on rustc 1.100.1. v29 regenerated, 8/8. |
 | 2 | T2: `sg` hands the leg to A\* when the mesh has no route | `brain/src/hybrid/segment.rs` | **done** | `navmesh_or_blind`: after the navmesh's `set_goal`, no usable plan → A\* owns the leg for `MESH_BLIND_HOLD` (30 ticks), then the navmesh is re-probed from a forced fresh plan; A\* also keeps a ride edge it is executing. Tests over a real two-island mesh (`world::Heightfield` + `NavMesh::build`, no BSP): 3 new, **red first** (3 failed on the unfixed code); `stays_on_navmesh_in_open_space` rewritten — it used an EMPTY mesh and asserted `Navmesh`, i.e. it pinned the bug. `hr`/`rc`/`fb` read and left alone (they already fall through to A\*). |
-| 3 | T3: item-avoid list for pickers + FSM pickup rule | `brain/src/{items,fsm}.rs`, brains | pending | |
+| 3 | T3: item-avoid list for pickers + FSM pickup rule | `brain/src/{items,fsm}.rs`, `brains/{main.rs,q3/mod.rs,xon/mod.rs,zb2.rs}` | **done** | `items::ItemAvoid` (per bot, by entity number, 20 s): **Refused** = within 24 u for 1 s and still on the wire; **NoRoute** = no pursue point for 0.5 s; **NoProgress** = goal for 5 s without closing 16 u; a > 0.5 s observation gap (a fight) restarts the clocks; reset on death and map change. Both pickers take it; `nearest_wanted_item` (health guard + avoid) replaces `view.nearest_item` in the FSM's pickup transition, `roam` and `flee`. Wired into main, q3 (so jev) and xon; zb2 keeps its own `is_blocked` and passes an empty list (deviation, below). T3's false armor comment corrected against `Pickup_Armor`. Tests: 9 `items`, 3 `fsm`, 1 main-brain end-to-end. **Mutation check** (avoid logic + guard disabled): 8 tests fail, incl. two of Plan 75 T3's. |
 | 4 | T4: megahealth rot is not damage | `qbots/src/main.rs` | pending | |
 | 5 | T5: live head-to-head, write down, close | tracker, `context/pitfalls.md`, SERIES | pending | |
 
@@ -66,3 +66,9 @@ sg 2911 vs 4656 (of ~9,240 bot-ticks each).
 - Plan 75 is still `in-progress` (26/27, its last item is the human's band-gate decision).
   Plan 76 starts anyway because the human asked for the review and fixes; Plan 75 is not
   moved or re-statused by this plan.
+- **T3: zb2 does not get an `ItemAvoid`.** The plan said every brain. zb2 commits to graph
+  routes and already drops a weapon goal its stuck detector blocked (`is_blocked`); it passes
+  an empty list. Its refused-pickup case (weapons-stay servers) is therefore still open.
+- **T3: the pickup rule keeps its priority over "enemy in sight".** The review flagged the
+  ordering; the fix filters what the rule can fire on instead of reordering, because a hurt bot
+  40 u from a pack should take it before turning to fight.

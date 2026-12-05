@@ -366,6 +366,10 @@ impl Zb2Brain {
                 ss.held_weapon,
                 ss.health,
                 ss.armor,
+                // zb2 commits to graph routes and already drops a goal its stuck detector
+                // blocked (`is_blocked`, just below), so it keeps that mechanism rather than
+                // an `ItemAvoid` of its own (Plan 76 T3): an empty list avoids nothing.
+                &items::ItemAvoid::new(),
             ) {
                 if let Some(n) = graph.nearest(&[p.x, p.y, p.z]) {
                     // A stuck-blocked weapon goal falls through to roaming (Z3).

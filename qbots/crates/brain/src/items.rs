@@ -159,6 +159,221 @@ impl ItemMemory {
 /// Base desirability of an item class (higher = more worth detouring for).
 /// Loosely Eraser's `1 / dist_divide`: Quad/Invuln dominate, then mega/armor,
 /// then weapons, then plain health.
+/// Standing this close to an item (horizontally) with it still on the wire means the server
+/// is refusing the pickup: `Touch_Item` fires on bbox overlap — item ±15, player ±16
+/// (`vendor/yquake2/src/game/g_items.c`, `SpawnItem`'s `VectorSet(ent->mins, -15, -15, -15)`) —
+/// so 24 u centre-to-centre is well inside it.
+const AVOID_TOUCH_RADIUS: f32 = 24.0;
+/// Vertical slack for [`AVOID_TOUCH_RADIUS`]: an item rests ~15 u above its floor, a standing
+/// player's origin 24 u above theirs.
+const AVOID_TOUCH_DZ: f32 = 40.0;
+/// Seconds of continuous contact before an item counts as refused. A collected item leaves the
+/// wire on the next server frame (`SVF_NOCLIENT`), so anything still there after a second is
+/// not going to be collected by standing on it longer.
+const AVOID_REFUSED_AFTER_S: f32 = 1.0;
+/// Seconds with no route to the item before giving it up. Half a second rides out a navmesh
+/// replan cooldown (5 ticks) without leaving the bot pacing at an item it cannot be routed to.
+const AVOID_NO_ROUTE_AFTER_S: f32 = 0.5;
+/// Seconds as the goal without closing [`AVOID_PROGRESS_STEP`] before giving it up.
+const AVOID_NO_PROGRESS_AFTER_S: f32 = 5.0;
+/// Closing less than this (units) is not progress — it is jitter.
+const AVOID_PROGRESS_STEP: f32 = 16.0;
+/// How long an avoided item stays avoided, seconds. Short on purpose: every rule here is a
+/// guess from the outside (the wire carries no inventory and no "pickup refused"), and the
+/// conditions change — armor wears off, the bot moves to where a route exists.
+const AVOID_FOR_S: f32 = 20.0;
+/// A gap this long between two observations of the same goal (a fight, a detour) restarts its
+/// clocks instead of charging the gap to it.
+const AVOID_TRACK_GAP_S: f32 = 0.5;
+
+/// Why an item was put on the avoid list (logged; pinned by tests).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AvoidReason {
+    /// Stood on it and it did not go away: the server refuses the pickup.
+    Refused,
+    /// The navigator has no plan toward it.
+    NoRoute,
+    /// It has been the goal and the bot is not getting closer.
+    NoProgress,
+}
+
+/// The item currently being walked to, and how that is going.
+#[derive(Debug, Clone, Copy)]
+struct AvoidTrack {
+    entity: i32,
+    /// Closest the bot has been, and when it last got meaningfully closer.
+    best_dist: f32,
+    best_at: f32,
+    /// When the current unbroken spell of "no route" / "touching" began.
+    no_route_since: Option<f32>,
+    touching_since: Option<f32>,
+    last_seen: f32,
+}
+
+/// Per-bot list of visible items that are not worth walking to right now (Plan 76 T3).
+///
+/// Every brain's roam goal is "the best item I can see". Until Plan 75 T1 fixed baseline
+/// decoding, map-placed items were invisible, so that code almost never ran. Now it runs every
+/// tick, and it has no way to tell that an item cannot be had:
+///
+/// - **the server refuses it** — health at full (guarded since Plan 75 T3), armor when the
+///   salvage would not raise the count (`Pickup_Armor`: "if we're already maxed out then we
+///   don't need the new armor" → `return false`), a weapon under `DF_WEAPONS_STAY`. The picker
+///   returns the same pad every tick and the bot parks on it;
+/// - **there is no route** — the fleet-built navmesh has no lifts, trains or ladders, so most
+///   spawn→item pairs have no path on it (q2dm3 191/364). The navigator has no plan, recovery
+///   steers a free heading, and the bot paces on the spot;
+/// - **the route does not get there** — a goal snapped to a node the item is not on.
+///
+/// Refusal rules need inventory the wire does not carry. "I am standing on it and it is still
+/// there", "I have no route" and "I am not getting closer" need none, hold for every rule and
+/// every nav backend, and are what Quake 3's avoid-goal times do. PVS-honest: only what this
+/// bot itself observes, forgotten after [`AVOID_FOR_S`].
+///
+/// Keyed by entity number — stable for a map-placed item within a level. Call
+/// [`ItemAvoid::tick`] once per brain tick, [`ItemAvoid::observe`] on ticks that path-follow,
+/// and [`ItemAvoid::reset`] on death and map change.
+#[derive(Debug, Clone, Default)]
+pub struct ItemAvoid {
+    /// Brain seconds, advanced by [`ItemAvoid::tick`].
+    now: f32,
+    /// entity number → the time it stops being avoided.
+    until: std::collections::HashMap<i32, f32>,
+    track: Option<AvoidTrack>,
+}
+
+impl ItemAvoid {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Advance the clock and forget expired entries. Once per brain tick, combat or not.
+    pub fn tick(&mut self, dt: f32) {
+        self.now += dt;
+        let now = self.now;
+        self.until.retain(|_, until| *until > now);
+    }
+
+    /// Is this item entity on the avoid list right now?
+    pub fn is_avoided(&self, entity_number: i32) -> bool {
+        self.until
+            .get(&entity_number)
+            .is_some_and(|u| *u > self.now)
+    }
+
+    /// Put `entity_number` on the list directly — for other modules' tests, which need an
+    /// avoided item without replaying the observations that earn one.
+    #[cfg(test)]
+    pub(crate) fn avoid_for_test(&mut self, entity_number: i32) {
+        self.until.insert(entity_number, self.now + AVOID_FOR_S);
+    }
+
+    /// Forget everything: a respawn resets the inventory that made a pickup refuse, and a new
+    /// map reuses entity numbers.
+    pub fn reset(&mut self) {
+        self.until.clear();
+        self.track = None;
+    }
+
+    /// Record one path-following tick toward `goal`. `has_route` is whether the navigator
+    /// produced a pursue point for it this tick. If `goal` is a visible item's origin, judge
+    /// how the walk to it is going and avoid it when it is going nowhere; any other goal just
+    /// drops the track. Returns the reason when this call put the item on the list.
+    pub fn observe(
+        &mut self,
+        view: &Worldview,
+        goal: Vec3,
+        has_route: bool,
+    ) -> Option<AvoidReason> {
+        let me = view.self_state().origin;
+        // The pickers return `e.origin` verbatim, so an exact-ish match identifies the item.
+        let Some(item) = view
+            .items()
+            .find(|e| (e.origin - goal).length_squared() < 1.0)
+        else {
+            self.track = None;
+            return None;
+        };
+        let now = self.now;
+        let to = item.origin - me;
+        let dist = to.length();
+        let fresh = AvoidTrack {
+            entity: item.entity_number,
+            best_dist: dist,
+            best_at: now,
+            no_route_since: None,
+            touching_since: None,
+            last_seen: now,
+        };
+        let mut t = match self.track {
+            Some(t) if t.entity == item.entity_number && now - t.last_seen <= AVOID_TRACK_GAP_S => {
+                t
+            }
+            _ => fresh,
+        };
+        t.last_seen = now;
+        if dist < t.best_dist - AVOID_PROGRESS_STEP {
+            t.best_dist = dist;
+            t.best_at = now;
+        }
+        let touching = to.truncate().length() < AVOID_TOUCH_RADIUS && to.z.abs() < AVOID_TOUCH_DZ;
+        t.touching_since = touching.then(|| t.touching_since.unwrap_or(now));
+        t.no_route_since = (!has_route).then(|| t.no_route_since.unwrap_or(now));
+
+        let reason = if t
+            .touching_since
+            .is_some_and(|s| now - s >= AVOID_REFUSED_AFTER_S)
+        {
+            Some(AvoidReason::Refused)
+        } else if t
+            .no_route_since
+            .is_some_and(|s| now - s >= AVOID_NO_ROUTE_AFTER_S)
+        {
+            Some(AvoidReason::NoRoute)
+        } else if now - t.best_at >= AVOID_NO_PROGRESS_AFTER_S {
+            Some(AvoidReason::NoProgress)
+        } else {
+            None
+        };
+        match reason {
+            Some(r) => {
+                tracing::debug!(
+                    entity = item.entity_number,
+                    class = ?item.class,
+                    reason = ?r,
+                    dist,
+                    "EVT item_avoid"
+                );
+                self.until.insert(item.entity_number, now + AVOID_FOR_S);
+                self.track = None;
+            }
+            None => self.track = Some(t),
+        }
+        reason
+    }
+}
+
+/// The nearest visible item of `class` this bot could actually use: not on the avoid list,
+/// and — for health — only while the server would accept it ([`health_wanted`]). The filtered
+/// form of [`Worldview::nearest_item`]; the FSM's item rules go through this one.
+pub fn nearest_wanted_item<'a>(
+    view: &'a Worldview,
+    class: EntityClass,
+    avoid: &ItemAvoid,
+) -> Option<&'a crate::perception::PerceivedEntity> {
+    if class == EntityClass::ItemHealth && !health_wanted(view.self_state().health) {
+        return None;
+    }
+    let origin = view.self_state().origin;
+    view.items()
+        .filter(|e| e.class == class && !avoid.is_avoided(e.entity_number))
+        .min_by(|a, b| {
+            let da = (a.origin - origin).length_squared();
+            let db = (b.origin - origin).length_squared();
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+}
+
 fn base_value(class: EntityClass) -> f32 {
     match class {
         // Powerups (Eraser left these at default 1; we value them explicitly).
@@ -183,7 +398,11 @@ pub fn item_value(class: EntityClass, skill: &BotSkill) -> f32 {
 /// The best item to navigate toward: highest `value / distance`, considering the
 /// bot's health need (a low-health bot weights health/armor up). Returns the
 /// item's origin and class, or `None` if no item is visible.
-pub fn best_item_goal(view: &Worldview, skill: &BotSkill) -> Option<(Vec3, EntityClass)> {
+pub fn best_item_goal(
+    view: &Worldview,
+    skill: &BotSkill,
+    avoid: &ItemAvoid,
+) -> Option<(Vec3, EntityClass)> {
     let origin = view.self_state().origin;
     let low_health = view.is_low_health();
     let wants_health = health_wanted(view.self_state().health);
@@ -194,9 +413,14 @@ pub fn best_item_goal(view: &Worldview, skill: &BotSkill) -> Option<(Vec3, Entit
         // when every candidate is zero, so a health-pad-only scene would return
         // `Some((_, ItemHealth))` and its test would pass while the bug shipped.
         //
-        // Armor is deliberately NOT guarded: `Pickup_Armor` has no max check at all
-        // (`g_items.c:908+`) — it always takes the item and salvages the worse one.
+        // Armor has no cheap guard like this one. `Pickup_Armor` DOES refuse — "if we're
+        // already maxed out then we don't need the new armor" → `return false`
+        // (`vendor/yquake2/src/game/g_items.c`, `Pickup_Armor`'s salvage branch; a Plan 75
+        // comment here said it has "no max check at all", which was wrong) — but the test
+        // needs the armor TYPE held, which the wire does not carry. That case, and every
+        // other refusal, is caught from the outside by `avoid` (Plan 76 T3).
         .filter(|e| e.class != EntityClass::ItemHealth || wants_health)
+        .filter(|e| !avoid.is_avoided(e.entity_number))
         .map(|e| {
             let dist = (e.origin - origin).length().max(1.0);
             let mut val = item_value(e.class, skill);
@@ -236,6 +460,7 @@ pub fn best_item_goal_weighted(
     held_weapon: Option<Weapon>,
     health: i32,
     armor: i32,
+    avoid: &ItemAvoid,
 ) -> Option<(Vec3, EntityClass)> {
     let origin = view.self_state().origin;
 
@@ -267,8 +492,9 @@ pub fn best_item_goal_weighted(
         // the parameter, so reading the view here too would give it two sources of truth for the
         // same quantity; they agree at every current call site (`main.rs:160`, `:351`, `:480`) but
         // the signature exists to allow an override, and a silent disagreement is the kind of bug
-        // that survives review. Armor is not guarded — see `best_item_goal`.
+        // that survives review. Armor and every other refusal: `avoid` — see `best_item_goal`.
         .filter(|e| e.class != EntityClass::ItemHealth || health_wanted(health))
+        .filter(|e| !avoid.is_avoided(e.entity_number))
         .map(|e| {
             let dist = (e.origin - origin).length().max(1.0);
             let mut val = item_value(e.class, skill);
@@ -329,7 +555,15 @@ mod tests {
         let view = Worldview::from_frame(&Frame::default(), &ConfigStrings::default(), 0);
         let skill = BotSkill::default();
         assert!(
-            best_item_goal_weighted(&view, &skill, Some(Weapon::Blaster), 100, 100).is_none(),
+            best_item_goal_weighted(
+                &view,
+                &skill,
+                Some(Weapon::Blaster),
+                100,
+                100,
+                &ItemAvoid::new()
+            )
+            .is_none(),
             "no items in view → no goal"
         );
     }
@@ -356,12 +590,20 @@ mod tests {
 
         let view = view_at_health(100, 100, [0.0, 0.0, 0.0], &items);
         assert_eq!(
-            best_item_goal(&view, &skill).map(|(_, c)| c),
+            best_item_goal(&view, &skill, &ItemAvoid::new()).map(|(_, c)| c),
             None,
             "full health: the server refuses the pickup (g_items.c:842-848)"
         );
         assert_eq!(
-            best_item_goal_weighted(&view, &skill, Some(Weapon::Blaster), 100, 100).map(|(_, c)| c),
+            best_item_goal_weighted(
+                &view,
+                &skill,
+                Some(Weapon::Blaster),
+                100,
+                100,
+                &ItemAvoid::new()
+            )
+            .map(|(_, c)| c),
             None,
             "full health: same refusal, weighted picker"
         );
@@ -377,12 +619,20 @@ mod tests {
         // pass every negative assertion above and fail nothing.
         let view = view_at_health(60, 100, [0.0, 0.0, 0.0], &items);
         assert_eq!(
-            best_item_goal(&view, &skill).map(|(_, c)| c),
+            best_item_goal(&view, &skill, &ItemAvoid::new()).map(|(_, c)| c),
             Some(EntityClass::ItemHealth),
             "a guard, not a blanket filter"
         );
         assert_eq!(
-            best_item_goal_weighted(&view, &skill, Some(Weapon::Blaster), 60, 100).map(|(_, c)| c),
+            best_item_goal_weighted(
+                &view,
+                &skill,
+                Some(Weapon::Blaster),
+                60,
+                100,
+                &ItemAvoid::new()
+            )
+            .map(|(_, c)| c),
             Some(EntityClass::ItemHealth),
             "a guard, not a blanket filter (weighted)"
         );
@@ -399,12 +649,20 @@ mod tests {
         // it were a server rule.
         let view = view_at_health(100, 100, [0.0, 0.0, 0.0], &items);
         assert_eq!(
-            best_item_goal(&view, &skill).map(|(_, c)| c),
+            best_item_goal(&view, &skill, &ItemAvoid::new()).map(|(_, c)| c),
             Some(EntityClass::ItemArmor),
             "armor at full health is still a valid goal"
         );
         assert_eq!(
-            best_item_goal_weighted(&view, &skill, Some(Weapon::Blaster), 100, 100).map(|(_, c)| c),
+            best_item_goal_weighted(
+                &view,
+                &skill,
+                Some(Weapon::Blaster),
+                100,
+                100,
+                &ItemAvoid::new()
+            )
+            .map(|(_, c)| c),
             Some(EntityClass::ItemArmor),
             "armor at full health is still a valid goal (weighted)"
         );
@@ -424,7 +682,7 @@ mod tests {
         for health in [100i16, 60, 30, 10] {
             let view = view_at_health(health, 100, [0.0, 0.0, 0.0], &items);
             assert_eq!(
-                best_item_goal(&view, &skill).map(|(_, c)| c),
+                best_item_goal(&view, &skill, &ItemAvoid::new()).map(|(_, c)| c),
                 Some(EntityClass::ItemArmor),
                 "health {health}: equidistant armor still outranks the pack (4.0 > 2.0)"
             );
@@ -574,5 +832,184 @@ mod tests {
             mem.available(0, EntityClass::ItemHealth, 15.0),
             "seen stocked → available again immediately"
         );
+    }
+
+    // ── ItemAvoid (Plan 76 T3) ─────────────────────────────────────────────────────────────
+
+    /// Drive `avoid` for `secs` at 10 Hz toward the item at `goal`, rebuilding the view each
+    /// tick with `view_at(t)`. Returns the reason the item was avoided, if it was.
+    fn walk(
+        avoid: &mut ItemAvoid,
+        goal: [f32; 3],
+        has_route: bool,
+        secs: f32,
+        view_at: impl Fn(f32) -> Worldview,
+    ) -> Option<AvoidReason> {
+        let ticks = (secs * 10.0).round() as usize;
+        for i in 0..ticks {
+            avoid.tick(0.1);
+            let view = view_at(i as f32 * 0.1);
+            if let Some(r) = avoid.observe(&view, Vec3::from(goal), has_route) {
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    /// The entity number `view_at_health` gives its first item.
+    const ITEM0: i32 = 60;
+
+    #[test]
+    fn an_item_that_survives_being_stood_on_is_refused_and_avoided() {
+        // Maxed armor (or a weapon under DF_WEAPONS_STAY): the bot stands on the pad and the
+        // item stays on the wire. Before T3 the picker returned it forever.
+        let pad = [10.0, 0.0, -9.0];
+        let items = [(pad, ARMOR_MODEL)];
+        let skill = BotSkill::default();
+        let mut avoid = ItemAvoid::new();
+        let stand = |_t: f32| view_at_health(100, 100, [0.0, 0.0, 0.0], &items);
+        assert_eq!(
+            best_item_goal(&stand(0.0), &skill, &avoid).map(|(_, c)| c),
+            Some(EntityClass::ItemArmor),
+            "fixture guard: the pad is the goal to begin with"
+        );
+        assert_eq!(
+            walk(&mut avoid, pad, true, 3.0, stand),
+            Some(AvoidReason::Refused)
+        );
+        assert!(avoid.is_avoided(ITEM0));
+        assert_eq!(
+            best_item_goal(&stand(0.0), &skill, &avoid),
+            None,
+            "the refused pad is no longer offered"
+        );
+        assert_eq!(
+            best_item_goal_weighted(&stand(0.0), &skill, None, 100, 100, &avoid),
+            None,
+            "nor by the weighted picker"
+        );
+        assert!(nearest_wanted_item(&stand(0.0), EntityClass::ItemArmor, &avoid).is_none());
+    }
+
+    #[test]
+    fn a_collected_item_is_never_avoided() {
+        // The control for the test above: contact shorter than the refusal window, then the
+        // item leaves the wire (SVF_NOCLIENT) — that is a pickup, not a refusal.
+        let pad = [10.0, 0.0, -9.0];
+        let items = [(pad, ARMOR_MODEL)];
+        let mut avoid = ItemAvoid::new();
+        let got = walk(&mut avoid, pad, true, 0.5, |_| {
+            view_at_health(100, 0, [0.0, 0.0, 0.0], &items)
+        });
+        assert_eq!(got, None);
+        // Gone from the wire: the goal no longer matches a visible item.
+        let empty = view_at_health(100, 25, [0.0, 0.0, 0.0], &[]);
+        for _ in 0..30 {
+            avoid.tick(0.1);
+            assert_eq!(avoid.observe(&empty, Vec3::from(pad), true), None);
+        }
+        assert!(!avoid.is_avoided(ITEM0));
+    }
+
+    #[test]
+    fn an_item_with_no_route_is_avoided_quickly() {
+        // The navmesh case: the item is in view, the navigator has no plan toward it. Half a
+        // second, not five — the bot is steering a free heading the whole time.
+        let pad = [400.0, 0.0, 0.0];
+        let items = [(pad, ARMOR_MODEL)];
+        let mut avoid = ItemAvoid::new();
+        let got = walk(&mut avoid, pad, false, 2.0, |_| {
+            view_at_health(100, 0, [0.0, 0.0, 0.0], &items)
+        });
+        assert_eq!(got, Some(AvoidReason::NoRoute));
+        assert!(
+            avoid.now < 1.0,
+            "gave up after {} s — too slow for a pathless bot",
+            avoid.now
+        );
+    }
+
+    #[test]
+    fn a_one_tick_route_gap_is_not_no_route() {
+        // A replan tick with no pursue point must not condemn the item.
+        let pad = [400.0, 0.0, 0.0];
+        let items = [(pad, ARMOR_MODEL)];
+        let mut avoid = ItemAvoid::new();
+        for i in 0..40 {
+            avoid.tick(0.1);
+            // Walk toward it at 100 u/s so the progress rule stays quiet.
+            let view = view_at_health(100, 0, [i as f32 * 10.0, 0.0, 0.0], &items);
+            let has_route = i % 4 != 0; // every fourth tick has no route
+            assert_eq!(avoid.observe(&view, Vec3::from(pad), has_route), None);
+        }
+    }
+
+    #[test]
+    fn an_item_the_bot_is_not_closing_on_is_avoided() {
+        // A route exists but does not get there (goal snapped to a node the item is not on,
+        // or the bot is wedged): 300 u away and staying 300 u away.
+        let pad = [300.0, 0.0, 0.0];
+        let items = [(pad, ARMOR_MODEL)];
+        let mut avoid = ItemAvoid::new();
+        let got = walk(&mut avoid, pad, true, 8.0, |_| {
+            view_at_health(100, 0, [0.0, 0.0, 0.0], &items)
+        });
+        assert_eq!(got, Some(AvoidReason::NoProgress));
+    }
+
+    #[test]
+    fn a_bot_that_keeps_closing_is_left_alone() {
+        // 20 u/s — slow, but every 5 s window sees more than AVOID_PROGRESS_STEP of progress.
+        let pad = [400.0, 0.0, 0.0];
+        let items = [(pad, ARMOR_MODEL)];
+        let mut avoid = ItemAvoid::new();
+        let got = walk(&mut avoid, pad, true, 15.0, |t| {
+            view_at_health(100, 0, [t * 20.0, 0.0, 0.0], &items)
+        });
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn a_fight_in_the_middle_does_not_count_against_the_item() {
+        // 3 s of walking, a 6 s gap with no observation (combat owns the legs), then the same
+        // goal again: the gap must restart the clocks, not trip the 5 s no-progress rule.
+        let pad = [300.0, 0.0, 0.0];
+        let items = [(pad, ARMOR_MODEL)];
+        let mut avoid = ItemAvoid::new();
+        let still = |_t: f32| view_at_health(100, 0, [0.0, 0.0, 0.0], &items);
+        assert_eq!(walk(&mut avoid, pad, true, 3.0, still), None);
+        for _ in 0..60 {
+            avoid.tick(0.1);
+        }
+        assert_eq!(walk(&mut avoid, pad, true, 3.0, still), None);
+    }
+
+    #[test]
+    fn avoidance_expires_and_reset_clears_it() {
+        let pad = [400.0, 0.0, 0.0];
+        let items = [(pad, ARMOR_MODEL)];
+        let mut avoid = ItemAvoid::new();
+        let far = |_t: f32| view_at_health(100, 0, [0.0, 0.0, 0.0], &items);
+        assert!(walk(&mut avoid, pad, false, 2.0, far).is_some());
+        assert!(avoid.is_avoided(ITEM0));
+        let mut cleared = avoid.clone();
+        cleared.reset();
+        assert!(!cleared.is_avoided(ITEM0), "death / map change forgets");
+        for _ in 0..((AVOID_FOR_S * 10.0) as usize + 5) {
+            avoid.tick(0.1);
+        }
+        assert!(!avoid.is_avoided(ITEM0), "and it times out on its own");
+    }
+
+    #[test]
+    fn a_non_item_goal_is_not_tracked() {
+        // A roam node or an enemy position must never be charged to some nearby item.
+        let items = [([300.0, 0.0, 0.0], ARMOR_MODEL)];
+        let mut avoid = ItemAvoid::new();
+        let got = walk(&mut avoid, [0.0, 500.0, 0.0], false, 10.0, |_| {
+            view_at_health(100, 0, [0.0, 0.0, 0.0], &items)
+        });
+        assert_eq!(got, None);
+        assert!(!avoid.is_avoided(ITEM0));
     }
 }

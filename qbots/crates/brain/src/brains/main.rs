@@ -70,6 +70,9 @@ pub struct MainBrain {
     map_items: Vec<MapItem>,
     /// Per-bot memory of which map items are currently taken (Plan 30 T2), PVS-honest.
     item_memory: items::ItemMemory,
+    /// Visible items not worth walking to right now — no route, refused pickup, no progress
+    /// (Plan 76 T3). Every item picker and the FSM's item rules consult it.
+    item_avoid: items::ItemAvoid,
     /// Monotonic seconds since connect (accumulated from `dt`) — the clock for `item_memory`.
     time: f32,
     /// Winning/losing read for chase/disengage decisions (Plan 29). Reset on target change.
@@ -106,6 +109,7 @@ impl MainBrain {
             roam_as_position: false,
             map_items: Vec::new(),
             item_memory: items::ItemMemory::new(),
+            item_avoid: items::ItemAvoid::new(),
             time: 0.0,
             engage: crate::engage::EngageTracker::new(),
             last_health: 100,
@@ -156,9 +160,14 @@ impl MainBrain {
         }
         // Else fall back to the PVS-visible loadout-aware picker (weapon when weak, health/armor
         // when hurt but nothing map-known reachable).
-        if let Some((p, _)) =
-            items::best_item_goal_weighted(view, &self.skill, ss.held_weapon, ss.health, ss.armor)
-        {
+        if let Some((p, _)) = items::best_item_goal_weighted(
+            view,
+            &self.skill,
+            ss.held_weapon,
+            ss.health,
+            ss.armor,
+            &self.item_avoid,
+        ) {
             return NavGoal::Position(p);
         }
         let pos = ss.origin;
@@ -254,6 +263,8 @@ impl crate::brains::core::Brain for MainBrain {
         // Mirrors the constructor's `ItemMemory::new()` — if that ever takes a custom
         // trust range, this must too (a silent revert would resurrect N16 per-range).
         self.item_memory = items::ItemMemory::new();
+        // Plan 76 T3: entity numbers belong to the old level.
+        self.item_avoid.reset();
     }
 
     /// The danger/popularity heatmap cost weights for this bot — the caller feeds these into the
@@ -296,6 +307,8 @@ impl crate::brains::core::Brain for MainBrain {
         // N15 (T22): a bot killed on a train/lift/in water respawns elsewhere — the
         // traversal latch must not follow it (a boarded latch zeroes movement forever).
         self.traverse.reset();
+        // Plan 76 T3: the respawn loadout is empty — whatever was refused is wanted again.
+        self.item_avoid.reset();
     }
 
     /// Decide one frame. `ctx.nav` is the injected navigator (None before the map loads).
@@ -320,6 +333,7 @@ impl crate::brains::core::Brain for MainBrain {
         // frame (Plan 30 T2/T3) — PVS-honest, per-bot.
         self.time += dt;
         self.item_memory.observe(&self.map_items, view, self.time);
+        self.item_avoid.tick(dt);
         // Per-tick seed; CombatDriver mixes in its own per-bot ordinal so the fleet
         // does not draw identical jitter on shared server frames (fleet jitter audit).
         let jitter = ticks;
@@ -366,7 +380,14 @@ impl crate::brains::core::Brain for MainBrain {
         // A weapon pickup we could grab to escape the Blaster phase (weighted picker puts
         // weapons first while we hold the Blaster).
         let weapon_in_reach = matches!(
-            items::best_item_goal_weighted(view, &self.skill, held, health, self_ss.armor),
+            items::best_item_goal_weighted(
+                view,
+                &self.skill,
+                held,
+                health,
+                self_ss.armor,
+                &self.item_avoid
+            ),
             Some((_, crate::perception::EntityClass::ItemWeapon))
         );
         let flee_hard = self.cfg.combat_enabled
@@ -459,12 +480,12 @@ impl crate::brains::core::Brain for MainBrain {
                         tracing::debug!(target = ?combat_dec.target_entity, "EVT chase start");
                         self.chasing = true;
                     }
-                    self.fsm.tick(view, cm) // chase the last-known pos
+                    self.fsm.tick(view, cm, &self.item_avoid) // chase the last-known pos
                 }
             }
         } else {
             self.chasing = false; // no target — any chase is over
-            self.fsm.tick(view, cm)
+            self.fsm.tick(view, cm, &self.item_avoid)
         };
 
         let mut mv = MovementIntent::new();
@@ -507,6 +528,7 @@ impl crate::brains::core::Brain for MainBrain {
                 view.self_state().held_weapon,
                 view.self_state().health,
                 view.self_state().armor,
+                &self.item_avoid,
             ) {
                 // Seek the highest-value visible item (powerups, armor, weapons)
                 // weighted by value/distance and — for `main` (Plan 45) — by loadout
@@ -536,6 +558,13 @@ impl crate::brains::core::Brain for MainBrain {
                 NavGoal::Position(pos)
             };
 
+            // Plan 76 T3: where we are walking, when it is a fixed position (an item pad, a
+            // roam node as a position). `ItemAvoid::observe` works out below whether it is an
+            // item and how the walk to it is going.
+            let walk_to = match &goal {
+                NavGoal::Position(p) => Some(*p),
+                _ => None,
+            };
             nav.set_goal(goal, pos);
             // String-pull the path into longer straight runs (Plan 14 T1).
             if let Some(cm) = cm {
@@ -564,6 +593,13 @@ impl crate::brains::core::Brain for MainBrain {
                 Some(c) => nav.pursue_target_safe(pos, c),
                 None => nav.pursue_target(pos),
             };
+            // Plan 76 T3: judge the walk to an item goal — no route, standing on it with it
+            // still there, or not closing. An avoided item drops out of every picker from the
+            // next tick, so the goal chain moves on to the next item or to roaming instead of
+            // parking on a pad or steering a free heading at something unroutable.
+            if let (Some(p), None) = (walk_to, &goal_override) {
+                self.item_avoid.observe(view, p, pursue_pt.is_some());
+            }
 
             // Resolve enemy position + distance (if we have a target in view). While
             // hard-fleeing (Plan 45) we treat the enemy as absent for the distance-band
@@ -1054,6 +1090,66 @@ mod tests {
         assert!(
             !b.traverse.gates(&nav, None, Vec3::ZERO, 0.1).ride_active,
             "set_map reset the ride latch"
+        );
+    }
+
+    /// Plan 76 T3, end to end through the main brain: an item in view that the navigator
+    /// cannot route to (`StubNav.pursue == None`, the navmesh-with-no-lift case) is the goal
+    /// for a moment, then drops out, and the goal chain moves on to roaming the map. Before
+    /// T3 it stayed the goal forever and the bot steered a free heading on the spot.
+    #[test]
+    fn an_unroutable_item_stops_being_the_goal() {
+        use crate::brains::core::{tiny_map, Brain as _};
+        use crate::nav_mode::StubNav;
+        use crate::perception::Worldview;
+        use client::parse::ConfigStrings;
+        use client::CS_MODELS;
+        use q2proto::{EntityState, Frame};
+
+        let mut cs = ConfigStrings::default();
+        cs.set(CS_MODELS + 40, "models/items/armor/body/tris.md2");
+        let mut frame = Frame::default();
+        frame.playerstate.stats[1] = 100; // STAT_HEALTH
+        frame.entities.push(EntityState {
+            number: 60,
+            modelindex: 40,
+            origin: [400.0, 0.0, 0.0],
+            ..Default::default()
+        });
+        let view = Worldview::from_frame(&frame, &cs, 0);
+        let item = NavGoal::Position(Vec3::new(400.0, 0.0, 0.0));
+
+        let mut brain = MainBrain::new(BotSkill::default(), BrainConfig::default());
+        brain.set_map(tiny_map());
+        let mut nav = StubNav::default(); // pursue: None — no route to anything
+        let tick = |brain: &mut MainBrain, nav: &mut StubNav, ticks| {
+            brain.tick(BrainContext {
+                view: &view,
+                nav: Some(nav),
+                cm: None,
+                dt: 0.1,
+                ticks,
+                goal_override: None,
+            });
+        };
+        tick(&mut brain, &mut nav, 1);
+        assert_eq!(
+            nav.last_goal,
+            Some(item.clone()),
+            "fixture guard: the visible armor is the first goal"
+        );
+        for t in 2..20 {
+            tick(&mut brain, &mut nav, t);
+        }
+        assert_ne!(
+            nav.last_goal,
+            Some(item),
+            "2 s with no route: the item must have been given up"
+        );
+        assert!(
+            matches!(nav.last_goal, Some(NavGoal::Waypoint(_))),
+            "and the bot is roaming the map instead, got {:?}",
+            nav.last_goal
         );
     }
 

@@ -120,6 +120,9 @@ pub struct Q3Brain<P: GoalPolicy = NullPolicy> {
     traverse: TraversalExecutor,
     /// Skill used only for the shared item-value model (`items::best_item_goal`).
     item_skill: BotSkill,
+    /// Visible items not worth walking to right now (Plan 76 T3) — consulted by every
+    /// `items::best_item_goal` call below.
+    item_avoid: items::ItemAvoid,
 
     // ── combat sub-state (filled T2–T5) ────────────────────────────────────────────────
     /// The current enemy entity number, if engaged.
@@ -201,6 +204,7 @@ impl<P: GoalPolicy> Q3Brain<P> {
             recovery: Recovery::new(),
             traverse: TraversalExecutor::new(),
             item_skill: BotSkill::default(),
+            item_avoid: items::ItemAvoid::new(),
             enemy: None,
             last_enemy_pos: None,
             last_health: 100,
@@ -248,7 +252,8 @@ impl<P: GoalPolicy> Q3Brain<P> {
     /// Resolve the roam long-term-goal: the highest-value visible item, else the next roam
     /// waypoint (cycled every ~5 s), else hold position. Mirrors `MainBrain`'s roam ladder.
     fn roam_goal(&mut self, view: &crate::perception::Worldview, ticks: u32, pos: Vec3) -> NavGoal {
-        if let Some((item_pos, _)) = items::best_item_goal(view, &self.item_skill) {
+        if let Some((item_pos, _)) = items::best_item_goal(view, &self.item_skill, &self.item_avoid)
+        {
             return NavGoal::Position(item_pos);
         }
         if !self.roam_nodes.is_empty() {
@@ -284,6 +289,10 @@ impl<P: GoalPolicy> Q3Brain<P> {
         view: &crate::perception::Worldview,
         mv: &mut MovementIntent,
     ) -> bool {
+        let walk_to = match &goal {
+            NavGoal::Position(p) => Some(*p),
+            _ => None,
+        };
         nav.update(pos, cm);
         nav.set_goal(goal, pos);
         if let Some(cm) = cm {
@@ -296,6 +305,12 @@ impl<P: GoalPolicy> Q3Brain<P> {
             Some(c) => nav.pursue_target_safe(pos, c),
             None => nav.pursue_target(pos),
         };
+
+        // Plan 76 T3: judge the walk to an item goal — no route, standing on it with it still
+        // there, or not closing — so an item that cannot be had drops out of the pickers.
+        if let Some(p) = walk_to {
+            self.item_avoid.observe(view, p, pursue_pt.is_some());
+        }
 
         // View yaw: steer along the path look-ahead.
         let ideal_yaw = pursue_pt
@@ -468,7 +483,8 @@ impl<P: GoalPolicy> Q3Brain<P> {
     /// Goal while retreating: grab the best nearby item if one exists (back away *toward* a
     /// pickup, Q3 `BotLongTermGoal(retreat=true)`); otherwise step directly away from the enemy.
     fn retreat_goal(&self, view: &crate::perception::Worldview) -> NavGoal {
-        if let Some((item_pos, _)) = items::best_item_goal(view, &self.item_skill) {
+        if let Some((item_pos, _)) = items::best_item_goal(view, &self.item_skill, &self.item_avoid)
+        {
             return NavGoal::Position(item_pos);
         }
         let pos = view.self_state().origin;
@@ -908,6 +924,8 @@ impl<P: GoalPolicy + Send> Brain for Q3Brain<P> {
         // failure (main.rs gates it on `if let Some(map_nav)`) — on_death is the
         // load-bearing hook; keep both.
         self.traverse.reset();
+        // Plan 76 T3: entity numbers belong to the old level.
+        self.item_avoid.reset();
     }
 
     fn status(&self) -> &str {
@@ -930,6 +948,8 @@ impl<P: GoalPolicy + Send> Brain for Q3Brain<P> {
         self.return_node = Q3Node::SeekLtg;
         // N15 (T22): the traversal latch must not outlive the death.
         self.traverse.reset();
+        // Plan 76 T3: the respawn loadout is empty — what was refused is wanted again.
+        self.item_avoid.reset();
     }
 
     fn tick(&mut self, ctx: BrainContext) -> BrainOutput {
@@ -942,6 +962,7 @@ impl<P: GoalPolicy + Send> Brain for Q3Brain<P> {
             goal_override,
         } = ctx;
         self.time += dt;
+        self.item_avoid.tick(dt);
 
         let pos = view.self_state().origin;
         let health = view.self_state().health;
@@ -1008,7 +1029,7 @@ impl<P: GoalPolicy + Send> Brain for Q3Brain<P> {
                     other => {
                         let goal = match other {
                             Q3Node::SeekNbg | Q3Node::BattleNbg => {
-                                items::best_item_goal(view, &self.item_skill)
+                                items::best_item_goal(view, &self.item_skill, &self.item_avoid)
                                     .map(|(p, _)| NavGoal::Position(p))
                                     .unwrap_or_else(|| self.roam_goal(view, ticks, pos))
                             }
