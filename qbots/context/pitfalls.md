@@ -2393,3 +2393,75 @@ not universal.
 - qbots: `crates/world/src/collision.rs` (`point_contents` :201, `trace_to_leaf` :453) —
   Plan 75 T7-c, harvested at T27 per the plan's follow-up table
 - vendor: `common/collision.c:809, :549`
+
+# A "bogus" edge may be the only way out — removing wrong data needs a directed reachability check
+
+**Problem (qbots, Plan 76 T1; exposed by Plan 75 T6).** `NavGraph::generate` builds each
+direction of a flat edge from its own hull sweep, and a sweep is not symmetric: a hull that
+*starts* flush against a wall reports `fraction = 0.0, startsolid = false` for a move the
+opposite sweep completes at `1.0` (q2dm5 alcove at (-128,1128,280)). So walk edges existed INTO
+some spots and none OUT. Nobody saw it, because the level-ground "jump" edges Plan 75 T6 rightly
+removed were, by accident, the exits. After T6 two q2dm5 spawns reached 4 and 6 nodes, three
+q2dm3 spawns 122–272; unreachable ordered spawn pairs went q2dm3 20→33/42, q2dm4 0→28/110,
+q2dm5 0→39/72. T8's census and the fleet's load gate both said 9/9, 11/11, 7/7: `components()`
+groups over the **undirected** view, and A\* does not ignore direction. The band run could not
+see it either — it is q2dm1, which was unaffected.
+
+**Fix / How to avoid.** `flat_hull_clear` accepts either sweep direction (only when the forward
+one did not start in solid). More generally: before deleting edges or nodes that are "obviously
+wrong", measure **directed** reach from every spawn before and after — `directed_spawn_reach`,
+pinned by `crates/world/tests/spawn_reach.rs` — on every map, not the benchmark map. Wrong data
+that something depends on is still load-bearing. And a gate that answers "is there an edge
+chain" is not a gate on "can A\* get there".
+
+## Sources
+- qbots: `crates/world/src/navgraph.rs` (`flat_hull_clear`, `generate`),
+  `crates/world/src/build.rs` (`directed_spawn_reach`, `check_spawn_connectivity`)
+
+# A mask change at a `point_contents` site changes what the SCAN skips, not what the player hits
+
+**Problem (qbots, Plan 76 T1; introduced by Plan 75 T7).** T7 switched the column exit scans
+(`floor_waypoints_multi`, heightfield `column_floors`) to `MASK_PLAYERSOLID`. `point_contents`
+answers for the whole leaf, and a leaf carries `PLAYERCLIP` from any detail clip brush inside
+it, filled or not. The scan — "step down until we are out of the brush we landed on" — then
+walked straight past open cavities whose floor a hull stands on: 59–267 nodes lost per stock
+map, and q2dm4's spawns split 7/4. The sibling entry above ("the nav leaf gate is vendor
+parity") is about not *loosening* the gate; this is the other half: a leaf bit is a coarse
+"something here matches", never "this point is blocked".
+
+**Fix / How to avoid.** Scans that only need "am I out of the solid I hit" stay `MASK_SOLID`;
+the decision "does a player fit" belongs to a brush-accurate hull trace under
+`MASK_PLAYERSOLID`. Same care for a probe that starts ON a floor located with a narrower mask:
+the navmesh headroom trace started inside 8 u clip slabs and dropped 386 q2dm4 cells until it
+retried from `STEP` above the floor.
+
+## Sources
+- qbots: `crates/world/src/navgraph.rs` (`floor_waypoints_multi`),
+  `crates/world/src/navmesh/heightfield.rs` (`column_floors`, `headroom_clear`)
+
+# Fixing perception switches on every consumer that was quietly dead — and fixing data re-tunes every heuristic keyed on it
+
+**Problem (qbots, Plan 76 T2/T3; exposed by Plan 75 T1 and T6).** Two cases of one shape.
+(1) Plan 75 T1 made map-placed items decode correctly. Every brain's roam goal is "best visible
+item", code that had almost never run. It has no notion of an item that cannot be had: the
+server refuses armor when the salvage would not raise the count (`Pickup_Armor` — a Plan 75
+comment claimed it has "no max check at all"), and the fleet-built navmesh has no route to most
+pads (q2dm3 191/364 spawn→item pairs). Bots parked on pads and paced at unroutable items.
+(2) `hybrid-segment` hands a leg to A\* near a jump edge. With ~35k bogus jump edges that was
+nearly everywhere, so `sg` was mostly A\* by accident — and topped the marathon on that basis.
+T6 removed the edges; `sg` became bare navmesh, pathless on 57 % of main-brain ticks (41 %
+before, 7.5 % after the fix). Neither showed in Plan 75's own checks: the band is `runtester`
+on `astar`, and the fleet smoke asserted "no panics".
+
+**Fix / How to avoid.** `items::ItemAvoid` judges an item goal from the outside — standing on
+it and it is still there, no route, not closing — and `HybridSegment` gives A\* the leg whenever
+the navmesh has no plan. Before landing a perception or data fix, grep for every consumer of
+the thing being fixed and ask what it does when it finally gets real input; after landing it,
+run an **old-vs-new head-to-head in the same match** with the brains and navmodes people
+actually field. Count pathless ticks and environment deaths, not just kills — on a lava map
+kills alone could not tell these builds apart.
+
+## Sources
+- qbots: `crates/brain/src/items.rs` (`ItemAvoid`), `crates/brain/src/fsm.rs` (`transition`),
+  `crates/brain/src/hybrid/segment.rs` (`navmesh_or_blind`)
+- vendor: `game/g_items.c` (`Pickup_Armor`, `Touch_Item`)

@@ -180,7 +180,19 @@ it does, painting 0.25 danger per second along the bot's own route).
 
 Commit: `task(T4): …`
 
-### T5: Live head-to-head, write down, close
+### T6: q2dm3 and q2dm7 — every spawn reaches every other (added 2026-12-04)
+
+**Files**: `crates/world/src/navgraph.rs`, `crates/world/src/build.rs`,
+`crates/world/tests/spawn_reach.rs`, brains as needed
+
+**What to do**: the human asked for the two pre-existing gaps to be fixed in this plan. Find
+the route a player actually takes between the disconnected regions on each map, add the edge
+kind the generator is missing, make the brains execute it, tighten `spawn_reach.rs` to 0 for
+both maps, cache version bump, live check with `spawn-to-point`.
+
+Commit: `task(T6): …`
+
+### T5: Live head-to-head, write down
 
 **What to do**: fixed build vs HEAD vs pre-Plan-75 on the live server, `as` and the human's
 `nm`/`sg` roster; record kills/deaths/env and the pathless share; pitfalls entries; SERIES.
@@ -215,7 +227,8 @@ Commit: `task(T5): …`
 
 ### Follow-ups (not in this plan)
 
-- q2dm3 16/42 and q2dm7 8/30 directed-unreachable spawn pairs predate Plan 75.
+- ~~q2dm3 16/42 and q2dm7 8/30 directed-unreachable spawn pairs predate Plan 75.~~ Pulled
+  into this plan as T6 at the human's request.
 - `check_spawn_connectivity` should gate on the directed measure once those are fixed.
 - The edge blacklist never expires within a map (Plan 75 T15); no live evidence of harm yet.
 - Pure `nm` has no lifts/ladders at all; its pathless share was 43 % before Plan 75.
@@ -228,3 +241,4 @@ Commit: `task(T5): …`
 - [ ] T3: `cargo test -p brain items` and `fsm` green; refused/unroutable item tests red first
 - [ ] T4: `cargo test -p qbots health_event` green with the rot case
 - [ ] T5: live numbers recorded; `just all` green on the pinned toolchain
+- [ ] T6: `spawn_reach.rs` asserts 0 unreachable pairs on q2dm3 and q2dm7

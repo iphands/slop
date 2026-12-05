@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 80% complete (4/5 tasks done: T1, T2, T3, T4)
+- Status: 83% complete (5/6 tasks done: T1–T5; T6 added 2026-12-04 at the human's request)
 - Start date: 2026-12-04
 - Plan: `context/plans/76_plan75_regressions.md`
 - Map cache: v28 at plan start → v29 (T1)
@@ -24,7 +24,8 @@
 | 2 | T2: `sg` hands the leg to A\* when the mesh has no route | `brain/src/hybrid/segment.rs` | **done** | `navmesh_or_blind`: after the navmesh's `set_goal`, no usable plan → A\* owns the leg for `MESH_BLIND_HOLD` (30 ticks), then the navmesh is re-probed from a forced fresh plan; A\* also keeps a ride edge it is executing. Tests over a real two-island mesh (`world::Heightfield` + `NavMesh::build`, no BSP): 3 new, **red first** (3 failed on the unfixed code); `stays_on_navmesh_in_open_space` rewritten — it used an EMPTY mesh and asserted `Navmesh`, i.e. it pinned the bug. `hr`/`rc`/`fb` read and left alone (they already fall through to A\*). |
 | 3 | T3: item-avoid list for pickers + FSM pickup rule | `brain/src/{items,fsm}.rs`, `brains/{main.rs,q3/mod.rs,xon/mod.rs,zb2.rs}` | **done** | `items::ItemAvoid` (per bot, by entity number, 20 s): **Refused** = within 24 u for 1 s and still on the wire; **NoRoute** = no pursue point for 0.5 s; **NoProgress** = goal for 5 s without closing 16 u; a > 0.5 s observation gap (a fight) restarts the clocks; reset on death and map change. Both pickers take it; `nearest_wanted_item` (health guard + avoid) replaces `view.nearest_item` in the FSM's pickup transition, `roam` and `flee`. Wired into main, q3 (so jev) and xon; zb2 keeps its own `is_blocked` and passes an empty list (deviation, below). T3's false armor comment corrected against `Pickup_Armor`. Tests: 9 `items`, 3 `fsm`, 1 main-brain end-to-end. **Mutation check** (avoid logic + guard disabled): 8 tests fail, incl. two of Plan 75 T3's. |
 | 4 | T4: megahealth rot is not damage | `qbots/src/main.rs` | **done** | `is_overheal_rot(prev, cur)` (`prev > 100` and a drop of exactly 1) gates block 2's `on_self_damage`; `health_event` itself is unchanged (rot IS a decrease — the stall monitor and the "being hit" log still see it). Test `health_event_rot_is_not_a_hit` (matches the `cargo test -p qbots health_event` filter). Found by reading, not observed live: no megahealth pickup was caught in the matches. |
-| 5 | T5: live head-to-head, write down, close | tracker, `context/pitfalls.md`, SERIES | pending | |
+| 5 | T5: live head-to-head, write down | tracker, `context/pitfalls.md` | **done** | **live**, two three-way matches on q2dm3 (pre-75 / Plan 75 head / fixed, same match, 24 bots, 10 min each, map did not change). Pathless share of main-brain ticks: `sg` 28–41 % → 50–57 % → **6–7.5 %**; `nm` 38–40 % → 46–50 % → 40 % (back to its pre-75 level; pure navmesh has no lifts — follow-up); `as` 0 throughout. Kills are within match-to-match noise in every group — not claimed as an improvement. Three pitfalls entries. "Close" is deferred: the human added T6. See Evidence r3/r4. |
+| 6 | T6: q2dm3 16/42 and q2dm7 8/30 unreachable spawn pairs | `world/src/{navgraph,build}.rs`, brains | in-progress | Added at the human's request ("fix the q2dm3 and q2dm7 unreachable spawns too"). Predates Plan 75. Investigation so far in Evidence T6. |
 
 ## Evidence
 
@@ -60,6 +61,41 @@ vs 26 / 45 / 24; main/sg 25 / 48 / 29 vs 26 / 60 / 40; q3-cam/nm 10 / 33 / 23 vs
 q3-cam/sg 11 / 43 / 23 vs 11 / 47 / 23. Kills are within noise; about half of all deaths are
 lava in both builds. Main-brain ticks with no pursue point at t=462 s: nm 3749 vs 5364,
 sg 2911 vs 4656 (of ~9,240 bot-ticks each).
+
+### Head-to-head r3 and r4 (2026-12-04, q2dm3, 10 min, 2 bots per group per build, one match each)
+
+r3's fixed build = T1+T2; r4's = T1–T4. K / D / env-deaths, then main-brain ticks with no
+pursue point out of ~12,000 (2 bots × 10 Hz × 600 s).
+
+| Group | Match | pre-75 | Plan 75 head | fixed |
+|---|---|---|---|---|
+| main/as | r3 | 37 / 47 / 9 — 0 | 27 / 47 / 13 — 0 | 34 / 45 / 12 — 0 |
+| main/as | r4 | 40 / 57 / 19 — 0 | 44 / 50 / 22 — 0 | 37 / 52 / 19 — 0 |
+| main/sg | r3 | 39 / 55 / 22 — 4976 | 38 / 72 / 31 — 6858 | 25 / 50 / 16 — **904** |
+| main/sg | r4 | 38 / 46 / 19 — 3341 | 29 / 72 / 38 — 5984 | 40 / 61 / 27 — **700** |
+| main/nm | r3 | 44 / 67 / 33 — 4517 | 31 / 77 / 40 — 6052 | 36 / 82 / 48 — 5174 |
+| main/nm | r4 | 26 / 54 / 27 — 4752 | 23 / 78 / 36 — 5527 | 31 / 77 / 37 — 4778 |
+| q3-cam/sg | r3 | 13 / 50 / 21 | 27 / 58 / 23 | 22 / 38 / 11 |
+| q3-cam/sg | r4 | 21 / 57 / 31 | 14 / 59 / 28 | 19 / 52 / 26 |
+
+What this supports: the `sg` pathless share is fixed (both matches, an order of magnitude).
+`nm`'s item regression is undone in r4 (4778 vs 5527 at head, 4752 before) — r3's fixed build
+did not have T3 yet. What it does not support: any claim about kills; the same build swings
+by ±10 kills between r3 and r4. Lava is roughly half of all deaths in every build.
+`EVT item_avoid` in r4's fixed build: 257 events (227 NoRoute, 30 NoProgress, 0 Refused) —
+nm 182, sg 40, q3/sg 28, as 7. Refused never fired live; it is covered by unit tests only.
+
+### T6 — investigation (2026-12-04)
+
+The generator has walk/stair edges, jump-DOWN edges, ladder/train/plat rides and teleports.
+It has no jump-up, no same-height gap jump, no crouch. Mover edges exist on both maps and do
+not bridge the gaps. q2dm3, nearest approaches between what the ground floor reaches and
+what reaches the middle tier: a 48 u ledge at (-97,55,168)→(-97,-17,216); a 135 u same-height
+gap at z=232, x≈-553; the 156 u slime-pit crossing between the lift ledge (floor 192) and the
+south ledge (floor 144). The top tier's ladder base (-217,-425,216) sits on a 9-node island.
+q2dm7: the unreachable storey (427 nodes, floors 128/192) has no reachable node within 260 u
+at a jumpable height; the walkable ramp at x≈1280 is in the reachable set and does not lead
+there; no crouch-only passages on either map (scanned).
 
 ## Deviations
 
