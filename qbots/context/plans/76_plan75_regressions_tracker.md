@@ -2,7 +2,8 @@
 
 ## Overview
 
-- Status: 83% complete (5/6 tasks done: T1–T5; T6 added 2026-12-04 at the human's request)
+- Status: 100% of tasks done (6/6). Closing pending the final three-way match (r5) and the
+  human's review.
 - Start date: 2026-12-04
 - Plan: `context/plans/76_plan75_regressions.md`
 - Map cache: v28 at plan start → v29 (T1)
@@ -25,7 +26,7 @@
 | 3 | T3: item-avoid list for pickers + FSM pickup rule | `brain/src/{items,fsm}.rs`, `brains/{main.rs,q3/mod.rs,xon/mod.rs,zb2.rs}` | **done** | `items::ItemAvoid` (per bot, by entity number, 20 s): **Refused** = within 24 u for 1 s and still on the wire; **NoRoute** = no pursue point for 0.5 s; **NoProgress** = goal for 5 s without closing 16 u; a > 0.5 s observation gap (a fight) restarts the clocks; reset on death and map change. Both pickers take it; `nearest_wanted_item` (health guard + avoid) replaces `view.nearest_item` in the FSM's pickup transition, `roam` and `flee`. Wired into main, q3 (so jev) and xon; zb2 keeps its own `is_blocked` and passes an empty list (deviation, below). T3's false armor comment corrected against `Pickup_Armor`. Tests: 9 `items`, 3 `fsm`, 1 main-brain end-to-end. **Mutation check** (avoid logic + guard disabled): 8 tests fail, incl. two of Plan 75 T3's. |
 | 4 | T4: megahealth rot is not damage | `qbots/src/main.rs` | **done** | `is_overheal_rot(prev, cur)` (`prev > 100` and a drop of exactly 1) gates block 2's `on_self_damage`; `health_event` itself is unchanged (rot IS a decrease — the stall monitor and the "being hit" log still see it). Test `health_event_rot_is_not_a_hit` (matches the `cargo test -p qbots health_event` filter). Found by reading, not observed live: no megahealth pickup was caught in the matches. |
 | 5 | T5: live head-to-head, write down | tracker, `context/pitfalls.md` | **done** | **live**, two three-way matches on q2dm3 (pre-75 / Plan 75 head / fixed, same match, 24 bots, 10 min each, map did not change). Pathless share of main-brain ticks: `sg` 28–41 % → 50–57 % → **6–7.5 %**; `nm` 38–40 % → 46–50 % → 40 % (back to its pre-75 level; pure navmesh has no lifts — follow-up); `as` 0 throughout. Kills are within match-to-match noise in every group — not claimed as an improvement. Three pitfalls entries. "Close" is deferred: the human added T6. See Evidence r3/r4. |
-| 6 | T6: q2dm3 16/42 and q2dm7 8/30 unreachable spawn pairs | `world/src/{navgraph,build}.rs`, brains | in-progress | Added at the human's request ("fix the q2dm3 and q2dm7 unreachable spawns too"). Predates Plan 75. Investigation so far in Evidence T6. |
+| 6 | T6: q2dm3 16/42 and q2dm7 8/30 unreachable spawn pairs | `world/src/{navgraph,build,deadly,mapcache}.rs`, `brain/src/{traverse,nav,ride,move_ctrl}.rs`, `world/tests/spawn_reach.rs` | **done** | `73d9e08c8` + `a1b0b11a2`. Both maps 0 unreachable pairs (all 8 stock maps 0). Two missing capabilities, neither a jump edge: hull-supported floor (q2dm3 rafters) and jump-mounted ladders (`LadderMount::Hang` q2dm3 alcove, `::Leap` q2dm3→none / q2dm7 moat, one-way, added after the drop passes). Live work found nine execution faults, all fixed with tests — see Evidence T6. Cache v31. |
 
 ## Evidence
 
@@ -96,6 +97,45 @@ south ledge (floor 144). The top tier's ladder base (-217,-425,216) sits on a 9-
 q2dm7: the unreachable storey (427 nodes, floors 128/192) has no reachable node within 260 u
 at a jumpable height; the walkable ramp at x≈1280 is in the reachable set and does not lead
 there; no crouch-only passages on either map (scanned).
+
+### T6 — result (2026-12-04)
+
+Offline (fresh generate, stored edge directions): unreachable ordered spawn pairs, all eight
+stock maps: 0. Pinned by `crates/world/tests/spawn_reach.rs` (q2dm3/4/5/7 == 0, the rafter and
+hanging-ladder links by name, the leap edge's one-way-ness and its absence on q2dm3).
+
+Live, `spawn-to-point` from random spawns. q2dm3 on noir.lan (the parked map); q2dm7 on a
+**private localhost-only `q2ded`** built from `vendor/yquake2` in the scratchpad (the human's
+server was not re-mapped):
+
+| Map / target | First try | Final |
+|---|---|---|
+| q2dm3 top tier, 16 bots | 5/16 | 16/16, 16/16, 16/16 |
+| q2dm3 top → ground floor, 16 bots | — | 16/16 |
+| q2dm7 upper storey, 16 bots | (5-bot groups) 8/15 | 16/16, 16/16, 16/16 |
+| q2dm7 upper storey → basement, 16 bots | — | 14/16 (2 fell in the basement slime — not chased) |
+
+What the live runs found, in order (each reproduced from logs, fixed, unit-tested):
+1. A 24 u riser stored as a walk edge (`walkable_stair` slices it into two 12 u steps; pmove
+   steps 18): `type_riser_hops` re-types uphill walk edges a step-slide walk cannot do but a
+   hop can (0.2–0.8 % of edges per map).
+2. A held jump is ignored by the engine (`PMF_JUMP_HELD`): `MovementController` now releases
+   it for one command on landing — applies to every brain and every jump.
+3. Ride legs fell to the 1.5 s walking give-up (a ladder takes ~1.8 s, a train wait ~13 s):
+   `RIDE_GIVEUP_TICKS` = 20 s, and no orbit watchdog on a ride leg. Pre-existing; also lifts.
+4. Climb direction read from the bot's height: past the exit's height ⇒ "descending" ⇒ hopping
+   on top of the brush. Direction now from the leg's endpoints.
+5. Hang mount: jumping with sideways speed, pushing in too late, a circular spot tolerance that
+   left the bot 1 u under the brush, and a forward-only walk helper that could not step back.
+6. Queue under the ladder deadlocked the mount: one bot at a time (`ladder_busy`,
+   `mount_spot_taken`), and the leg now STARTS at the alcove mouth so the queue forms outside.
+7. Step-off 19 u below a ladder's top while still on the rungs ⇒ hover. Pre-existing.
+8. A ladder's top counted as reached from 22 u below ⇒ hanging. Pre-existing.
+9. Arriving beside a walk-in ladder at speed ⇒ climbing its side and wedging. Pre-existing.
+   Plus: nodes on 65° banks (hull-rest on `nz < 0.7`) routed bots into q2dm7's slime.
+
+Items 2, 3, 7, 8 and 9 change behaviour on every ladder/lift/jump on every map, not only these
+two. The r5 match below is the regression check for that.
 
 ## Deviations
 

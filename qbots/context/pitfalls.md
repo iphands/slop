@@ -2465,3 +2465,47 @@ kills alone could not tell these builds apart.
 - qbots: `crates/brain/src/items.rs` (`ItemAvoid`), `crates/brain/src/fsm.rs` (`transition`),
   `crates/brain/src/hybrid/segment.rs` (`navmesh_or_blind`)
 - vendor: `game/g_items.c` (`Pickup_Armor`, `Touch_Item`)
+
+# A "walkable" edge the engine cannot walk: model pmove's step, not a slice of the rise
+
+**Problem (qbots, Plan 76 T6).** `walkable_stair` validates a climb by slicing the rise into
+equal sub-steps of at most `STEP` (18). A single 24 u riser passes as two 12 u steps, so the
+graph stored a walk edge that `PM_StepSlideMove` cannot do — it lifts the hull 18 u, once —
+and 11 of 16 live bots stopped dead at q2dm3's ladder alcove. The same shape of mistake
+appeared four more times in this task: reading climb direction from the bot's height instead
+of the leg, counting a ladder's top as reached from 22 u below it, a give-up timer sized for
+walking applied to rides, and nodes on 65° banks (the hull FITS, but `nz < 0.7` gives no
+ground contact and the player slides off).
+
+**Fix / How to avoid.** When a generator or executor rule stands in for an engine rule, port
+the engine rule: `step_walk` replays step-slide (forward, else lift ≤ 18, forward, settle)
+and the riser edge becomes a hop; ground needs `plane.normal[2] ≥ 0.7`
+(`PM_CatagorizePosition`). And a held button does nothing in Q2 (`PMF_JUMP_HELD`) — anything
+that "presses jump" every tick must release it on landing (`MovementController::build_cmd`).
+Then check it LIVE with several bots at once: four of the nine faults only appeared with a
+queue on the same ladder.
+
+## Sources
+- qbots: `crates/world/src/navgraph.rs` (`step_walk`, `type_riser_hops`, `hull_rest_z`),
+  `crates/brain/src/{move_ctrl,traverse,nav}.rs`
+- vendor: `common/pmove.c` (`PM_StepSlideMove`, `PM_CatagorizePosition`, `PM_CheckJump`)
+
+# Ladders that do not reach the floor are mounted — and the queue must form away from them
+
+**Problem (qbots, Plan 76 T6).** `add_ladder_edges` anchored a ladder at "the floor node at
+its foot" and skipped ladders with none. Two such ladders were the only way to a spawn tier:
+q2dm3's alcove ladder hangs 72 u up (a standing jump reaches it), q2dm7's rises out of a slime
+moat (a running jump from the bank). Once mounted, a second problem: players are solid, and a
+bot queueing under a hanging ladder occupies exactly the space the mounting bot's jump needs,
+so the two deadlock; a follower on the rungs traps the leader against the exit's lintel.
+
+**Fix / How to avoid.** `LadderMount::{Hang, Leap}` on `RideInfo` (serialized; cache v30+).
+Leap edges are one-way and added LAST, after the drop passes — those group over the
+undirected graph, and an early up-edge made the storey look connected so its way back down was
+never built. For execution: one bot on a hanging ladder at a time, and put the leg's START a
+safe distance from the ladder so the queue forms there, not underneath.
+
+## Sources
+- qbots: `crates/world/src/build.rs` (`hang_mount`, `leap_mount`, `add_ladder_leap_edges`),
+  `crates/brain/src/ride.rs` (`ladder_busy`, `mount_spot_taken`), `traverse.rs`
+  (`ladder_mount_step`)
