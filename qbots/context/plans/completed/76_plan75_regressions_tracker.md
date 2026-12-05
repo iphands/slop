@@ -2,8 +2,7 @@
 
 ## Overview
 
-- Status: 100% of tasks done (6/6). Closing pending the final three-way match (r5) and the
-  human's review.
+- Status: 100% complete (6/6 tasks done). Closed 2026-12-04.
 - Start date: 2026-12-04
 - Plan: `context/plans/76_plan75_regressions.md`
 - Map cache: v28 at plan start → v29 (T1)
@@ -135,7 +134,21 @@ What the live runs found, in order (each reproduced from logs, fixed, unit-teste
    Plus: nodes on 65° banks (hull-rest on `nz < 0.7`) routed bots into q2dm7's slime.
 
 Items 2, 3, 7, 8 and 9 change behaviour on every ladder/lift/jump on every map, not only these
-two. The r5 match below is the regression check for that.
+two. The r5 match is the regression check for that:
+
+**r5** (q2dm3, 10 min, 2 bots per group per build, pre-75 / Plan 75 head / fixed = T1–T6),
+K / D / env — pathless main-brain ticks — completed ladder climbs:
+
+| Group | pre-75 | Plan 75 head | fixed |
+|---|---|---|---|
+| main/as | 29 / 60 / 23 — 0 — 9 | 35 / 42 / 18 — 0 — 23 | 45 / 45 / 16 — 0 — 24 |
+| main/sg | 30 / 56 / 26 — 3425 — 0 | 28 / 58 / 31 — 7487 — 0 | 38 / 54 / 14 — 840 — 28 |
+| main/nm | 30 / 65 / 29 — 4027 — 0 | 36 / 71 / 32 — 6164 — 0 | 24 / 78 / 44 — 4914 — 0 |
+| q3-cam/sg | 15 / 60 / 32 | 14 / 51 / 15 | 19 / 39 / 19 — 25 climbs |
+
+One match: kills swing ±10 between matches of the same build, so this says "no regression
+visible", not "better". `nm` is the worst group in r5 and the best in r4 — noise, and pure
+navmesh has no ladder edges at all (the follow-up below).
 
 ## Deviations
 

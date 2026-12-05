@@ -1,6 +1,6 @@
 # Plan 76 — Fix what Plan 75 broke or exposed: one-way nav edges, hybrid-segment arbitration, uncollectable item goals
 
-> **Status**: in-progress
+> **Status**: done
 > **Created**: 2026-12-04
 > **Depends on**: Plan 75 (reviews its commit range `c4bfc3dfe..9f0a8811d`)
 > **Goal**: Bots path out of every spawn again, `sg` bots have a route when the navmesh has none, and no brain parks on or paces at an item it cannot reach or collect.
@@ -231,14 +231,17 @@ Commit: `task(T5): …`
   into this plan as T6 at the human's request.
 - `check_spawn_connectivity` should gate on the directed measure once those are fixed.
 - The edge blacklist never expires within a map (Plan 75 T15); no live evidence of harm yet.
-- Pure `nm` has no lifts/ladders at all; its pathless share was 43 % before Plan 75.
+- Pure `nm` has no lifts/ladders at all; its pathless share was 43 % before Plan 75, ~40 % after.
+- q2dm7 basement descent: 14/16 live (two bots fell in the slime); not chased.
+- `walkable_stair`'s sub-step slicing is now overridden by `type_riser_hops` for hops; it
+  still decides walk edges and may accept other geometry pmove cannot step.
 - `classify_model` types ammo boxes as projectiles (inert today).
 
 ## Verification Checklist
 
-- [ ] T1: directed test green; reach table reproduced from the regenerated v29 caches
-- [ ] T2: `cargo test -p brain hybrid::segment` green, including the round-trip test
-- [ ] T3: `cargo test -p brain items` and `fsm` green; refused/unroutable item tests red first
-- [ ] T4: `cargo test -p qbots health_event` green with the rot case
-- [ ] T5: live numbers recorded; `just all` green on the pinned toolchain
-- [ ] T6: `spawn_reach.rs` asserts 0 unreachable pairs on q2dm3 and q2dm7
+- [x] T1: directed test green; reach table reproduced from the regenerated v29 caches
+- [x] T2: `cargo test -p brain hybrid::segment` green, including the round-trip test
+- [x] T3: `cargo test -p brain items` and `fsm` green; refused/unroutable item tests red first
+- [x] T4: `cargo test -p qbots health_event` green with the rot case
+- [x] T5: live numbers recorded; `just all` green on the pinned toolchain
+- [x] T6: `spawn_reach.rs` asserts 0 unreachable pairs on q2dm3 and q2dm7
