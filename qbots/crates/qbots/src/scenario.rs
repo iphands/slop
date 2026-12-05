@@ -761,6 +761,7 @@ pub async fn run_scenario(
                             let intent_forward = out.intent_forward;
 
                             move_ctrl.set_delta_angles(frame.playerstate.pmove.delta_angles);
+                            move_ctrl.set_pm_flags(frame.playerstate.pmove.pm_flags);
                             move_ctrl.set_msec(dt);
                             let cmd = move_ctrl.build_cmd(out.intent);
 

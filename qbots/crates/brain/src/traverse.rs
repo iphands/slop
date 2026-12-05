@@ -27,7 +27,7 @@
 //! sequencer over them (the `active_ride` edge lock + `ride_boarded` carry state + swim
 //! `exit_ticks` climb-out hysteresis).
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use world::{CollisionModel, RideInfo};
 
 use crate::move_ctrl::MovementIntent;
@@ -353,9 +353,74 @@ impl TraversalExecutor {
                                                      // toward it — `up>0` climbs, `up<0` descends (Q2 `PM_AddCurrents`).
             let dz = dismount.z - pos.z;
             let horiz_to_exit = (pos.truncate() - dismount.truncate()).length();
-            if dz.abs() < 20.0 && horiz_to_exit < 40.0 {
+            // Which way this LEG goes — from its endpoints, never from where the bot is now. A
+            // ladder brush can end above the floor it serves (q2dm3's by 24 u), so a climbing
+            // bot passes the exit's height before it is over the lip. Reading that as "now
+            // descending" turned it back to face the ladder, and it stood on top of the brush
+            // hopping, blocking everyone below (Plan 76 T6).
+            let ascending = dismount.z > board.z;
+            let on_ground = view.self_state().flags & PMF_ON_GROUND != 0;
+            // A ladder that does not reach the floor has to be MOUNTED first (Plan 76 T6).
+            let vel = view.self_state().velocity.truncate();
+            let mounting = (ascending && dz > 0.0)
+                .then(|| ladder_mount_step(info.mount, pos, vel, board, center))
+                .flatten();
+            // One at a time on a hanging ladder, and the queue forms where the leg starts, out
+            // of the mounting bot's way.
+            let hang = matches!(info.mount, world::LadderMount::Hang { .. });
+            let mounting = mounting.map(|step| {
+                let busy = hang
+                    && on_ground
+                    && (crate::ride::mount_spot_taken(view, &info, pos)
+                        || crate::ride::ladder_busy(view, &info, pos));
+                if !busy {
+                    return step;
+                }
+                let off = (pos - board).truncate();
+                // Already on the spot, or waiting clear of the ladder: stand still. In between
+                // is under the ladder: back out.
+                let in_the_way = (HANG_TOL_SIDE..MOUNT_QUEUE_DIST).contains(&off.length());
+                MountStep {
+                    aim: MountAim::Face(if in_the_way {
+                        off.y.atan2(off.x).to_degrees()
+                    } else {
+                        view_yaw
+                    }),
+                    forward: if in_the_way { 1.0 } else { 0.0 },
+                    jump: false,
+                }
+            });
+            if let Some(step) = mounting {
+                match step.aim {
+                    MountAim::WalkTo(p) => {
+                        // Turn and walk. `go` never walks backward, and a bot that has just
+                        // faced the ladder needs to step AWAY from it to reach the spot.
+                        let to = (p - pos).truncate();
+                        mv.look_at(to.y.atan2(to.x).to_degrees(), 0.0);
+                        mv.move_forward(step.forward);
+                        mv.move_side(0.0);
+                    }
+                    MountAim::Face(yaw) => {
+                        mv.look_at(yaw, 0.0);
+                        mv.move_forward(step.forward);
+                        mv.move_side(0.0);
+                    }
+                }
+                mv.up = 0.0;
+                mv.jump = step.jump;
+                intent_forward = step.forward;
+            } else if dz.abs() < 20.0 && horiz_to_exit < 40.0 {
                 intent_forward = go(mv, dismount); // on the exit ledge → step off
-            } else if dz > 0.0 {
+            } else if ascending && dz <= 0.0 && on_ground {
+                // Standing on the ladder's top → turn to the exit and walk off. Not `go`: it only
+                // drives where the view already points, and a bot frozen here blocks the ladder.
+                let to = (dismount - pos).truncate();
+                mv.look_at(to.y.atan2(to.x).to_degrees(), 0.0);
+                mv.move_forward(1.0);
+                mv.move_side(0.0);
+                mv.jump = false;
+                intent_forward = 1.0;
+            } else if ascending {
                 // ASCENDING. Face the EXIT ledge (the dismount), not the ladder center: the ladder
                 // sits between us and the exit, so the 1u forward trace still hits CONTENTS_LADDER
                 // (sets `pml.ladder`, enabling `up`), but climbing "into the exit" carries us
@@ -368,7 +433,7 @@ impl TraversalExecutor {
                 mv.move_side(0.0);
                 intent_forward = 1.0;
                 mv.up = 1.0; // `upmove>0` climbs (Q2 `PM_AddCurrents`)
-                mv.jump = dz < 24.0; // near the top → hop onto the ledge
+                mv.jump = (0.0..24.0).contains(&dz); // near the top → hop onto the ledge
             } else {
                 // DESCENDING. Face the ladder center to stay on it while going down.
                 let to_c = center - pos;
@@ -552,6 +617,122 @@ pub struct TraversalApply {
     pub intent_forward: f32,
 }
 
+/// Where the legs point during a ladder mount.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MountAim {
+    /// Turn to this spot and walk to it.
+    WalkTo(Vec3),
+    /// Face this yaw (degrees) and drive straight along it.
+    Face(f32),
+}
+
+/// One tick of getting onto a jump-mount ladder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MountStep {
+    aim: MountAim,
+    /// Forward drive, `0.0..=1.0` (a scale on the walk for [`MountAim::WalkTo`]).
+    forward: f32,
+    jump: bool,
+}
+
+/// How far from the mount spot a hang-jump may start (units): TOWARD the ladder, away from it,
+/// and sideways. The spot is 6 u clear of the ladder face, so "toward" is strict — 6 u in, the
+/// hull is under the brush and a jump only bumps its underside (seen live with a plain radius:
+/// bots arriving from the ladder side stopped 1 u short of clear and bumped forever).
+const HANG_TOL_TOWARD: f32 = 3.0;
+const HANG_TOL_AWAY: f32 = 6.0;
+const HANG_TOL_SIDE: f32 = 12.0;
+/// Nearer a taken mount spot than this (units) is under the ladder; wait outside it.
+const MOUNT_QUEUE_DIST: f32 = 44.0;
+/// Within this of the mount spot, both ways (units), a raised bot is on the ladder.
+const HANG_AT_LADDER: f32 = 24.0;
+/// Fastest horizontal speed (u/s) at which a hang-jump may start.
+const HANG_MAX_SPEED: f32 = 20.0;
+/// Start the leap this far short of the lip (units). A decision tick is 100 ms — up to 30 u
+/// of travel at full speed — so jumping exactly at the lip means jumping after it.
+const LEAP_JUMP_EARLY: f32 = 14.0;
+/// The bot is "at the ladder" when its origin is within this of the climbing face along the
+/// approach: hull half-width (16) plus slack.
+const LEAP_CONTACT: f32 = 24.0;
+
+/// What the legs do this tick to get ON a ladder that does not reach the floor, or `None`
+/// when the bot is up at the ladder (or the ladder needs no mount) and the ordinary climb
+/// takes over (Plan 76 T6). Pure: everything it needs is in the arguments.
+///
+/// - **Hang** (`rise`): walk to `board`, stop, jump STRAIGHT UP — no forward — until the
+///   origin has risen `rise`, then return `None`: the climb's forward push carries the
+///   now-raised hull into the brush. Pushing forward from the ground instead slides the hull
+///   UNDER the brush (its top is below the ladder's foot) and the jump bumps the underside.
+/// - **Leap** (`run`): line up on `board`, run at the ladder, and jump `LEAP_JUMP_EARLY`
+///   before the lip (`run` past `board`); keep driving forward through the air. `None` once
+///   the hull's front is at the face — including after a short jump that landed in the gap,
+///   from where the ladder is still climbable.
+fn ladder_mount_step(
+    mount: world::LadderMount,
+    pos: Vec3,
+    vel: Vec2,
+    board: Vec3,
+    face: Vec3,
+) -> Option<MountStep> {
+    let to_face = (face - board).truncate();
+    let dir = to_face.normalize_or_zero();
+    let yaw = dir.y.atan2(dir.x).to_degrees();
+    let rel = (pos - board).truncate();
+    match mount {
+        world::LadderMount::Walk => None,
+        world::LadderMount::Hang { rise } => {
+            let toward = rel.dot(dir);
+            let side = rel.dot(Vec2::new(-dir.y, dir.x)).abs();
+            // Up at the ladder's foot — climb. Only AT the ladder: hopping onto the mount floor
+            // from outside passes the same height.
+            let at_ladder = toward.abs() <= HANG_AT_LADDER && side <= HANG_AT_LADDER;
+            if at_ladder && pos.z >= board.z + rise {
+                return None;
+            }
+            let grounded = pos.z < board.z + 4.0;
+            let on_spot =
+                (-HANG_TOL_AWAY..=HANG_TOL_TOWARD).contains(&toward) && side <= HANG_TOL_SIDE;
+            if !at_ladder || (grounded && !on_spot) {
+                // Ease in: overshooting the spot means standing under the brush.
+                return Some(MountStep {
+                    aim: MountAim::WalkTo(board),
+                    forward: (rel.length() / 64.0).clamp(0.15, 1.0),
+                    // The leg can start below a riser too tall to step up.
+                    jump: pos.z < board.z - 12.0,
+                });
+            }
+            // Come to rest first: jumping with leftover sideways speed carries the hull across
+            // the shaft and the ladder is never in front of it.
+            Some(MountStep {
+                aim: MountAim::Face(yaw),
+                forward: 0.0,
+                jump: !grounded || vel.length() < HANG_MAX_SPEED,
+            })
+        }
+        world::LadderMount::Leap { run } => {
+            let along = rel.dot(dir);
+            if to_face.length() - along <= LEAP_CONTACT {
+                return None; // at the face — climb
+            }
+            let lateral = rel.dot(Vec2::new(-dir.y, dir.x));
+            let grounded = pos.z < board.z + 6.0 && pos.z > board.z - 6.0;
+            if grounded && (along < -6.0 || lateral.abs() > 10.0) {
+                // Not lined up behind the lip yet.
+                return Some(MountStep {
+                    aim: MountAim::WalkTo(board),
+                    forward: (rel.length() / 48.0).clamp(0.3, 1.0),
+                    jump: false,
+                });
+            }
+            Some(MountStep {
+                aim: MountAim::Face(yaw),
+                forward: 1.0,
+                jump: grounded && along >= run - LEAP_JUMP_EARLY,
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,6 +809,7 @@ mod tests {
             board_ent: [0.0, 0.0, 100.0],
             far_ent: [0.0, 0.0, 200.0],
             ladder: true,
+            mount: world::LadderMount::Walk,
             stand_offset: [0.0; 3],
         }
     }
@@ -642,6 +824,7 @@ mod tests {
             board_ent: [100.0, 0.0, 50.0],
             far_ent: [400.0, 0.0, 50.0],
             ladder: false,
+            mount: world::LadderMount::Walk,
             stand_offset: [0.0; 3],
         }
     }
@@ -844,6 +1027,7 @@ mod tests {
             board_ent: [0.0, 0.0, 0.0],
             far_ent: [256.0, 0.0, 0.0],
             ladder: false,
+            mount: world::LadderMount::Walk,
             stand_offset: [0.0; 3],
         };
         ex.ride_boarded = true;
@@ -898,6 +1082,7 @@ mod tests {
             board_ent: [100.0, 0.0, 24.0],
             far_ent: [100.0, 0.0, 224.0],
             ladder: false,
+            mount: world::LadderMount::Walk,
             stand_offset: [0.0; 3],
         };
         let nav = StubNav {
@@ -967,5 +1152,215 @@ mod tests {
         let cm = empty_cm();
         let gates = ex.gates(&nav, Some(&cm), Vec3::ZERO, 0.1);
         assert!(!gates.ride_active);
+    }
+
+    /// Plan 76 T6: past the exit's height but not yet over the lip is still an ASCENT.
+    #[test]
+    fn a_climb_that_overshoots_the_exit_height_keeps_going_to_the_exit() {
+        // q2dm3's alcove ladder: exit floor node z=360, brush top 24 u above that floor.
+        let mut info = ladder_info();
+        info.board = [192.0, -590.0, 8.0];
+        info.dismount = [191.0, -497.0, 360.0];
+        info.board_ent = [192.0, -560.0, 208.0];
+        let nav = StubNav {
+            ride: Some(info),
+            ..Default::default()
+        };
+        let drive = |pos: Vec3, grounded: bool| {
+            let mut ex = TraversalExecutor::new();
+            let view = view_at(pos.into(), grounded, &[]);
+            let mut mv = MovementIntent::new();
+            let gates = ex.gates(&nav, None, pos, 0.1);
+            let frame = TraversalFrame {
+                view: &view,
+                cm: None,
+                pos,
+                view_yaw: -90.0, // looking AWAY from the exit
+                steer_fwd: 0.0,
+                steer_side: 0.0,
+                dt: 0.1,
+            };
+            ex.apply(&mut mv, gates, &nav, &frame).expect("ladder leg");
+            mv
+        };
+        // On the rungs at 372: still climbing north, toward the exit.
+        let mv = drive(Vec3::new(191.0, -584.0, 372.0), false);
+        assert!(mv.up > 0.0 && mv.forward > 0.0, "keeps climbing: {mv:?}");
+        assert!(
+            (mv.yaw - 90.0).abs() < 5.0,
+            "faces the exit, got {}",
+            mv.yaw
+        );
+        // Standing on top of the brush: walk off it, no hopping on the spot.
+        let mv = drive(Vec3::new(191.0, -560.0, 384.0), true);
+        assert!(
+            mv.forward > 0.5 && !mv.jump && mv.up == 0.0,
+            "walks off: {mv:?}"
+        );
+    }
+
+    // ── Plan 76 T6: jump-mount ladders ───────────────────────────────────────────────────
+
+    /// q2dm3's south-alcove ladder, as the generator anchors it: the mount spot 6 u clear of
+    /// the south face, the brush centre north of it, a 22 u rise before pushing in.
+    const HANG_BOARD: Vec3 = Vec3::new(192.0, -590.0, 8.0);
+    const HANG_CENTER: Vec3 = Vec3::new(192.0, -560.0, 208.0);
+    const HANG: world::LadderMount = world::LadderMount::Hang { rise: 22.0 };
+
+    #[test]
+    fn hang_mount_walks_to_the_spot_without_jumping() {
+        // 60 u north of the spot (the bot arrives from under the brush).
+        let pos = HANG_BOARD + Vec3::new(0.0, 60.0, 0.0);
+        let step =
+            ladder_mount_step(HANG, pos, Vec2::ZERO, HANG_BOARD, HANG_CENTER).expect("mounting");
+        assert_eq!(step.aim, MountAim::WalkTo(HANG_BOARD));
+        assert!(
+            !step.jump,
+            "a jump under the brush only bumps its underside"
+        );
+        // And it eases in rather than arriving at full speed.
+        let near = HANG_BOARD + Vec3::new(0.0, 12.0, 0.0);
+        let step =
+            ladder_mount_step(HANG, near, Vec2::ZERO, HANG_BOARD, HANG_CENTER).expect("mounting");
+        assert!(step.forward < 0.5, "eased approach, got {}", step.forward);
+    }
+
+    #[test]
+    fn hang_mount_jumps_straight_up_at_the_spot() {
+        let step = ladder_mount_step(HANG, HANG_BOARD, Vec2::ZERO, HANG_BOARD, HANG_CENTER)
+            .expect("mounting");
+        assert_eq!(
+            step.forward, 0.0,
+            "no forward on the ground: the hull would slide under the ladder's foot"
+        );
+        assert!(step.jump);
+        match step.aim {
+            MountAim::Face(yaw) => assert!((yaw - 90.0).abs() < 1.0, "faces north, got {yaw}"),
+            other => panic!("expected to face the ladder, got {other:?}"),
+        }
+        // Still rising, short of the foot: keep holding, still no forward.
+        let rising = HANG_BOARD + Vec3::new(0.0, 0.0, 15.0);
+        let step =
+            ladder_mount_step(HANG, rising, Vec2::ZERO, HANG_BOARD, HANG_CENTER).expect("mounting");
+        assert_eq!(step.forward, 0.0);
+    }
+
+    #[test]
+    fn hang_mount_hops_the_riser_outside_and_is_not_fooled_by_the_height() {
+        // At the foot of the 24 u riser outside the alcove.
+        let low = Vec3::new(191.0, -496.0, -16.0);
+        let step =
+            ladder_mount_step(HANG, low, Vec2::ZERO, HANG_BOARD, HANG_CENTER).expect("mounting");
+        assert!(step.jump && step.forward > 0.5, "hops toward it: {step:?}");
+        // At the top of that hop it is as high as the ladder's foot, but nowhere near it.
+        let hop = Vec3::new(191.0, -505.0, 32.0);
+        let step =
+            ladder_mount_step(HANG, hop, Vec2::ZERO, HANG_BOARD, HANG_CENTER).expect("mounting");
+        assert_eq!(step.aim, MountAim::WalkTo(HANG_BOARD));
+    }
+
+    #[test]
+    fn hang_mount_never_jumps_from_under_the_brush() {
+        // 7 u toward the ladder = 1 u under it (seen live at y=-583).
+        let under = HANG_BOARD + Vec3::new(2.0, 7.0, 0.0);
+        let step =
+            ladder_mount_step(HANG, under, Vec2::ZERO, HANG_BOARD, HANG_CENTER).expect("mounting");
+        assert_eq!(step.aim, MountAim::WalkTo(HANG_BOARD));
+        assert!(!step.jump);
+    }
+
+    #[test]
+    fn hang_mount_stops_sliding_before_it_jumps() {
+        // Seen live: jumping at ~90 u/s sideways ping-ponged between the shaft walls.
+        let sliding = Vec2::new(92.0, 0.0);
+        let step = ladder_mount_step(HANG, HANG_BOARD, sliding, HANG_BOARD, HANG_CENTER)
+            .expect("mounting");
+        assert!(!step.jump && step.forward == 0.0, "brake first: {step:?}");
+    }
+
+    #[test]
+    fn hang_mount_hands_over_to_the_climb_once_risen() {
+        let up = HANG_BOARD + Vec3::new(0.0, 0.0, 23.0);
+        assert_eq!(
+            ladder_mount_step(HANG, up, Vec2::ZERO, HANG_BOARD, HANG_CENTER),
+            None
+        );
+        // ...and all the way up the ladder.
+        let high = HANG_BOARD + Vec3::new(0.0, 6.0, 200.0);
+        assert_eq!(
+            ladder_mount_step(HANG, high, Vec2::ZERO, HANG_BOARD, HANG_CENTER),
+            None
+        );
+    }
+
+    /// q2dm7's moat ladder: board node on the north bank, the climbing face 127 u south of
+    /// it, lip 28 u past the board.
+    const LEAP_BOARD: Vec3 = Vec3::new(807.0, 591.0, 32.0);
+    const LEAP_FACE: Vec3 = Vec3::new(807.0, 464.0, 40.0);
+    const LEAP: world::LadderMount = world::LadderMount::Leap { run: 28.0 };
+
+    #[test]
+    fn leap_mount_lines_up_then_runs_then_jumps_short_of_the_lip() {
+        // Off to the side: line up on the board node first.
+        let side = LEAP_BOARD + Vec3::new(40.0, 10.0, 0.0);
+        let step =
+            ladder_mount_step(LEAP, side, Vec2::ZERO, LEAP_BOARD, LEAP_FACE).expect("mounting");
+        assert_eq!(step.aim, MountAim::WalkTo(LEAP_BOARD));
+        assert!(!step.jump);
+        // On the board node: run at the ladder (south = yaw -90), no jump yet.
+        let step = ladder_mount_step(LEAP, LEAP_BOARD, Vec2::ZERO, LEAP_BOARD, LEAP_FACE)
+            .expect("mounting");
+        assert_eq!(step.forward, 1.0);
+        assert!(!step.jump, "28 u of run-up left");
+        match step.aim {
+            MountAim::Face(yaw) => assert!((yaw + 90.0).abs() < 1.0, "faces south, got {yaw}"),
+            other => panic!("expected to face the ladder, got {other:?}"),
+        }
+        // 20 u down the run: inside LEAP_JUMP_EARLY of the lip → jump, still driving forward.
+        let late = LEAP_BOARD + Vec3::new(0.0, -20.0, 0.0);
+        let step =
+            ladder_mount_step(LEAP, late, Vec2::ZERO, LEAP_BOARD, LEAP_FACE).expect("mounting");
+        assert!(step.jump);
+        assert_eq!(step.forward, 1.0);
+    }
+
+    #[test]
+    fn leap_mount_keeps_driving_in_the_air_and_hands_over_at_the_face() {
+        // Mid-air over the moat: forward held, no jump (nothing to jump off).
+        let air = Vec3::new(807.0, 520.0, 70.0);
+        let step =
+            ladder_mount_step(LEAP, air, Vec2::ZERO, LEAP_BOARD, LEAP_FACE).expect("mounting");
+        assert_eq!(step.forward, 1.0);
+        assert!(!step.jump);
+        // Hull front at the face (origin 16 u short of it): the climb takes over.
+        let at_face = Vec3::new(807.0, 482.0, 75.0);
+        assert_eq!(
+            ladder_mount_step(LEAP, at_face, Vec2::ZERO, LEAP_BOARD, LEAP_FACE),
+            None
+        );
+        // A short jump that ended in the moat still drives to the ladder, then climbs.
+        let in_moat = Vec3::new(807.0, 520.0, -30.0);
+        let step =
+            ladder_mount_step(LEAP, in_moat, Vec2::ZERO, LEAP_BOARD, LEAP_FACE).expect("mounting");
+        assert_eq!(step.forward, 1.0);
+        let moat_at_face = Vec3::new(807.0, 484.0, -30.0);
+        assert_eq!(
+            ladder_mount_step(LEAP, moat_at_face, Vec2::ZERO, LEAP_BOARD, LEAP_FACE),
+            None
+        );
+    }
+
+    #[test]
+    fn a_walk_in_ladder_never_mounts() {
+        assert_eq!(
+            ladder_mount_step(
+                world::LadderMount::Walk,
+                Vec3::ZERO,
+                Vec2::ZERO,
+                Vec3::ZERO,
+                Vec3::X
+            ),
+            None
+        );
     }
 }

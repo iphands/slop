@@ -31,7 +31,8 @@ pub use collision::{
 pub use deadly::{floor_is_deadly, landing_strip_deadly, segment_has_floor};
 pub use mapcache::{load as load_mapcache, save as save_mapcache, Fingerprint};
 pub use navgraph::{
-    walkable_stair, EdgeKind, NavGraph, RideInfo, HULL_MAXS, HULL_MINS, STAIR_MAX, STEP,
+    walkable_stair, EdgeKind, LadderMount, NavGraph, RideInfo, HULL_MAXS, HULL_MINS, STAIR_MAX,
+    STEP,
 };
 pub use navmesh::{Heightfield, NavMesh, VoxelParams};
 pub use pak::Pak;

@@ -1969,6 +1969,7 @@ pub(crate) async fn bot_task(
                         // build_cmd can subtract it — without this, every aim/move direction
                         // is rotated by the persistent spawn-yaw offset. (pmove.c:1255)
                         move_ctrl.set_delta_angles(frame.playerstate.pmove.delta_angles);
+                        move_ctrl.set_pm_flags(frame.playerstate.pmove.pm_flags);
 
                         // The brain owns all per-frame decisions (Plan 22): combat, FSM,
                         // goal selection, steering, stuck recovery, jump-edge, dodge. The

@@ -13,7 +13,7 @@ use crate::collision::{
     CollisionModel, CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER, MASK_PLAYERSOLID, MASK_SOLID,
     MASK_WATER,
 };
-use crate::deadly::{floor_is_deadly, landing_strip_deadly};
+use crate::deadly::{floor_is_deadly, landing_strip_deadly, segment_hull_supported};
 // Re-exported so long-standing `world::navgraph::segment_has_floor` imports (brain, tests)
 // keep working after the Plan 63 move to `crate::deadly` (shared with the navmesh builder).
 pub use crate::deadly::segment_has_floor;
@@ -152,6 +152,35 @@ pub struct RideInfo {
     /// the moving platform's top and stay centered on it (over lava) instead of sliding off.
     /// Zero for lifts/ladders.
     pub stand_offset: [f32; 3],
+    /// Ladders only: how the bot gets ON the ladder from `board` (Plan 76 T6).
+    pub mount: LadderMount,
+}
+
+/// How a ladder is mounted from its board node (Plan 76 T6).
+///
+/// Most ladders reach the floor: the bot walks into the brush and climbs
+/// ([`LadderMount::Walk`]). Two stock-map ladders do not, and each was the ONLY way up to a
+/// spawn tier, so the old "find a floor node at the ladder's foot" anchoring found nothing
+/// and the ladder got no edge at all:
+///
+/// - q2dm3's south-alcove ladder hangs 72 u above its shaft floor. A standing hull (top at
+///   origin + 32) passes underneath it; the player jumps to bring the hull up to the brush.
+/// - q2dm7's ladder to the upper storey rises out of a slime moat. The player runs off the
+///   bank and jumps the moat onto it.
+///
+/// Only the ascending direction mounts; a descent just climbs down and drops.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum LadderMount {
+    /// The ladder reaches the board node's floor: walk into it.
+    #[default]
+    Walk,
+    /// The ladder's foot is above head height at `board`. Stand at `board` (it is placed just
+    /// OUTSIDE the ladder face — underneath the brush the head only bumps its underside),
+    /// jump straight up until the origin has risen `rise` units, then push into the ladder.
+    Hang { rise: f32 },
+    /// The ladder is across a gap from `board`. Run at the ladder and jump once the bot is
+    /// `run` units past `board` toward it — just short of the lip.
+    Leap { run: f32 },
 }
 
 /// A navigation graph: waypoints (bot-origin positions) + LOS-checked edges.
@@ -339,7 +368,10 @@ impl NavGraph {
                                 // two safe rim nodes — a passing trace must ALSO show
                                 // continuous non-deadly floor (Plan 50 E1, cache v22).
                                 if flat_hull_clear(cm, &a, &b) {
-                                    segment_has_floor(cm, a, b)
+                                    // Point-sampled floor first (cheap, and the lava-trench
+                                    // guard); a grate the hull spans but points fall through
+                                    // is still floor (Plan 76 T6).
+                                    segment_has_floor(cm, a, b) || segment_hull_supported(cm, a, b)
                                 } else if dz.abs() > 0.5 {
                                     let (lower, upper) = if dz > 0.0 { (a, b) } else { (b, a) };
                                     walkable_stair(cm, lower, upper)
@@ -647,9 +679,80 @@ impl NavGraph {
                 board_ent: info_ab.far_ent,
                 far_ent: info_ab.board_ent,
                 ladder: info_ab.ladder,
+                // The reverse of a ladder edge is a descent, which never needs a mount.
+                mount: LadderMount::Walk,
                 stand_offset: info_ab.stand_offset,
             },
         );
+    }
+
+    /// Re-type uphill walk edges a player cannot WALK but can HOP as jump edges (Plan 76 T6).
+    ///
+    /// [`walkable_stair`] slices a climb into equal sub-steps of at most [`STEP`], so a single
+    /// 24 u riser passes as two 12 u steps. The engine does not slice: `PM_StepSlideMove`
+    /// lifts the hull 18 u and no more, and the bot stops dead at the riser (q2dm3's ladder
+    /// alcove — 11 of 16 live bots ended their run there). The edge is real, it just needs the
+    /// jump button, so it keeps its place and cost and only changes kind. Downhill is
+    /// untouched: walking off a 24 u riser needs nothing.
+    ///
+    /// Returns the number of directed edges re-typed.
+    pub fn type_riser_hops(&mut self, cm: &CollisionModel) -> usize {
+        let graph = &*self;
+        let hops: Vec<(usize, usize, f32)> = (0..graph.nodes.len())
+            .into_par_iter()
+            .flat_map_iter(|a| {
+                graph.adj[a].iter().filter_map(move |&(b, _)| {
+                    let (pa, pb) = (graph.nodes[a], graph.nodes[b]);
+                    if pb[2] - pa[2] <= STEP
+                        || !matches!(graph.edge_kind(a, b), EdgeKind::Walk)
+                        || step_walk(cm, pa, pb, STEP)
+                        || !step_walk(cm, pa, pb, HOP_RISER)
+                    {
+                        return None;
+                    }
+                    Some((a, b, (pb[1] - pa[1]).atan2(pb[0] - pa[0]).to_degrees()))
+                })
+            })
+            .collect();
+        for &(a, b, yaw) in &hops {
+            self.jump_edges.insert((a, b));
+            self.jump_yaws.insert((a, b), yaw);
+        }
+        hops.len()
+    }
+
+    /// Is there a directed route `from → to`? A plain flood over stored edge directions —
+    /// what A\* can traverse, unlike [`Self::components`], which ignores direction.
+    pub fn reaches(&self, from: usize, to: usize) -> bool {
+        if from >= self.adj.len() || to >= self.adj.len() {
+            return false;
+        }
+        let mut seen = vec![false; self.adj.len()];
+        let mut stack = vec![from];
+        seen[from] = true;
+        while let Some(u) = stack.pop() {
+            if u == to {
+                return true;
+            }
+            for &(v, _) in &self.adj[u] {
+                if !seen[v] {
+                    seen[v] = true;
+                    stack.push(v);
+                }
+            }
+        }
+        false
+    }
+
+    /// A ride edge in ONE direction only (Plan 76 T6): a ladder mounted by leaping a gap
+    /// goes up; coming back down it would end in whatever the gap is over.
+    pub fn add_ride_edge_one_way(&mut self, a: usize, b: usize, cost: f32, info_ab: RideInfo) {
+        if a >= self.adj.len() || b >= self.adj.len() {
+            return;
+        }
+        self.adj[a].push((b, cost));
+        self.ride_edges.insert((a, b));
+        self.ride_info.insert((a, b), info_ab);
     }
 
     /// True if the directed edge `(a, b)` is a ride edge (Plan 42).
@@ -2315,6 +2418,49 @@ pub fn walkable_stair(cm: &CollisionModel, lower: [f32; 3], upper: [f32; 3]) -> 
     true
 }
 
+/// Tallest single riser an uphill hop may clear (units). A standing jump peaks at ~41 u at the
+/// bots' 33 ms command step and the engine still steps up 18 u while airborne, so ~59 u is the
+/// physical limit; this keeps a margin for a jump that does not start at the perfect spot.
+const HOP_RISER: f32 = 48.0;
+
+/// Walk a standing hull from `a` to `b` the way `PM_StepSlideMove` does (`pmove.c`): move
+/// forward; if blocked, lift by at most `max_step`, move, and settle back down. True when it
+/// arrives at `b`'s height.
+fn step_walk(cm: &CollisionModel, a: [f32; 3], b: [f32; 3], max_step: f32) -> bool {
+    const STRIDE: f32 = 8.0;
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let hdist = (dx * dx + dy * dy).sqrt();
+    let n = (hdist / STRIDE).ceil().max(1.0) as usize;
+    let clear = |p: &[f32; 3], q: &[f32; 3]| {
+        let t = cm.trace(p, q, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
+        !t.startsolid && t.fraction >= 1.0
+    };
+    let mut pos = a;
+    for i in 1..=n {
+        let f = i as f32 / n as f32;
+        let (x, y) = (a[0] + dx * f, a[1] + dy * f);
+        let level = [x, y, pos[2]];
+        let moved = if clear(&pos, &level) {
+            level
+        } else {
+            let up = [pos[0], pos[1], pos[2] + max_step];
+            let over = [x, y, up[2]];
+            if !clear(&pos, &up) || !clear(&up, &over) {
+                return false;
+            }
+            over
+        };
+        // Settle onto the floor; a drop deeper than a step is a fall, not this walk.
+        let down = [x, y, moved[2] - max_step - STEP];
+        let t = cm.trace(&moved, &down, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
+        if t.startsolid || t.fraction >= 1.0 {
+            return false;
+        }
+        pos = t.endpos;
+    }
+    (pos[2] - b[2]).abs() <= STEP
+}
+
 /// Is the flat hull corridor between `a` and `b` clear — in the direction A\* will store it?
 ///
 /// A swept box between two points is the same volume whichever end it starts from, but the
@@ -3131,6 +3277,7 @@ mod tests {
             board_ent: a,
             far_ent: b,
             ladder: false,
+            mount: LadderMount::Walk,
             stand_offset: [0.0; 3],
         }
     }

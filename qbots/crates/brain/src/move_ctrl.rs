@@ -83,7 +83,13 @@ pub struct MovementController {
     /// a desired world angle, or every aim and movement direction is rotated by
     /// a constant `spawn_yaw` — bots walk into walls away from their target.
     delta_angles: [i16; 3],
+    /// Latest `pmove.pm_flags` — tells [`Self::build_cmd`] when jump must be re-pressed.
+    pm_flags: u8,
 }
+
+/// `PMF_JUMP_HELD` / `PMF_ON_GROUND` (`vendor/yquake2/src/common/header/shared.h:645-646`).
+const PMF_JUMP_HELD: u8 = 2;
+const PMF_ON_GROUND: u8 = 4;
 
 impl MovementController {
     pub fn new() -> Self {
@@ -91,7 +97,14 @@ impl MovementController {
             last_cmd: Usercmd::default(),
             msec: 33, // ~30 Hz
             delta_angles: [0, 0, 0],
+            pm_flags: 0,
         }
+    }
+
+    /// Update the server's `pm_flags` from the latest playerstate. Call next to
+    /// [`Self::set_delta_angles`].
+    pub fn set_pm_flags(&mut self, pm_flags: u8) {
+        self.pm_flags = pm_flags;
     }
 
     /// Update the server-side `delta_angles` from the latest playerstate.
@@ -126,7 +139,12 @@ impl MovementController {
             buttons: 0,
         };
 
-        if intent.jump {
+        // The engine ignores a jump button that was never released (`PM_CheckJump`: "must wait
+        // for jump to be released"). Brains hold jump for a whole jump edge, so a hop that
+        // fell short left the bot standing at the riser with the button down, never jumping
+        // again (Plan 76 T6). Landed with jump still held → release for this one command.
+        let must_release = PMF_JUMP_HELD | PMF_ON_GROUND;
+        if intent.jump && self.pm_flags & must_release != must_release {
             cmd.upmove = JUMP_VELOCITY as i16;
         }
         if intent.crouch {
@@ -259,5 +277,22 @@ mod tests {
     fn test_msec() {
         let controller = MovementController::new();
         assert_eq!(controller.msec, 33);
+    }
+
+    #[test]
+    fn a_jump_held_through_landing_is_released_then_pressed_again() {
+        let mut mc = MovementController::new();
+        let mut held = MovementIntent::new();
+        held.jump();
+        assert!(mc.build_cmd(held).upmove > 0, "first press");
+        // Airborne with the button down: keep holding (releasing would do nothing useful).
+        mc.set_pm_flags(PMF_JUMP_HELD);
+        assert!(mc.build_cmd(held).upmove > 0);
+        // Landed, still held: the engine needs to see it released.
+        mc.set_pm_flags(PMF_JUMP_HELD | PMF_ON_GROUND);
+        assert_eq!(mc.build_cmd(held).upmove, 0);
+        // The server cleared the flag → press again.
+        mc.set_pm_flags(PMF_ON_GROUND);
+        assert!(mc.build_cmd(held).upmove > 0);
     }
 }

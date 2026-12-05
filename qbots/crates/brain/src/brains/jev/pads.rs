@@ -386,6 +386,7 @@ mod tests {
             board_ent: [256.0, 0.0, 0.0],
             far_ent: [512.0, 0.0, 0.0],
             ladder: false,
+            mount: world::LadderMount::Walk,
             stand_offset: [0.0; 3],
         };
         g.add_ride_edge(1, 2, 300.0, info);

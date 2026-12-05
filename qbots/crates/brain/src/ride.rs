@@ -61,6 +61,43 @@ fn is_mover(e: &crate::perception::PerceivedEntity) -> bool {
 /// generous enough to cover the pad plus a body pressed against its edge.
 const SHAFT_RADIUS: f32 = 56.0;
 
+/// Is another player on the ladder ABOVE us, or standing on its top? (Plan 76 T6)
+///
+/// Players are solid, so a climber followed too closely is trapped: it overshoots the exit,
+/// needs to drop back a little to get through the opening, and lands on the follower's head.
+/// Sixteen live bots deadlocked q2dm3's only way up like that. Waiting at the foot for a clear
+/// ladder costs ~2 s per bot.
+pub fn ladder_busy(view: &Worldview, info: &RideInfo, self_pos: Vec3) -> bool {
+    let ladder = Vec3::from(info.far_ent);
+    view.entities().any(|e| {
+        matches!(e.class, EntityClass::EnemyPlayer | EntityClass::AllyPlayer)
+            && !e.is_stale
+            && (e.origin.truncate() - ladder.truncate()).length() <= LADDER_COLUMN
+            && e.origin.z > self_pos.z + 40.0
+            && e.origin.z <= info.dismount[2] + 64.0
+    })
+}
+
+/// Does another player have the mount spot `info.board` — nearer to it than we are? (Plan 76 T6)
+///
+/// The queue must not form at the foot: a bot waiting under the ladder is exactly where the
+/// mounting bot's jump has to carry it, so the two block each other for good.
+pub fn mount_spot_taken(view: &Worldview, info: &RideInfo, self_pos: Vec3) -> bool {
+    let board = Vec3::from(info.board);
+    let mine = (self_pos - board).truncate().length();
+    view.entities().any(|e| {
+        let d = (e.origin - board).truncate().length();
+        matches!(e.class, EntityClass::EnemyPlayer | EntityClass::AllyPlayer)
+            && !e.is_stale
+            && d < 56.0
+            && d < mine
+            && (e.origin.z - board.z).abs() < 60.0
+    })
+}
+
+/// Horizontal radius (units) around a ladder's centre that counts as "on it".
+const LADDER_COLUMN: f32 = 44.0;
+
 /// Is another PLAYER inside this vertical lift's shaft column (Plan 31 T1)? A body in the shaft
 /// re-arms Q2's `Touch_Plat_Center` go-down timer every tick (`g_func.c` — the deadlock
 /// mechanism), so an approaching bot must wait CLEAR until the shaft is free. `self_pos` excludes
@@ -183,6 +220,7 @@ mod tests {
             board_ent: [100.0, 0.0, 50.0],
             far_ent: [400.0, 0.0, 50.0],
             ladder: false,
+            mount: world::LadderMount::Walk,
             stand_offset: [0.0; 3],
         }
     }
@@ -258,6 +296,7 @@ mod tests {
             board_ent: [100.0, 0.0, 24.0],
             far_ent: [100.0, 0.0, 224.0],
             ladder: false,
+            mount: world::LadderMount::Walk,
             stand_offset: [0.0; 3],
         }
     }
@@ -300,6 +339,38 @@ mod tests {
         // Ourselves at the board → clear (self-position excluded).
         let v = view_with_players(&[[100.0, 0.0, 24.0]], &[]);
         assert!(!shaft_occupied(&v, &info, Vec3::new(100.0, 0.0, 24.0)));
+    }
+
+    #[test]
+    fn ladder_busy_sees_climbers_above_but_not_the_queue_below() {
+        let mut info = lift_info();
+        info.far_ent = [192.0, -560.0, 208.0];
+        info.dismount = [191.0, -497.0, 360.0];
+        let me = Vec3::new(192.0, -590.0, 8.0);
+        let busy = |p: [f32; 3]| ladder_busy(&view_with_players(&[p], &[]), &info, me);
+        assert!(busy([191.0, -584.0, 200.0]), "mid-climb");
+        assert!(busy([178.0, -560.0, 400.0]), "standing on the ladder's top");
+        assert!(!busy([192.0, -556.0, 8.0]), "queueing at the foot");
+        assert!(
+            !busy([143.0, -449.0, 360.0]),
+            "already off on the upper floor"
+        );
+    }
+
+    #[test]
+    fn the_mount_spot_belongs_to_the_nearest_player() {
+        let mut info = lift_info();
+        info.board = [192.0, -590.0, 8.0];
+        let holder = [190.0, -592.0, 27.0];
+        let view = view_with_players(&[holder], &[]);
+        assert!(mount_spot_taken(
+            &view,
+            &info,
+            Vec3::new(192.0, -560.0, 8.0)
+        ));
+        // The holder itself sees the waiting bot and does NOT yield to it.
+        let view = view_with_players(&[[192.0, -566.0, 8.0]], &[]);
+        assert!(!mount_spot_taken(&view, &info, Vec3::from(holder)));
     }
 
     #[test]

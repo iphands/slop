@@ -195,7 +195,7 @@ pub fn generate_map_nav(baseq2: &Path, map: &str, spacing: f32) -> Result<MapNav
     let seeded = graph.seed_spawns(&cm, &spawn_origins);
     add_elevator_edges(&mut graph, &cm, &bsp);
     add_train_edges(&mut graph, &cm, &bsp);
-    let ladders = add_ladder_edges(&mut graph, &bsp);
+    let ladders = add_ladder_edges(&mut graph, &cm, &bsp);
     tracing::info!(map, ladders, "added ladder climb edges");
     graph.bridge_components(&cm, BRIDGE_HDIST);
     // `QBOTS_NO_PRUNE=1` skips the false-edge prune — a diagnostic for connectivity work
@@ -240,6 +240,14 @@ pub fn generate_map_nav(baseq2: &Path, map: &str, spacing: f32) -> Result<MapNav
             "rescued stranded spawn components via deep jump-down links"
         );
     }
+    // Leap-mounted ladders LAST: a one-way edge up must not make a storey look connected
+    // to the undirected passes above before they have added its way down (Plan 76 T6).
+    let leaps = add_ladder_leap_edges(&mut graph, &cm, &bsp);
+    if leaps > 0 {
+        tracing::info!(map, leaps, "added leap-mounted ladder edges");
+    }
+    let hops = graph.type_riser_hops(&cm);
+    tracing::info!(map, hops, "typed uphill walk edges that need a jump");
     let (in_largest, total_spawns) = graph.spawns_in_largest_component(&spawn_origins);
     let largest = graph.largest_spawn_component(&spawn_origins);
 
@@ -481,6 +489,7 @@ fn try_add_train(
                         board_ent: ent_origin[ci_a],
                         far_ent: ent_origin[ci_b],
                         ladder: false,
+                        mount: crate::navgraph::LadderMount::Walk,
                         stand_offset,
                     },
                 );
@@ -586,42 +595,353 @@ fn ladder_aabbs(bsp: &Bsp) -> Vec<([f32; 3], [f32; 3])> {
 /// quad/railgun overlook) cut off from the spawn floors. For each ladder, find the walkable
 /// floor node adjacent to its base and to its top, and add a vertical **ladder** ride edge
 /// (the brain hugs the ladder + presses `up` to climb). Returns the number of edges added.
-pub fn add_ladder_edges(graph: &mut NavGraph, bsp: &Bsp) -> usize {
+pub fn add_ladder_edges(graph: &mut NavGraph, cm: &CollisionModel, bsp: &Bsp) -> usize {
     let mut added = 0;
     for (mn, mx) in ladder_aabbs(bsp) {
         let cx = (mn[0] + mx[0]) / 2.0;
         let cy = (mn[1] + mx[1]) / 2.0;
         let bottom = nearest_ground_3d(graph, [cx, cy, mn[2] + 24.0], LADDER_RADIUS, LADDER_DZ);
         let top = nearest_ground_3d(graph, [cx, cy, mx[2] + 24.0], LADDER_RADIUS, LADDER_DZ);
-        let (Some(bottom), Some(top)) = (bottom, top) else {
+        let Some(top) = top else {
+            continue;
+        };
+        let center = [cx, cy, (mn[2] + mx[2]) / 2.0];
+        let cost = (mx[2] - mn[2]).abs();
+        let info = |board: [f32; 3], far: [f32; 3], mount| crate::navgraph::RideInfo {
+            board,
+            far,
+            dismount: far,
+            model_index: 0,
+            vertical: true,
+            board_ent: center,
+            far_ent: center,
+            ladder: true,
+            mount,
+            stand_offset: [0.0; 3],
+        };
+        let Some(bottom) = bottom else {
+            // No floor node at the ladder's foot. Before Plan 76 T6 that meant "no edge" —
+            // and two such ladders were the only way up to a spawn tier.
+            // A LEAP mount is tried later, by `add_ladder_leap_edges`, once the drop passes
+            // have run — see there for why.
+            if let Some(m) = hang_mount(graph, cm, mn, mx, top) {
+                let far = graph.nodes[top];
+                let board = m.spot;
+                graph.add_ride_edge(m.board, top, cost, info(board, far, m.mount));
+                added += 1;
+                tracing::info!(
+                    center = ?[cx as i32, cy as i32, center[2] as i32],
+                    z = ?[mn[2] as i32, mx[2] as i32],
+                    board = ?[board[0] as i32, board[1] as i32, board[2] as i32],
+                    mount = ?m.mount,
+                    "ladder climb edge added (jump mount)"
+                );
+            }
             continue;
         };
         if bottom == top || graph.neighbors(bottom).iter().any(|&(x, _)| x == top) {
             continue;
         }
-        let center = [cx, cy, (mn[2] + mx[2]) / 2.0];
-        let cost = (mx[2] - mn[2]).abs();
+        let (board, far) = (graph.nodes[bottom], graph.nodes[top]);
         graph.add_ride_edge(
             bottom,
             top,
             cost,
-            crate::navgraph::RideInfo {
-                board: graph.nodes[bottom],
-                far: graph.nodes[top],
-                dismount: graph.nodes[top],
-                model_index: 0,
-                vertical: true,
-                board_ent: center,
-                far_ent: center,
-                ladder: true,
-                stand_offset: [0.0; 3],
-            },
+            info(board, far, crate::navgraph::LadderMount::Walk),
         );
         added += 1;
         tracing::info!(
             center = ?[cx as i32, cy as i32, ((mn[2] + mx[2]) / 2.0) as i32],
             z = ?[mn[2] as i32, mx[2] as i32],
             "ladder climb edge added"
+        );
+    }
+    added
+}
+
+/// Player jump launch speed and gravity (`vendor/yquake2/src/common/pmove.c`, the
+/// `pml.velocity[2] += 270` in `PM_CheckJump`; `sv_gravity` 800, `game/g_spawn.c`) and the
+/// ground speed cap (`pm_maxspeed = 300`). Used only to sanity-check a ladder leap's arc.
+const JUMP_SPEED: f32 = 270.0;
+const GRAVITY: f32 = 800.0;
+const RUN_SPEED: f32 = 300.0;
+/// Standing-jump apex at the 33 ms command step the bots send (gravity is applied before the
+/// move each frame, so the apex is lower than the continuous 45.6 u): ~41 u.
+const JUMP_APEX: f32 = 41.0;
+/// How far outside the ladder face the hanging-mount spot stands (face → hull edge). Under
+/// the brush a jump only bumps its underside; flush against the face leaves no room to rise.
+const HANG_STANDOFF: f32 = 6.0;
+/// Distance band (units) from a hang spot to the node its ladder leg starts at — far enough
+/// out that a bot waiting there is clear of the ladder.
+const HANG_QUEUE_MIN: f32 = 56.0;
+const HANG_QUEUE_MAX: f32 = 128.0;
+/// Hull half-width.
+const HULL_HALF: f32 = 16.0;
+/// A leap's board node may be at most this far from the ladder face, along its normal.
+const LEAP_MAX_ALONG: f32 = 176.0;
+/// ... and the walk from the board node to the lip at most this long.
+const LEAP_MAX_RUN: f32 = 64.0;
+
+/// Where and how to get onto a ladder that has no floor node at its foot.
+struct JumpMount {
+    board: usize,
+    mount: crate::navgraph::LadderMount,
+    /// Where the mount itself happens: the standing spot of a hang, the board node of a leap.
+    spot: [f32; 3],
+    /// Centre of the climbing face (XY) — where the hull's front meets the ladder.
+    face: [f32; 2],
+}
+
+/// The ladder's climbing faces: `(outward normal, face centre)` for each vertical face that
+/// looks AWAY from the exit ledge at `exit` — the executor climbs facing the exit with the
+/// ladder in between — most squarely-away first.
+fn climbing_faces(mn: [f32; 3], mx: [f32; 3], exit: [f32; 3]) -> Vec<([f32; 2], [f32; 2])> {
+    let c = [(mn[0] + mx[0]) / 2.0, (mn[1] + mx[1]) / 2.0];
+    let to_exit = [exit[0] - c[0], exit[1] - c[1]];
+    let mut faces: Vec<([f32; 2], [f32; 2], f32)> = [
+        ([1.0, 0.0], [mx[0], c[1]]),
+        ([-1.0, 0.0], [mn[0], c[1]]),
+        ([0.0, 1.0], [c[0], mx[1]]),
+        ([0.0, -1.0], [c[0], mn[1]]),
+    ]
+    .into_iter()
+    .map(|(n, f)| (n, f, n[0] * to_exit[0] + n[1] * to_exit[1]))
+    .filter(|&(_, _, toward_exit)| toward_exit < 0.0)
+    .collect();
+    faces.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+    faces.into_iter().map(|(n, f, _)| (n, f)).collect()
+}
+
+/// A **hang** mount for the ladder `mn..mx` whose top anchors at node `top` (Plan 76 T6): the
+/// floor just outside a climbing face is close enough below the ladder's foot that a standing
+/// jump lifts the hull into it.
+fn hang_mount(
+    graph: &mut NavGraph,
+    cm: &CollisionModel,
+    mn: [f32; 3],
+    mx: [f32; 3],
+    top: usize,
+) -> Option<JumpMount> {
+    use crate::collision::{MASK_PLAYERSOLID, MASK_SOLID, MASK_WATER};
+    use crate::navgraph::{LadderMount, HULL_MAXS, HULL_MINS};
+    let _ = mx;
+    let zero = [0.0f32; 3];
+    for (n, f) in climbing_faces(mn, mx, graph.nodes[top]) {
+        let reach = HULL_HALF + HANG_STANDOFF;
+        let (x, y) = (f[0] + n[0] * reach, f[1] + n[1] * reach);
+        // Floor under the mount spot, searched from just above the ladder's foot.
+        let from = [x, y, mn[2] + 8.0];
+        let to = [x, y, mn[2] - (JUMP_APEX + 32.0 + 24.0 + 8.0)];
+        let down = cm.trace(&from, &to, &zero, &zero, MASK_SOLID);
+        if down.startsolid
+            || down.fraction >= 1.0
+            || crate::deadly::floor_is_deadly(cm, &down.endpos)
+        {
+            continue;
+        }
+        let origin = [x, y, down.endpos[2] + 24.0];
+        // How far the hull top (origin + 32) sits below the ladder's foot.
+        let gap = mn[2] - (origin[2] + HULL_MAXS[2]);
+        // ≤ 0 would be a walk-in ladder (and would have had a foot node); the upper bound
+        // leaves the hull a few units of overlap with the brush at the jump's apex.
+        if gap <= 0.0 || gap > JUMP_APEX - 5.0 {
+            continue;
+        }
+        if cm.point_contents(&origin) & MASK_WATER != 0 {
+            continue;
+        }
+        let stand = cm.trace(&origin, &origin, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
+        let apex = [x, y, origin[2] + gap + 8.0];
+        let rise = cm.trace(&origin, &apex, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
+        if stand.startsolid || rise.fraction < 1.0 {
+            continue; // no room to stand, or no headroom to jump
+        }
+        // The leg starts at an existing node a little way off, with a clear straight walk to the
+        // spot — NOT at the spot. Where a leg starts is where bots queue for it, and a bot
+        // queueing under the ladder blocks the one trying to jump onto it.
+        let entry = (0..graph.node_count())
+            .filter_map(|i| {
+                let p = graph.nodes[i];
+                let d = ((p[0] - x).powi(2) + (p[1] - y).powi(2)).sqrt();
+                let t = cm.trace(&p, &origin, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
+                ((HANG_QUEUE_MIN..=HANG_QUEUE_MAX).contains(&d)
+                    && (p[2] - origin[2]).abs() <= 4.0
+                    && !t.startsolid
+                    && t.fraction >= 1.0
+                    && crate::deadly::segment_has_floor(cm, p, origin))
+                .then_some((d, i))
+            })
+            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let Some((_, board)) = entry else {
+            continue; // a spot nothing walks to is no mount
+        };
+        return Some(JumpMount {
+            board,
+            // Push in as soon as the hull top is above the foot: the jump peaks ~41 u up and
+            // air control is weak, so every 100 ms tick of forward counts.
+            mount: LadderMount::Hang { rise: gap + 1.0 },
+            spot: origin,
+            face: f,
+        });
+    }
+    None
+}
+
+/// A **leap** mount for the ladder `mn..mx` whose top anchors at node `top` (Plan 76 T6): an
+/// existing dry node out along a climbing face's normal, from whose lip a running jump
+/// reaches the face while the hull still overlaps the ladder. The nearest such node wins.
+fn leap_mount(
+    graph: &NavGraph,
+    cm: &CollisionModel,
+    mn: [f32; 3],
+    mx: [f32; 3],
+    top: usize,
+) -> Option<JumpMount> {
+    use crate::collision::MASK_PLAYERSOLID;
+    use crate::navgraph::{LadderMount, HULL_MAXS, HULL_MINS, STEP};
+    let mut best: Option<(f32, usize, f32, [f32; 2])> = None; // (along, node, run, face)
+    for (n, f) in climbing_faces(mn, mx, graph.nodes[top]) {
+        // Tangent along the face, and the half-width the board node may be off-centre by.
+        let t = [-n[1], n[0]];
+        let half_w = ((mx[0] - mn[0]) * t[0].abs() + (mx[1] - mn[1]) * t[1].abs()) / 2.0;
+        for i in 0..graph.node_count() {
+            if graph.is_water_node(i) {
+                continue;
+            }
+            let p = graph.nodes[i];
+            let v = [p[0] - f[0], p[1] - f[1]];
+            let along = v[0] * n[0] + v[1] * n[1];
+            let lateral = v[0] * t[0] + v[1] * t[1];
+            if !(HULL_HALF + 24.0..=LEAP_MAX_ALONG).contains(&along) || lateral.abs() > half_w {
+                continue;
+            }
+            // The hull must overlap the ladder somewhere on the way: not below its foot, not
+            // above its head.
+            if p[2] + HULL_MAXS[2] < mn[2] || p[2] > mx[2] - 32.0 {
+                continue;
+            }
+            if best.is_some_and(|(a, _, _, _)| a <= along) {
+                continue;
+            }
+            // Walk toward the face until the hull is no longer supported: that is the lip.
+            let mut run = 0.0f32;
+            let supported = |d: f32| {
+                let q = [p[0] - n[0] * d, p[1] - n[1] * d, p[2] + 1.0];
+                let below = [q[0], q[1], p[2] - STEP];
+                let tr = cm.trace(&q, &below, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
+                !tr.startsolid && tr.fraction < 1.0
+            };
+            while run + 4.0 <= LEAP_MAX_RUN && supported(run + 4.0) {
+                run += 4.0;
+            }
+            if run + 4.0 > LEAP_MAX_RUN {
+                continue; // no lip within reach: the floor carries on (not a gap)
+            }
+            // Ballistics from the lip at full speed until the hull's front meets the face.
+            let air = along - run - HULL_HALF;
+            let time = air / RUN_SPEED;
+            let z = p[2] + JUMP_SPEED * time - 0.5 * GRAVITY * time * time;
+            if air <= 0.0 || z + HULL_MAXS[2] < mn[2] + 8.0 || z + HULL_MINS[2] > mx[2] - 8.0 {
+                continue;
+            }
+            // Nothing in the way at jump height (stop a unit short of the brush itself).
+            let lift = [p[0] - n[0] * run, p[1] - n[1] * run, p[2] + JUMP_APEX];
+            let contact = [
+                f[0] + n[0] * (HULL_HALF + 1.0) + t[0] * lateral,
+                f[1] + n[1] * (HULL_HALF + 1.0) + t[1] * lateral,
+                p[2] + JUMP_APEX,
+            ];
+            let arc = cm.trace(&lift, &contact, &HULL_MINS, &HULL_MAXS, MASK_PLAYERSOLID);
+            if arc.startsolid || arc.fraction < 1.0 {
+                continue;
+            }
+            // The point on the face straight ahead of the node (it may be off-centre).
+            best = Some((
+                along,
+                i,
+                run,
+                [f[0] + t[0] * lateral, f[1] + t[1] * lateral],
+            ));
+        }
+    }
+    best.map(|(_, board, run, face)| JumpMount {
+        board,
+        mount: LadderMount::Leap { run },
+        spot: graph.nodes[board],
+        face,
+    })
+}
+
+/// Extra A\* cost on a leap edge, so a route with any ordinary way up is preferred to one
+/// that jumps a gap onto a ladder.
+const LEAP_COST: f32 = 400.0;
+
+/// Add one-way **leap** edges for ladders that are still unanchored (Plan 76 T6): no floor
+/// node at the foot, no hang mount. q2dm7's ladder to the upper storey rises out of a slime
+/// moat and is mounted by a running jump from the bank — the only way up there.
+///
+/// Runs LATE, after the drop passes, for the reason teleporter edges do. `components()` and
+/// the passes built on it (`bridge_components_via_jump`, `rescue_stranded_spawns`) group over
+/// the UNDIRECTED graph: a one-way edge up into a storey makes that storey "connected", and
+/// the passes then no longer add the jump-down links that are its only way back DOWN. Added
+/// early, this edge fixed lower→upper on q2dm7 and broke upper→lower.
+///
+/// A leap crosses whatever the gap is over, so it is added only where it buys reachability:
+/// if the board node can already reach the ladder's top, the ladder is an escape route out
+/// of the pit (q2dm3's lava ladder at (944,224)), not a way up, and gets no edge.
+pub fn add_ladder_leap_edges(graph: &mut NavGraph, cm: &CollisionModel, bsp: &Bsp) -> usize {
+    let mut added = 0;
+    for (mn, mx) in ladder_aabbs(bsp) {
+        let cx = (mn[0] + mx[0]) / 2.0;
+        let cy = (mn[1] + mx[1]) / 2.0;
+        let center = [cx, cy, (mn[2] + mx[2]) / 2.0];
+        let Some(top) = nearest_ground_3d(graph, [cx, cy, mx[2] + 24.0], LADDER_RADIUS, LADDER_DZ)
+        else {
+            continue;
+        };
+        // Already anchored by `add_ladder_edges` (a walk-in foot or a hang mount)?
+        let anchored = graph.neighbors(top).iter().any(|&(nb, _)| {
+            graph
+                .ride_info(top, nb)
+                .is_some_and(|i| i.ladder && i.board_ent == center)
+        });
+        if anchored {
+            continue;
+        }
+        let Some(m) = leap_mount(graph, cm, mn, mx, top) else {
+            continue;
+        };
+        if graph.reaches(m.board, top) {
+            continue;
+        }
+        let (board, far) = (graph.nodes[m.board], graph.nodes[top]);
+        graph.add_ride_edge_one_way(
+            m.board,
+            top,
+            (mx[2] - mn[2]).abs() + LEAP_COST,
+            crate::navgraph::RideInfo {
+                board,
+                far,
+                dismount: far,
+                model_index: 0,
+                vertical: true,
+                // For a leap the bot steers at the point on the climbing FACE straight ahead
+                // of the board node, not the brush centre: that is where it lands on the
+                // ladder, and the executor measures "have I arrived" against it.
+                board_ent: [m.face[0], m.face[1], center[2]],
+                far_ent: center,
+                ladder: true,
+                mount: m.mount,
+                stand_offset: [0.0; 3],
+            },
+        );
+        added += 1;
+        tracing::info!(
+            center = ?[cx as i32, cy as i32, center[2] as i32],
+            z = ?[mn[2] as i32, mx[2] as i32],
+            board = ?[board[0] as i32, board[1] as i32, board[2] as i32],
+            mount = ?m.mount,
+            "ladder climb edge added (leap mount, one-way)"
         );
     }
     added
@@ -773,6 +1093,7 @@ fn add_lift(
             board_ent: bot_node,
             far_ent: top_node,
             ladder: false,
+            mount: crate::navgraph::LadderMount::Walk,
             stand_offset: [0.0; 3],
         },
     );

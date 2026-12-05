@@ -14,6 +14,11 @@ use world::{
 /// 1.5 s at 10 Hz. Failing to reach a waypoint in 1.5 s → blacklist + replan.
 /// Faster than 3 s so bots don't waste time on false-edge nodes.
 const GOAL_GIVEUP_TICKS: i32 = 15;
+/// The same cap while the current leg is a RIDE (train / lift / ladder): 20 s at 10 Hz (Plan 76
+/// T6). A ride leg is one long edge — a 300 u ladder takes ~1.8 s to climb and a train's loop
+/// ~13 s to wait out — so the walking cap abandoned it half way. On a ladder that was
+/// terminal: the bot replanned from mid-air with the ladder's top blacklisted and hung there.
+const RIDE_GIVEUP_TICKS: i32 = 200;
 /// Give-up blacklist cap: 32 lets bots avoid the same wall-blocked false edges
 /// across multiple replans without poisoning large graph areas.
 const GIVEUP_BLACKLIST_MAX: usize = 32;
@@ -602,7 +607,10 @@ impl NavigationDriver {
             // 47↔52 u) from continuously resetting the giveup timer and making
             // it impossible to ever give up on the stuck waypoint.
             const ORBIT_ENTRY_MIN: u32 = 3;
-            let orbit_force = if horiz < ORBIT_RADIUS {
+            // A lift or ladder is meant to hover near the waypoint's XY without reaching it —
+            // that is the ride, not an orbit (Plan 76 T6).
+            let riding = self.current_edge_is_ride();
+            let orbit_force = if horiz < ORBIT_RADIUS && !riding {
                 self.near_wp_ticks += 1;
                 if self.near_wp_ticks >= ORBIT_ENTRY_MIN {
                     self.goal_age_ticks = 0; // sustained orbit entry: orbit owns this
@@ -843,7 +851,12 @@ impl NavigationDriver {
             } else {
                 // Still pursuing — age the goal toward the give-up cap.
                 self.goal_age_ticks += 1;
-                if self.goal_age_ticks > GOAL_GIVEUP_TICKS {
+                let cap = if riding {
+                    RIDE_GIVEUP_TICKS
+                } else {
+                    GOAL_GIVEUP_TICKS
+                };
+                if self.goal_age_ticks > cap {
                     // Blacklist the stuck waypoint so the next plan routes around it.
                     tracing::debug!(
                         age = self.goal_age_ticks,
@@ -1051,6 +1064,50 @@ pub enum StuckAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plan 76 T6: a ladder takes longer to climb than the walking give-up cap allows.
+    #[test]
+    fn a_ride_leg_outlives_the_walking_give_up_cap() {
+        let build = |ride: bool| {
+            let mut g = NavGraph::from_raw(
+                vec![[0.0, 0.0, 0.0], [90.0, 0.0, 300.0]],
+                vec![Vec::new(), Vec::new()],
+            );
+            if ride {
+                g.add_ride_edge(
+                    0,
+                    1,
+                    300.0,
+                    world::RideInfo {
+                        board: [0.0; 3],
+                        far: [90.0, 0.0, 300.0],
+                        dismount: [90.0, 0.0, 300.0],
+                        model_index: 0,
+                        vertical: true,
+                        board_ent: [45.0, 0.0, 150.0],
+                        far_ent: [45.0, 0.0, 150.0],
+                        ladder: true,
+                        mount: world::LadderMount::Walk,
+                        stand_offset: [0.0; 3],
+                    },
+                );
+            } else {
+                g.add_edge(0, 1, 300.0);
+            }
+            let mut nav = NavigationDriver::new(Arc::new(g));
+            nav.set_goal(NavGoal::Waypoint(1), Vec3::ZERO);
+            nav
+        };
+        // 3 s climbing, never within reach of the top.
+        let climb = |nav: &mut NavigationDriver| {
+            (0..30).any(|i| {
+                nav.update(Vec3::new(20.0, 0.0, i as f32 * 8.0), None);
+                nav.goal_abandoned()
+            })
+        };
+        assert!(!climb(&mut build(true)), "the ladder leg must survive");
+        assert!(climb(&mut build(false)), "a walk leg still gives up");
+    }
 
     #[test]
     fn test_stuck_action_variants() {

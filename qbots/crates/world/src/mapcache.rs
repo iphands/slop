@@ -118,7 +118,13 @@ const MAGIC: &[u8; 7] = b"QBNAVC2";
 // 4 and 6 nodes). The two column exit scans go back to `MASK_SOLID` (`point_contents` is
 // leaf-level and a leaf inherits `PLAYERCLIP` from unfilled detail clip brushes, so v28 skipped
 // standable cavities — 59–267 nodes per stock map). Node and edge sets change → regen.
-const VERSION: u8 = 29;
+// Version 30: (Plan 76 T6) flat walk edges also accept a HULL-supported segment
+// (`segment_hull_supported`): q2dm3's rafters over lava are a walkable grate that the 16 u
+// point probe of `segment_has_floor` fell through. Ladders with no floor node at their foot
+// are anchored by a jump mount, and `RideInfo` serializes it (`LadderMount`: tag byte + f32).
+// Uphill walk edges with a riser over 18 u are typed Jump (`type_riser_hops`).
+// Edge sets and the ride record layout change → regen.
+const VERSION: u8 = 30;
 
 /// Generation-constant + BSP-structural snapshot for cache invalidation.
 #[derive(Debug, Clone, PartialEq)]
@@ -314,6 +320,14 @@ pub fn save(path: &Path, graph: &NavGraph, fingerprint: &Fingerprint) -> io::Res
         buf.extend_from_slice(&info.model_index.to_le_bytes());
         buf.push(info.vertical as u8);
         buf.push(info.ladder as u8);
+        // Ladder mount (v30): tag byte + one f32 payload (0.0 for `Walk`).
+        let (tag, payload) = match info.mount {
+            crate::navgraph::LadderMount::Walk => (0u8, 0.0f32),
+            crate::navgraph::LadderMount::Hang { rise } => (1, rise),
+            crate::navgraph::LadderMount::Leap { run } => (2, run),
+        };
+        buf.push(tag);
+        buf.extend_from_slice(&payload.to_le_bytes());
     }
 
     // Teleporter edges (Plan 52): directed (pad, dest).
@@ -421,6 +435,17 @@ fn parse(data: &[u8], expected: &Fingerprint) -> Option<NavGraph> {
         pos += 1;
         let ladder = *data.get(pos)? != 0;
         pos += 1;
+        let mount_tag = *data.get(pos)?;
+        pos += 1;
+        let mount_payload = read_f32(data, &mut pos)?;
+        let mount = match mount_tag {
+            0 => crate::navgraph::LadderMount::Walk,
+            1 => crate::navgraph::LadderMount::Hang {
+                rise: mount_payload,
+            },
+            2 => crate::navgraph::LadderMount::Leap { run: mount_payload },
+            _ => return None,
+        };
         rides.push((
             from,
             to,
@@ -433,6 +458,7 @@ fn parse(data: &[u8], expected: &Fingerprint) -> Option<NavGraph> {
                 board_ent: [p[9], p[10], p[11]],
                 far_ent: [p[12], p[13], p[14]],
                 ladder,
+                mount,
                 stand_offset: [p[15], p[16], p[17]],
             },
         ));
