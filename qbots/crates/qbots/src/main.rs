@@ -964,6 +964,21 @@ fn health_event(prev: Option<i32>, cur: i32) -> HealthEvent {
     }
 }
 
+/// Is this health drop megahealth wearing off rather than a hit? (Plan 76 T4)
+///
+/// Above `max_health` the game takes 1 hp back every second until the bot is at 100 again
+/// (`MegaHealth_think`, `vendor/yquake2/src/game/g_items.c`: `self->owner->health -= 1` while
+/// `health > max_health`). [`health_event`] rightly classifies that as `Damaged(1)` — it is a
+/// decrease — but it is not being shot. Since Plan 75 T20 every `Damaged` marks the bot's node
+/// dangerous, so a bot carrying megahealth painted 0.25 danger a second along its own route
+/// for up to 100 s, and then routed around where it had just walked.
+///
+/// A real 1-point hit above 100 is misread as rot. That costs one missed danger bump; the
+/// alternative costs a trail of false ones.
+fn is_overheal_rot(prev: Option<i32>, cur: i32) -> bool {
+    prev.is_some_and(|p| p > brain::perception::DEFAULT_MAX_HEALTH && p.saturating_sub(cur) == 1)
+}
+
 /// Wrapper that adds signal handling for graceful shutdown.
 /// Sends a disconnect packet before teardown when SIGINT/SIGTERM received.
 /// One bot's connection → frames → brain loop. Shares the nav graph via
@@ -1818,8 +1833,12 @@ pub(crate) async fn bot_task(
                                 // log here — block 1 logged "being hit" with
                                 // identical fields from the same frame this tick
                                 // (and it runs pre-Active too). Do not re-log.
-                                if let Some(obs) = heatmap_obs.as_mut() {
-                                    obs.on_self_damage(view.self_state().origin);
+                                // Plan 76 T4: megahealth wearing off is a decrease
+                                // but not a hit — it must not mark anything.
+                                if !is_overheal_rot(health_before_tick, current_health) {
+                                    if let Some(obs) = heatmap_obs.as_mut() {
+                                        obs.on_self_damage(view.self_state().origin);
+                                    }
                                 }
                             }
                             // Healed: block 1 owns the heal log (EVT pickup) +
@@ -3664,6 +3683,24 @@ mod tests {
     // Named `health_event_*` so the plan's Verify line
     // (`cargo test -p qbots health_event`) matches — T3-g2 filed that it
     // matched ZERO before T20.
+
+    #[test]
+    fn health_event_rot_is_not_a_hit() {
+        // Plan 76 T4: megahealth wearing off (1 hp/s above 100) classifies as Damaged(1) —
+        // correct, it is a decrease — but must not be treated as being shot.
+        assert_eq!(health_event(Some(150), 149), HealthEvent::Damaged(1));
+        assert!(is_overheal_rot(Some(150), 149));
+        assert!(is_overheal_rot(Some(101), 100), "the last tick of rot");
+        // At or below 100 a 1-point drop is a hit (rot has stopped).
+        assert!(!is_overheal_rot(Some(100), 99));
+        // Above 100, anything but exactly 1 is a hit.
+        assert!(!is_overheal_rot(Some(150), 135));
+        assert!(!is_overheal_rot(Some(150), 148));
+        // No previous health, healing, no change: not rot.
+        assert!(!is_overheal_rot(None, 149));
+        assert!(!is_overheal_rot(Some(150), 150));
+        assert!(!is_overheal_rot(Some(149), 150));
+    }
 
     #[test]
     fn health_event_classifies_transitions() {
