@@ -371,6 +371,18 @@ def test_post():
         code, out, err = post("slice", j("sheet.png"), "--out", j("s1"))
         ok(code == 6, "slice: refuses to overwrite frames without --force")
 
+        tight = Image.new("RGBA", (2000, 300), T)
+        d = ImageDraw.Draw(tight)
+        for x in (100, 520, 1000, 1500):                  # first two are only 20px apart
+            d.rectangle([x, 40, x + 399, 259], fill=RED)
+        tight.save(j("tight.png"))
+        code, out, err = post("slice", j("tight.png"), "--out", j("s6"))
+        ok(code == 0 and len(out.split()) == 3, "slice: figures 20px apart merge at the default gap", err)
+        code, out, err = post("slice", j("tight.png"), "--out", j("s7"), "--expect", 4)
+        ok(code == 0 and len(out.split()) == 4 and "merge gap" in err, "slice: --expect searches for a gap that separates them", err)
+        code, out, err = post("slice", j("tight.png"), "--out", j("s8"), "--expect", 6)
+        ok(code == 3 and "Counts by merge gap" in err and "NOT usable" in err, "slice: an impossible --expect reports the counts it tried")
+
         two = Image.new("RGBA", (200, 200), T)
         d = ImageDraw.Draw(two)
         for bx, col in (((120, 10, 170, 80), BLUE), ((20, 14, 70, 80), RED), ((20, 120, 70, 190), GREEN), ((120, 116, 170, 190), RED)):
@@ -534,11 +546,11 @@ def test_post():
         ramp.putdata([(x * 4, y * 4, 90) for y in range(64) for x in range(64)])
         ramp.save(j("ramp.png"))
         code, out, err = post("tile", j("seamless.png"), "--strict")
-        ok(code == 0 and json.loads(out)["verdict"] == "seamless", "tile: a periodic texture is seamless", out)
+        ok(code == 0 and json.loads(out)["verdict"] == "no hard seam", "tile: a periodic texture has no hard seam", out)
         code, out, err = post("tile", j("ramp.png"), "--strict", "--preview", j("ramp2x2.png"),
                               "--offset", j("ramp_off.png"), "--seam-mask", j("ramp_mask.png"), "--band", 16)
         res = json.loads(out)
-        ok(code == 1 and res["verdict"] == "VISIBLE SEAM" and res["seam_score"]["horizontal"] > 10, "tile: a gradient has a visible seam -> exit 1 with --strict", out)
+        ok(code == 1 and res["verdict"] == "hard seam" and res["seam_ratio"]["horizontal"] > 3, "tile: a gradient has a hard seam -> exit 1 with --strict", out)
         m = Image.open(j("ramp_mask.png"))
         ok(Image.open(j("ramp2x2.png")).size == (128, 128) and m.getpixel((32, 5)) == 255 and m.getpixel((5, 32)) == 255
            and m.getpixel((5, 5)) == 0 and Image.open(j("ramp_off.png")).getpixel((32, 32))[:2] == (0, 0),

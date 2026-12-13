@@ -12,7 +12,7 @@
   contact   FILES -o OUT.png             labelled review sheet (this is what you look at)
   onion     FRAMES -o OUT.png            all frames overlaid: shows scale and baseline drift
   anim      FRAMES -o OUT.gif            animated preview for a human (gif / apng / webp)
-  tile      IN                           seamless check, 2x2 preview, offset + seam mask for repair
+  tile      IN                           hard-seam check, 2x2 preview, offset + seam mask for repair
   check     FRAMES                       numbers for QA: height drift, baseline, colour, residue
 
 FRAMES / FILES are image files or a directory (its *.png, natural order).
@@ -404,18 +404,46 @@ def cmd_trim(args):
 
 # ---------------------------------------------------------------- slice
 
-def find_figures(im, thr, gap, min_area):
-    """Separate figures by content. -> (list of {box, mask}, dropped count)"""
-    binary = solid(im.getchannel("A"), thr)
-    small, f = reduced(binary)
+def regions(small, f, gap, min_area):
+    """Label the reduced mask after growing it by `gap` px (full-resolution units).
+    -> (grown mask, labels, kept regions, dropped count)"""
     k = max(0, math.ceil(gap / float(f)))
     grown = small.filter(ImageFilter.MaxFilter(2 * k + 1)) if k else small
     labels, comps = components(grown)
     if not comps:
-        return [], 0
+        return grown, labels, [], 0
     biggest = max(c["area"] for c in comps)
     kept = [c for c in comps if c["area"] >= min_area * biggest]
-    dropped = len(comps) - len(kept)
+    return grown, labels, kept, len(comps) - len(kept)
+
+
+def pick_gap(small, f, default, min_area, expect):
+    """Find a merge gap that yields exactly `expect` figures. Figures that nearly touch need a
+    small gap; figures with detached parts need a large one, so several are tried. The default
+    wins when it works; otherwise the working value closest to it. -> (gap or None, {gap: count})"""
+    tried = {}
+    for gap in sorted({0.0, 2.0, default * 0.25, default * 0.5, default * 0.75, default,
+                       default * 1.5, default * 2.0, default * 3.0}):
+        tried[gap] = len(regions(small, f, gap, min_area)[2])
+    good = sorted((abs(g - default), -g, g) for g, n in tried.items() if n == expect)
+    return (good[0][2] if good else None), {round(g, 1): n for g, n in tried.items()}
+
+
+def find_figures(im, thr, gap, min_area, expect=None):
+    """Separate figures by content. -> (list of {box, image}, dropped count, gap used, tried)"""
+    binary = solid(im.getchannel("A"), thr)
+    small, f = reduced(binary)
+    tried = None
+    if expect is not None and gap is None:
+        default = max(im.size) * 0.01
+        gap, tried = pick_gap(small, f, default, min_area, expect)
+        if gap is None:
+            gap = default
+    elif gap is None:
+        gap = max(im.size) * 0.01
+    grown, labels, kept, dropped = regions(small, f, gap, min_area)
+    if not kept:
+        return [], dropped, gap, tried
     figures = []
     for c in kept:
         sx0, sy0, sx1, sy1 = c["x0"], c["y0"], c["x1"], c["y1"]
@@ -429,7 +457,7 @@ def find_figures(im, thr, gap, min_area):
             continue
         box = (rough[0] + inner[0], rough[1] + inner[1], rough[0] + inner[2], rough[1] + inner[3])
         figures.append({"box": box, "image": cut.crop(inner)})
-    return figures, dropped
+    return figures, dropped, gap, tried
 
 
 def row_major(figures):
@@ -459,7 +487,7 @@ def cmd_slice(args):
     if not args.grid and not has_native_alpha(im):
         raise Fail(2, "%s has no transparency to slice by. Run `hi-post alpha` first, "
                       "or use --grid CxR." % args.input)
-    figures, dropped = [], 0
+    figures, dropped, gap, tried = [], 0, None, None
     if args.grid:
         cols, rows = parse_wh(args.grid, "--grid")
         cw, ch = im.size[0] / float(cols), im.size[1] / float(rows)
@@ -472,13 +500,13 @@ def cmd_slice(args):
                     continue
                 figures.append({"box": box, "image": cell, "row": r})
     else:
-        gap = args.merge_gap if args.merge_gap is not None else max(im.size) * 0.01
-        figures, dropped = find_figures(im, args.thr, gap, args.min_area)
+        figures, dropped, gap, tried = find_figures(im, args.thr, args.merge_gap, args.min_area,
+                                                    args.expect)
         figures = row_major(figures)
     if not figures:
         raise Fail(3, "no figures found in %s" % args.input)
     record = {"source": os.path.abspath(args.input), "mode": "grid" if args.grid else "auto",
-              "dropped": dropped, "frames": []}
+              "merge_gap": gap, "dropped": dropped, "frames": []}
     for i, fig in enumerate(figures):
         dest = os.path.join(args.out, "%s_%02d.png" % (args.name, i))
         save(fig["image"], dest, args.force)
@@ -487,14 +515,19 @@ def cmd_slice(args):
         print(dest)
     write_text(json.dumps(record, indent=2) + "\n", os.path.join(args.out, "slices.json"), True)
     rows = len({f.get("row", 0) for f in figures})
-    log("slice: %d frame(s) in %d row(s) from %s%s" % (
+    log("slice: %d frame(s) in %d row(s) from %s%s%s" % (
         len(figures), rows, args.input,
-        "; %d small fragment(s)/empty cell(s) dropped" % dropped if dropped else ""))
+        "; %d small fragment(s)/empty cell(s) dropped" % dropped if dropped else "",
+        "; merge gap %.0fpx" % gap if gap is not None else ""))
     if args.expect is not None and len(figures) != args.expect:
-        raise Fail(3, "expected %d frames, found %d. Figures touching each other merge "
-                      "(lower --merge-gap); detached parts split (raise --merge-gap); "
-                      "or the model drew a different count — look at the sheet."
-                   % (args.expect, len(figures)))
+        counts = ""
+        if tried:
+            counts = " Counts by merge gap (px): %s." % ", ".join(
+                "%g -> %d" % (g, n) for g, n in sorted(tried.items()))
+        raise Fail(3, "expected %d frames, found %d.%s Figures that touch can never be separated "
+                      "by content: regenerate with wider gaps, or cut with --grid. The frames "
+                      "written are NOT usable as they are — look at the sheet."
+                   % (args.expect, len(figures), counts))
 
 
 # ---------------------------------------------------------------- normalize
@@ -906,17 +939,23 @@ def edge_diff(a, b):
     return sum(ImageStat.Stat(ImageChops.difference(a, b)).mean) / 3.0
 
 
-def seam_score(im):
-    """How much worse the wrap-around edge is than an ordinary neighbouring pixel pair.
-    About 1 = seamless; well above 2 = a visible seam."""
+def seam_ratio(im):
+    """Wrap-around edge difference divided by the LARGEST difference between neighbouring
+    interior lines, measured on a 4x reduced copy (so single-pixel decode noise is ignored).
+    Above ~1.5 the edge is worse than anything inside the texture: a hard seam (lighting,
+    gradient, colour shift). At or below that the number cannot tell a seam from the texture's
+    own lines — cut or mismatched shapes must be judged on the tiled preview."""
     rgb = im.convert("RGB")
+    if min(rgb.size) >= 128:
+        rgb = rgb.reduce(4)
     w, h = rgb.size
     col = lambda x: rgb.crop((x, 0, x + 1, h))
     row = lambda y: rgb.crop((0, y, w, y + 1))
-    xs = [int(w * t) for t in (0.2, 0.35, 0.5, 0.65, 0.8)]
-    ys = [int(h * t) for t in (0.2, 0.35, 0.5, 0.65, 0.8)]
-    inner_x = sum(edge_diff(col(x), col(x + 1)) for x in xs) / len(xs)
-    inner_y = sum(edge_diff(row(y), row(y + 1)) for y in ys) / len(ys)
+    n = 24
+    xs = sorted({min(w - 2, int(w * (i + 0.5) / n)) for i in range(n)})
+    ys = sorted({min(h - 2, int(h * (i + 0.5) / n)) for i in range(n)})
+    inner_x = max(edge_diff(col(x), col(x + 1)) for x in xs)
+    inner_y = max(edge_diff(row(y), row(y + 1)) for y in ys)
     return {"horizontal": round(edge_diff(col(w - 1), col(0)) / max(inner_x, 0.5), 2),
             "vertical": round(edge_diff(row(h - 1), row(0)) / max(inner_y, 0.5), 2)}
 
@@ -924,10 +963,12 @@ def seam_score(im):
 def cmd_tile(args):
     im = load(args.input)
     w, h = im.size
-    score = seam_score(im)
-    verdict = "seamless" if max(score.values()) <= args.limit else "VISIBLE SEAM"
-    print(json.dumps({"file": args.input, "seam_score": score, "limit": args.limit,
-                      "verdict": verdict}))
+    ratio = seam_ratio(im)
+    hard = max(ratio.values()) > args.limit
+    print(json.dumps({"file": args.input, "seam_ratio": ratio, "limit": args.limit,
+                      "verdict": "hard seam" if hard else "no hard seam",
+                      "note": "numbers catch lighting/colour seams only; look at the tiled "
+                              "preview for cut or mismatched shapes"}))
     if args.preview:
         n = args.n
         out = Image.new("RGBA", (w * n, h * n))
@@ -950,8 +991,8 @@ def cmd_tile(args):
         d.rectangle([0, h // 2 - band // 2, w - 1, h // 2 + band // 2], fill=255)
         save(mask, args.seam_mask, args.force)
         log("tile: seam mask (white = repaint, band %dpx) -> %s" % (band, args.seam_mask))
-    if args.strict and verdict != "seamless":
-        raise Fail(1, "seam score %s is above --limit %g" % (score, args.limit))
+    if args.strict and hard:
+        raise Fail(1, "seam ratio %s is above --limit %g" % (ratio, args.limit))
 
 
 # ---------------------------------------------------------------- check
@@ -1097,7 +1138,8 @@ def build_parser():
     s.add_argument("--auto", action="store_true", help="by content (the default)")
     s.add_argument("--expect", type=int, help="fail (exit 3) unless exactly N frames are found")
     s.add_argument("--merge-gap", type=float, dest="merge_gap",
-                   help="px: parts closer than this are one figure (default 1%% of the long side)")
+                   help="px: parts closer than this are one figure (default 1%% of the long side; "
+                        "with --expect and no --merge-gap, several values are tried)")
     s.add_argument("--min-area", type=float, default=0.08, dest="min_area",
                    help="drop fragments smaller than this share of the largest figure")
     s.add_argument("--thr", type=int, default=16)
@@ -1176,9 +1218,9 @@ def build_parser():
     s.add_argument("--offset", help="write the image shifted by half its size")
     s.add_argument("--seam-mask", dest="seam_mask", help="write a cross-shaped inpaint mask")
     s.add_argument("--band", type=int, help="mask band width in px (default 1/8 of the short side)")
-    s.add_argument("--limit", type=float, default=2.0, help="seam score above this = visible seam")
+    s.add_argument("--limit", type=float, default=1.5, help="seam ratio above this = hard seam")
     s.add_argument("--bg", default="checker")
-    s.add_argument("--strict", action="store_true", help="exit 1 when a seam is visible")
+    s.add_argument("--strict", action="store_true", help="exit 1 on a hard seam")
 
     s = add("check", cmd_check, "QA numbers for a set of frames")
     s.add_argument("frames", nargs="+")
