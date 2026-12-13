@@ -1,0 +1,1209 @@
+#!/usr/bin/env python3
+"""hi-post — turn generated images into game-ready assets. Python 3 + Pillow, nothing else.
+
+  info      FILE...                      size, alpha coverage, content box, border colour
+  alpha     IN -o OUT                    clean native transparency, or key out a flat background
+  trim      IN -o OUT                    crop to the content box
+  slice     IN --out DIR                 cut a sheet into frames (--auto by content, or --grid CxR)
+  normalize FRAMES --out DIR             one scale, one cell size, feet on one baseline
+  pack      FRAMES -o SHEET.png          sprite sheet + atlas JSON (generic and Aseprite-style)
+  pixelize  FRAMES --out DIR             real pixel art: small cell, one shared palette, hard edges
+  palette   FILES -o PAL.hex             extract a shared palette
+  contact   FILES -o OUT.png             labelled review sheet (this is what you look at)
+  onion     FRAMES -o OUT.png            all frames overlaid: shows scale and baseline drift
+  anim      FRAMES -o OUT.gif            animated preview for a human (gif / apng / webp)
+  tile      IN                           seamless check, 2x2 preview, offset + seam mask for repair
+  check     FRAMES                       numbers for QA: height drift, baseline, colour, residue
+
+FRAMES / FILES are image files or a directory (its *.png, natural order).
+Nothing is overwritten unless you pass --force. Exit: 0 ok · 1 check failed (--strict) ·
+2 usage · 3 result differs from --expect · 6 would overwrite
+"""
+import argparse
+import json
+import math
+import os
+import re
+import sys
+
+try:
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageMath, ImageStat
+except ImportError:
+    sys.stderr.write("hi-post needs Pillow (python3 -m pip install Pillow)\n")
+    sys.exit(2)
+
+LANCZOS = Image.Resampling.LANCZOS
+NEAREST = Image.Resampling.NEAREST
+BOX = Image.Resampling.BOX
+SMALL = 256          # long side of the reduced mask used for region finding
+
+
+class Fail(Exception):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------- helpers
+
+def natural_key(path):
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", os.path.basename(path))]
+
+
+def expand(paths):
+    out = []
+    for p in paths:
+        if os.path.isdir(p):
+            out += sorted((os.path.join(p, f) for f in os.listdir(p) if f.lower().endswith(".png")),
+                          key=natural_key)
+        elif os.path.isfile(p):
+            out.append(p)
+        else:
+            raise Fail(2, "not found: %s" % p)
+    if not out:
+        raise Fail(2, "no images given")
+    return out
+
+
+def load(path):
+    try:
+        return Image.open(path).convert("RGBA")
+    except OSError as e:
+        raise Fail(2, "cannot read image %s: %s" % (path, e))
+
+
+def save(im, path, force, **kw):
+    if os.path.exists(path) and not force:
+        raise Fail(6, "refusing to overwrite %s (use --force)" % path)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    im.save(path, **kw)
+    return path
+
+
+def write_text(text, path, force):
+    if os.path.exists(path) and not force:
+        raise Fail(6, "refusing to overwrite %s (use --force)" % path)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def parse_color(text):
+    t = text.strip().lstrip("#")
+    if len(t) == 3:
+        t = "".join(c * 2 for c in t)
+    if not re.fullmatch(r"[0-9a-fA-F]{6}", t):
+        raise Fail(2, "colour wants #rrggbb, got %r" % text)
+    return tuple(int(t[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def parse_wh(text, what="size"):
+    m = re.fullmatch(r"(\d+)[xX](\d+)", str(text))
+    if not m:
+        raise Fail(2, "%s wants WxH, got %r" % (what, text))
+    return int(m.group(1)), int(m.group(2))
+
+
+def solid(mask_or_alpha, thr):
+    """Binary mask (0/255) of pixels with alpha above thr."""
+    return mask_or_alpha.point(lambda v: 255 if v > thr else 0)
+
+
+def content_box(im, thr=16):
+    return solid(im.getchannel("A"), thr).getbbox()
+
+
+def resize_rgba(im, size, resample=LANCZOS):
+    """Resize through premultiplied alpha so transparent pixels do not bleed their colour."""
+    if im.size == tuple(size):
+        return im.copy()
+    return im.convert("RGBa").resize(size, resample).convert("RGBA")
+
+
+def checker(size, cell=16, a=(204, 204, 204), b=(255, 255, 255)):
+    w, h = size
+    tile = Image.new("RGB", (cell * 2, cell * 2), a)
+    d = ImageDraw.Draw(tile)
+    d.rectangle([cell, 0, cell * 2 - 1, cell - 1], fill=b)
+    d.rectangle([0, cell, cell - 1, cell * 2 - 1], fill=b)
+    out = Image.new("RGB", (w, h))
+    for y in range(0, h, cell * 2):
+        for x in range(0, w, cell * 2):
+            out.paste(tile, (x, y))
+    return out
+
+
+def backdrop(size, spec):
+    if spec == "checker":
+        return checker(size)
+    return Image.new("RGB", size, parse_color(spec))
+
+
+def flatten(im, spec="checker"):
+    bg = backdrop(im.size, spec)
+    bg.paste(im, (0, 0), im)
+    return bg
+
+
+def font(size):
+    try:
+        return ImageFont.load_default(size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def reduced(mask):
+    """Shrink a binary mask to about SMALL px on its long side. -> (small mask, factor)"""
+    f = max(1, math.ceil(max(mask.size) / SMALL))
+    if f == 1:
+        return mask.copy(), 1
+    return mask.reduce(f).point(lambda v: 255 if v > 8 else 0), f
+
+
+def components(mask):
+    """8-connected regions of a small binary mask.
+    -> (labels list, [{label, x0, y0, x1, y1, area}])  (x1, y1 exclusive)"""
+    w, h = mask.size
+    px = mask.tobytes()
+    labels = [0] * (w * h)
+    found = []
+    for start in range(w * h):
+        if not px[start] or labels[start]:
+            continue
+        lab = len(found) + 1
+        labels[start] = lab
+        stack = [start]
+        x0 = x1 = start % w
+        y0 = y1 = start // w
+        area = 0
+        while stack:
+            i = stack.pop()
+            area += 1
+            x, y = i % w, i // w
+            if x < x0: x0 = x
+            if x > x1: x1 = x
+            if y < y0: y0 = y
+            if y > y1: y1 = y
+            for ny in (y - 1, y, y + 1):
+                if ny < 0 or ny >= h:
+                    continue
+                for nx in (x - 1, x, x + 1):
+                    if nx < 0 or nx >= w:
+                        continue
+                    j = ny * w + nx
+                    if px[j] and not labels[j]:
+                        labels[j] = lab
+                        stack.append(j)
+        found.append({"label": lab, "x0": x0, "y0": y0, "x1": x1 + 1, "y1": y1 + 1, "area": area})
+    return labels, found
+
+
+def label_mask(labels, size, lab):
+    return Image.frombytes("L", size, bytes(255 if v == lab else 0 for v in labels))
+
+
+def border_color(im):
+    """Most common colour along the image border. -> (rgb, share of border pixels 0..1)"""
+    rgb = im.convert("RGB")
+    w, h = rgb.size
+    t = max(1, min(w, h) // 100)
+    strips = [rgb.crop((0, 0, w, t)), rgb.crop((0, h - t, w, h)),
+              rgb.crop((0, 0, t, h)).rotate(90, expand=True),
+              rgb.crop((w - t, 0, w, h)).rotate(90, expand=True)]
+    band = Image.new("RGB", (max(s.size[0] for s in strips), t * 4))
+    for i, s in enumerate(strips):
+        band.paste(s.resize((band.size[0], t), NEAREST), (0, i * t))
+    q = band.quantize(colors=4, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    counts = sorted(q.getcolors(), reverse=True)
+    n, idx = counts[0]
+    pal = q.getpalette()[idx * 3: idx * 3 + 3]
+    return tuple(pal), n / float(band.size[0] * band.size[1])
+
+
+def color_distance(im, rgb):
+    """Per-pixel max channel difference from rgb, as an L image."""
+    diff = ImageChops.difference(im.convert("RGB"), Image.new("RGB", im.size, rgb))
+    r, g, b = diff.split()
+    return ImageChops.lighter(ImageChops.lighter(r, g), b)
+
+
+def alpha_stats(im):
+    hist = im.getchannel("A").histogram()
+    total = float(im.size[0] * im.size[1])
+    return {"transparent": hist[0] / total, "opaque": hist[255] / total,
+            "partial": (total - hist[0] - hist[255]) / total,
+            "faint": sum(hist[1:25]) / total}
+
+
+def residue_pct(im, floor=24):
+    """Share of faint pixels that are NOT the soft edge of solid content: leftover background.
+    (Anti-aliased edges are faint too, so plain faint coverage would flag every clean sprite.)"""
+    a = im.getchannel("A")
+    faint = a.point(lambda v: 255 if 0 < v <= floor else 0)
+    near = solid(a, floor).filter(ImageFilter.MaxFilter(7))
+    left = ImageChops.subtract(faint, near)
+    return left.histogram()[255] * 100.0 / (im.size[0] * im.size[1])
+
+
+def has_native_alpha(im):
+    """True when the alpha channel carries a real cut-out (not an all-opaque image)."""
+    hist = im.getchannel("A").histogram()
+    total = float(im.size[0] * im.size[1])
+    return sum(hist[:25]) / total >= 0.02
+
+
+def bleed_color(im, radius=4):
+    """Give fully transparent pixels the colour of nearby content, so texture filtering in an
+    engine does not pull a stray background colour into the edges."""
+    a = im.getchannel("A")
+    try:
+        spread = im.convert("RGBa").filter(ImageFilter.BoxBlur(radius)).convert("RGBA")
+    except (ValueError, OSError):
+        return im
+    out = Image.composite(im, spread, solid(a, 0))
+    out.putalpha(a)
+    return out
+
+
+# ---------------------------------------------------------------- info
+
+def cmd_info(args):
+    rows = []
+    for path in expand(args.files):
+        im = load(path)
+        st = alpha_stats(im)
+        box = content_box(im, args.thr)
+        rgb, share = border_color(im)
+        rows.append({"file": path, "width": im.size[0], "height": im.size[1],
+                     "native_alpha": has_native_alpha(im),
+                     "transparent_pct": round(st["transparent"] * 100, 1),
+                     "opaque_pct": round(st["opaque"] * 100, 1),
+                     "partial_pct": round(st["partial"] * 100, 1),
+                     "faint_pct": round(st["faint"] * 100, 1),
+                     "content_box": box,
+                     "border_color": "#%02x%02x%02x" % rgb, "border_share": round(share, 2)})
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return
+    for r in rows:
+        print("%s  %dx%d  alpha:%s  transparent %.1f%%  opaque %.1f%%  partial %.1f%% (faint %.1f%%)"
+              "  content %s  border %s (%.0f%% of edge)"
+              % (r["file"], r["width"], r["height"], "native" if r["native_alpha"] else "none",
+                 r["transparent_pct"], r["opaque_pct"], r["partial_pct"], r["faint_pct"],
+                 r["content_box"], r["border_color"], r["border_share"] * 100))
+
+
+# ---------------------------------------------------------------- alpha
+
+def unmix(im, alpha, key):
+    """Undo the blend with the key colour on soft edges: c = (seen*255 - (255-a)*key) / a."""
+    bands = []
+    try:
+        for band, k in zip(im.convert("RGB").split(), key):
+            bands.append(ImageMath.lambda_eval(
+                lambda v, k=k: v["convert"](v["min"](v["max"](
+                    (v["float"](v["c"]) * 255 - (255 - v["float"](v["a"])) * k)
+                    / v["max"](v["float"](v["a"]), 1), 0), 255), "L"),
+                c=band, a=alpha))
+    except Exception as e:   # ImageMath differs between Pillow versions; despill is optional
+        log("note: despill skipped (%s)" % e)
+        return im.convert("RGB")
+    return Image.merge("RGB", bands)
+
+
+def clean_alpha(im, args):
+    """-> (RGBA image, description of what was done)"""
+    native = has_native_alpha(im)
+    mode = args.key
+    if mode == "native" and not native:
+        raise Fail(2, "this image has no alpha channel to clean; use --key auto or --key #rrggbb")
+    if mode == "native" or (mode == "auto" and native):
+        a = im.getchannel("A").point(
+            lambda v: 0 if v <= args.floor else (255 if v >= args.ceil else v))
+        out = im.copy()
+        out.putalpha(a)
+        what = "native alpha cleaned (<=%d -> 0, >=%d -> 255)" % (args.floor, args.ceil)
+    else:
+        if mode == "auto":
+            key, share = border_color(im)
+            connected = not args.everywhere
+            if share < 0.6:
+                log("WARNING: the border is not one flat colour (most common covers %.0f%%); "
+                    "keying will be rough. Regenerate on a flat background or with --alpha."
+                    % (share * 100))
+        else:
+            key = parse_color(mode)
+            connected = args.connected
+        dist = color_distance(im, key)
+        lo, hi = args.tol, args.tol + max(1, args.soft)
+        ramp = dist.point(lambda v: 0 if v <= lo else (255 if v >= hi else int((v - lo) * 255 / (hi - lo))))
+        if connected:
+            cand = dist.point(lambda v: 255 if v < hi else 0)
+            small, f = reduced(cand)
+            labels, comps = components(small)
+            sw, sh = small.size
+            keep = [c["label"] for c in comps
+                    if c["x0"] == 0 or c["y0"] == 0 or c["x1"] == sw or c["y1"] == sh]
+            region = Image.frombytes("L", small.size,
+                                     bytes(255 if v in keep else 0 for v in labels))
+            region = region.filter(ImageFilter.MaxFilter(3)).resize(im.size, NEAREST)
+            a = Image.composite(ramp, Image.new("L", im.size, 255), region)
+        else:
+            a = ramp
+        a = ImageChops.darker(a, im.getchannel("A"))
+        rgb = unmix(im, a, key) if args.despill else im.convert("RGB")
+        out = rgb.convert("RGBA")
+        out.putalpha(a)
+        what = "keyed out #%02x%02x%02x (tol %d, soft %d, %s)" % (
+            key + (args.tol, args.soft, "border-connected only" if connected else "everywhere"))
+    if args.erode > 0:
+        a = out.getchannel("A").filter(ImageFilter.MinFilter(2 * args.erode + 1))
+        out.putalpha(a)
+    if args.feather > 0:
+        a = out.getchannel("A")
+        soft = a.filter(ImageFilter.GaussianBlur(args.feather))
+        out.putalpha(ImageChops.darker(a, soft))
+    if not args.no_bleed:
+        out = bleed_color(out)
+    return out, what
+
+
+def cmd_alpha(args):
+    files = expand([args.input])
+    multi = len(files) > 1 or os.path.isdir(args.input)
+    for path in files:
+        out, what = clean_alpha(load(path), args)
+        dest = os.path.join(args.output, os.path.basename(path)) if multi else args.output
+        save(out, dest, args.force)
+        st = alpha_stats(out)
+        log("%s: %s -> %s  (transparent %.1f%%, partial %.1f%%)"
+            % (os.path.basename(path), what, dest, st["transparent"] * 100, st["partial"] * 100))
+        if st["transparent"] < 0.02:
+            log("WARNING: almost nothing became transparent in %s" % dest)
+        print(dest)
+
+
+# ---------------------------------------------------------------- trim
+
+def cmd_trim(args):
+    im = load(args.input)
+    box = content_box(im, args.thr)
+    if not box:
+        raise Fail(2, "%s is empty (nothing above alpha %d)" % (args.input, args.thr))
+    x0, y0, x1, y1 = box
+    p = args.pad
+    out = Image.new("RGBA", (x1 - x0 + 2 * p, y1 - y0 + 2 * p), (0, 0, 0, 0))
+    out.paste(im.crop(box), (p, p))
+    save(out, args.output, args.force)
+    print(args.output)
+
+
+# ---------------------------------------------------------------- slice
+
+def find_figures(im, thr, gap, min_area):
+    """Separate figures by content. -> (list of {box, mask}, dropped count)"""
+    binary = solid(im.getchannel("A"), thr)
+    small, f = reduced(binary)
+    k = max(0, math.ceil(gap / float(f)))
+    grown = small.filter(ImageFilter.MaxFilter(2 * k + 1)) if k else small
+    labels, comps = components(grown)
+    if not comps:
+        return [], 0
+    biggest = max(c["area"] for c in comps)
+    kept = [c for c in comps if c["area"] >= min_area * biggest]
+    dropped = len(comps) - len(kept)
+    figures = []
+    for c in kept:
+        sx0, sy0, sx1, sy1 = c["x0"], c["y0"], c["x1"], c["y1"]
+        rough = (sx0 * f, sy0 * f, min(im.size[0], sx1 * f), min(im.size[1], sy1 * f))
+        part = label_mask(labels, grown.size, c["label"]).crop((sx0, sy0, sx1, sy1))
+        part = part.resize((rough[2] - rough[0], rough[3] - rough[1]), NEAREST)
+        cut = im.crop(rough)
+        cut.putalpha(ImageChops.multiply(cut.getchannel("A"), part))
+        inner = content_box(cut, thr)
+        if not inner:
+            continue
+        box = (rough[0] + inner[0], rough[1] + inner[1], rough[0] + inner[2], rough[1] + inner[3])
+        figures.append({"box": box, "image": cut.crop(inner)})
+    return figures, dropped
+
+
+def row_major(figures):
+    if not figures:
+        return figures
+    heights = sorted(f["box"][3] - f["box"][1] for f in figures)
+    med = heights[len(heights) // 2]
+    rows = []
+    for fig in sorted(figures, key=lambda f: (f["box"][1] + f["box"][3]) / 2.0):
+        cy = (fig["box"][1] + fig["box"][3]) / 2.0
+        if rows and abs(cy - rows[-1]["cy"]) < 0.5 * med:
+            rows[-1]["items"].append(fig)
+            rows[-1]["cy"] = sum((i["box"][1] + i["box"][3]) / 2.0 for i in rows[-1]["items"]) \
+                / len(rows[-1]["items"])
+        else:
+            rows.append({"cy": cy, "items": [fig]})
+    ordered = []
+    for r, row in enumerate(rows):
+        for fig in sorted(row["items"], key=lambda f: f["box"][0]):
+            fig["row"] = r
+            ordered.append(fig)
+    return ordered
+
+
+def cmd_slice(args):
+    im = load(args.input)
+    if not args.grid and not has_native_alpha(im):
+        raise Fail(2, "%s has no transparency to slice by. Run `hi-post alpha` first, "
+                      "or use --grid CxR." % args.input)
+    figures, dropped = [], 0
+    if args.grid:
+        cols, rows = parse_wh(args.grid, "--grid")
+        cw, ch = im.size[0] / float(cols), im.size[1] / float(rows)
+        for r in range(rows):
+            for c in range(cols):
+                box = (round(c * cw), round(r * ch), round((c + 1) * cw), round((r + 1) * ch))
+                cell = im.crop(box)
+                if content_box(cell, args.thr) is None:
+                    dropped += 1
+                    continue
+                figures.append({"box": box, "image": cell, "row": r})
+    else:
+        gap = args.merge_gap if args.merge_gap is not None else max(im.size) * 0.01
+        figures, dropped = find_figures(im, args.thr, gap, args.min_area)
+        figures = row_major(figures)
+    if not figures:
+        raise Fail(3, "no figures found in %s" % args.input)
+    record = {"source": os.path.abspath(args.input), "mode": "grid" if args.grid else "auto",
+              "dropped": dropped, "frames": []}
+    for i, fig in enumerate(figures):
+        dest = os.path.join(args.out, "%s_%02d.png" % (args.name, i))
+        save(fig["image"], dest, args.force)
+        record["frames"].append({"file": os.path.basename(dest), "box": list(fig["box"]),
+                                 "row": fig.get("row", 0)})
+        print(dest)
+    write_text(json.dumps(record, indent=2) + "\n", os.path.join(args.out, "slices.json"), True)
+    rows = len({f.get("row", 0) for f in figures})
+    log("slice: %d frame(s) in %d row(s) from %s%s" % (
+        len(figures), rows, args.input,
+        "; %d small fragment(s)/empty cell(s) dropped" % dropped if dropped else ""))
+    if args.expect is not None and len(figures) != args.expect:
+        raise Fail(3, "expected %d frames, found %d. Figures touching each other merge "
+                      "(lower --merge-gap); detached parts split (raise --merge-gap); "
+                      "or the model drew a different count — look at the sheet."
+                   % (args.expect, len(figures)))
+
+
+# ---------------------------------------------------------------- normalize
+
+def mass_center_x(im, thr):
+    """Horizontal centre of mass of the content."""
+    a = solid(im.getchannel("A"), thr)
+    cols = a.resize((a.size[0], 1), BOX).tobytes()
+    total = sum(cols)
+    if not total:
+        return a.size[0] / 2.0
+    return sum((x + 0.5) * v for x, v in enumerate(cols)) / float(total)
+
+
+def cmd_normalize(args):
+    files = expand(args.frames)
+    frames = []
+    for path in files:
+        im = load(path)
+        box = content_box(im, args.thr)
+        if not box:
+            raise Fail(2, "%s is empty" % path)
+        frames.append({"path": path, "image": im.crop(box)})
+    max_w = max(f["image"].size[0] for f in frames)
+    max_h = max(f["image"].size[1] for f in frames)
+    margin = args.margin
+    cell = None if args.cell == "auto" else parse_wh(args.cell, "--cell")
+
+    if args.scale == "each":
+        target = args.height or ((cell[1] - 2 * margin) if cell else max_h)
+        for f in frames:
+            f["factor"] = target / float(f["image"].size[1])
+    else:
+        if args.scale == "none":
+            factor = 1.0
+        elif args.height:
+            factor = args.height / float(max_h)
+        elif cell:
+            factor = (cell[1] - 2 * margin) / float(max_h)
+        else:
+            factor = 1.0
+        if cell:   # whatever was asked, every frame must fit the cell
+            fit = min((cell[0] - 2 * margin) / float(max_w), (cell[1] - 2 * margin) / float(max_h))
+            if factor > fit:
+                if args.scale == "none":
+                    raise Fail(2, "frames up to %dx%d do not fit --cell %s with margin %d at "
+                                  "--scale none" % (max_w, max_h, args.cell, margin))
+                factor = fit
+        for f in frames:
+            f["factor"] = factor
+    for f in frames:
+        w, h = f["image"].size
+        size = (max(1, round(w * f["factor"])), max(1, round(h * f["factor"])))
+        f["scaled"] = resize_rgba(f["image"], size)
+        f["cx"] = mass_center_x(f["scaled"], args.thr) if args.xalign == "mass" else size[0] / 2.0
+
+    if cell is None:
+        if args.xalign == "mass":
+            half = max(max(f["cx"], f["scaled"].size[0] - f["cx"]) for f in frames)
+            cw = 2 * math.ceil(half) + 2 * margin
+        else:
+            cw = max(f["scaled"].size[0] for f in frames) + 2 * margin
+        ch = max(f["scaled"].size[1] for f in frames) + 2 * margin
+        cell = (cw + cw % 2, ch + ch % 2)
+    record = {"cell": list(cell), "margin": margin, "anchor": args.anchor, "xalign": args.xalign,
+              "baseline_y": cell[1] - margin if args.anchor == "bottom" else None, "frames": []}
+    clipped = []
+    for i, f in enumerate(frames):
+        sw, sh = f["scaled"].size
+        x = round(cell[0] / 2.0 - f["cx"])
+        y = (cell[1] - margin - sh) if args.anchor == "bottom" else round((cell[1] - sh) / 2.0)
+        if x < 0 or y < 0 or x + sw > cell[0] or y + sh > cell[1]:
+            clipped.append(os.path.basename(f["path"]))
+        canvas = Image.new("RGBA", cell, (0, 0, 0, 0))
+        canvas.paste(f["scaled"], (x, y))
+        dest = os.path.join(args.out, "%s_%02d.png" % (args.name, i))
+        save(canvas, dest, args.force)
+        record["frames"].append({"file": os.path.basename(dest), "source": os.path.basename(f["path"]),
+                                 "scale": round(f["factor"], 5), "content": [sw, sh], "offset": [x, y]})
+        print(dest)
+    write_text(json.dumps(record, indent=2) + "\n", os.path.join(args.out, "frames.json"), True)
+    log("normalize: %d frame(s) -> cell %dx%d, scale %s, anchor %s" % (
+        len(frames), cell[0], cell[1],
+        "per frame" if args.scale == "each" else "%.4f" % frames[0]["factor"], args.anchor))
+    if args.scale == "each":
+        log("note: --scale each makes every frame the same height; that is wrong for crouches "
+            "and jumps, right only for poses of equal standing height")
+    if clipped:
+        raise Fail(3, "content clipped by the cell in: %s (use a larger --cell or --xalign box)"
+                   % ", ".join(clipped))
+
+
+# ---------------------------------------------------------------- pack
+
+def extrude(im, e):
+    if e <= 0:
+        return im
+    w, h = im.size
+    out = Image.new("RGBA", (w + 2 * e, h + 2 * e), (0, 0, 0, 0))
+    out.paste(im.crop((0, 0, 1, h)).resize((e, h), NEAREST), (0, e))
+    out.paste(im.crop((w - 1, 0, w, h)).resize((e, h), NEAREST), (w + e, e))
+    out.paste(im.crop((0, 0, w, 1)).resize((w, e), NEAREST), (e, 0))
+    out.paste(im.crop((0, h - 1, w, h)).resize((w, e), NEAREST), (e, h + e))
+    for (sx, sy), (dx, dy) in (((0, 0), (0, 0)), ((w - 1, 0), (w + e, 0)),
+                               ((0, h - 1), (0, h + e)), ((w - 1, h - 1), (w + e, h + e))):
+        out.paste(Image.new("RGBA", (e, e), im.getpixel((sx, sy))), (dx, dy))
+    out.paste(im, (e, e))
+    return out
+
+
+def parse_tags(specs, count, default_fps):
+    tags = []
+    for spec in specs or []:
+        m = re.fullmatch(r"([^:]+):(\d+)-(\d+)(?::(\d+(?:\.\d+)?))?(:once)?", spec)
+        if not m:
+            raise Fail(2, "--tag wants NAME:FROM-TO[:FPS][:once], got %r" % spec)
+        first, last = int(m.group(2)), int(m.group(3))
+        if first > last or last >= count:
+            raise Fail(2, "--tag %s is outside the %d frames (0..%d)" % (spec, count, count - 1))
+        tags.append({"name": m.group(1), "from": first, "to": last,
+                     "fps": float(m.group(4)) if m.group(4) else float(default_fps),
+                     "loop": not m.group(5)})
+    return tags
+
+
+def cmd_pack(args):
+    files = expand(args.frames)
+    frames = [load(p) for p in files]
+    sizes = {f.size for f in frames}
+    if len(sizes) != 1:
+        raise Fail(2, "frames differ in size (%s). Run `hi-post normalize` first."
+                   % ", ".join("%dx%d" % s for s in sorted(sizes)))
+    w, h = frames[0].size
+    n = len(frames)
+    cols = args.cols or min(n, max(1, math.ceil(math.sqrt(n))))
+    rows = math.ceil(n / float(cols))
+    e, pad = args.extrude, args.padding
+    step_x, step_y = w + 2 * e + pad, h + 2 * e + pad
+    sheet = Image.new("RGBA", (pad + cols * step_x, pad + rows * step_y), (0, 0, 0, 0))
+    tags = parse_tags(args.tag, n, args.fps)
+    pivot = (0.5, 1.0) if args.pivot == "bottom" else (0.5, 0.5)
+    entries = []
+    for i, frame in enumerate(frames):
+        x = pad + (i % cols) * step_x
+        y = pad + (i // cols) * step_y
+        sheet.paste(extrude(frame, e), (x, y))
+        entries.append({"index": i, "name": os.path.splitext(os.path.basename(files[i]))[0],
+                        "x": x + e, "y": y + e, "w": w, "h": h})
+    save(sheet, args.output, args.force)
+    base = os.path.splitext(args.output)[0]
+    image_name = os.path.basename(args.output)
+    generic = {"image": image_name, "size": {"w": sheet.size[0], "h": sheet.size[1]},
+               "cell": {"w": w, "h": h}, "columns": cols, "rows": rows,
+               "padding": pad, "extrude": e, "pivot": {"x": pivot[0], "y": pivot[1]},
+               "frames": entries,
+               "animations": {t["name"]: {"frames": list(range(t["from"], t["to"] + 1)),
+                                          "fps": t["fps"], "loop": t["loop"]} for t in tags}}
+    write_text(json.dumps(generic, indent=2) + "\n", base + ".json", args.force)
+    fps_of = {}
+    for t in tags:
+        for i in range(t["from"], t["to"] + 1):
+            fps_of[i] = t["fps"]
+    ase = {"frames": [{"filename": en["name"],
+                       "frame": {"x": en["x"], "y": en["y"], "w": w, "h": h},
+                       "rotated": False, "trimmed": False,
+                       "spriteSourceSize": {"x": 0, "y": 0, "w": w, "h": h},
+                       "sourceSize": {"w": w, "h": h},
+                       "duration": round(1000.0 / fps_of.get(en["index"], args.fps))}
+                      for en in entries],
+           "meta": {"app": "hands-image", "version": "1", "image": image_name, "format": "RGBA8888",
+                    "size": {"w": sheet.size[0], "h": sheet.size[1]}, "scale": "1",
+                    "frameTags": [{"name": t["name"], "from": t["from"], "to": t["to"],
+                                   "direction": "forward"} for t in tags]}}
+    write_text(json.dumps(ase, indent=2) + "\n", base + ".aseprite.json", args.force)
+    log("pack: %d frame(s) %dx%d -> %s (%dx%d, %d col x %d row) + %s.json + %s.aseprite.json"
+        % (n, w, h, args.output, sheet.size[0], sheet.size[1], cols, rows, base, base))
+    print(args.output)
+
+
+# ---------------------------------------------------------------- palette / pixelize
+
+def read_palette(path):
+    colors = []
+    if path.lower().endswith(".png"):
+        im = Image.open(path).convert("RGB")
+        got = im.getcolors(maxcolors=4096)
+        if got is None:
+            raise Fail(2, "%s has too many colours to be a palette image" % path)
+        colors = [c for _n, c in sorted(got, reverse=True)]
+    else:
+        with open(path) as f:
+            for line in f:
+                line = line.split(";")[0].strip()
+                m = re.fullmatch(r"#?([0-9a-fA-F]{6})", line)
+                if m:
+                    colors.append(parse_color(m.group(1)))
+                    continue
+                m = re.match(r"(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})(\s|$)", line)   # GIMP .gpl
+                if m:
+                    colors.append(tuple(int(m.group(i)) for i in (1, 2, 3)))
+    if not colors:
+        raise Fail(2, "no colours found in %s (.hex, .gpl or .png)" % path)
+    return colors[:256]
+
+
+def palette_image(colors):
+    pal = Image.new("P", (1, 1))
+    flat = [v for c in colors for v in c]
+    flat += list(colors[0]) * (256 - len(colors))
+    pal.putpalette(flat)
+    return pal
+
+
+def shared_palette(images, count, thr=127):
+    """One palette from the opaque pixels of all images."""
+    tiles = []
+    for im in images:
+        rgb = Image.new("RGB", im.size, (0, 0, 0))
+        rgb.paste(im.convert("RGB"), (0, 0), solid(im.getchannel("A"), thr))
+        tiles.append((rgb, solid(im.getchannel("A"), thr)))
+    w = sum(t[0].size[0] for t in tiles)
+    h = max(t[0].size[1] for t in tiles)
+    strip = Image.new("RGB", (w, h), (0, 0, 0))
+    mask = Image.new("L", (w, h), 0)
+    x = 0
+    for rgb, m in tiles:
+        strip.paste(rgb, (x, 0))
+        mask.paste(m, (x, 0))
+        x += rgb.size[0]
+    # fill the transparent area with the average content colour so it does not claim a palette slot
+    mean = tuple(int(v) for v in ImageStat.Stat(strip, mask).mean) if mask.getbbox() else (0, 0, 0)
+    filled = Image.new("RGB", (w, h), mean)
+    filled.paste(strip, (0, 0), mask)
+    q = filled.quantize(colors=count, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    used = sorted(q.getcolors(), reverse=True)
+    pal = q.getpalette()
+    return [tuple(pal[i * 3: i * 3 + 3]) for _n, i in used]
+
+
+def write_hex(colors, path, force):
+    write_text("".join("%02x%02x%02x\n" % c for c in colors), path, force)
+
+
+def cmd_palette(args):
+    images = [load(p) for p in expand(args.files)]
+    colors = shared_palette(images, args.colors)
+    write_hex(colors, args.output, args.force)
+    if args.swatch:
+        sw = Image.new("RGB", (len(colors) * 24, 24))
+        for i, c in enumerate(colors):
+            sw.paste(Image.new("RGB", (24, 24), c), (i * 24, 0))
+        save(sw, args.swatch, args.force)
+    log("palette: %d colour(s) -> %s" % (len(colors), args.output))
+    print(args.output)
+
+
+def cmd_pixelize(args):
+    files = expand(args.frames)
+    frames = [load(p) for p in files]
+    sizes = {f.size for f in frames}
+    if len(sizes) != 1:
+        raise Fail(2, "frames differ in size; run `hi-post normalize` first")
+    w, h = frames[0].size
+    if args.cell:
+        tw, th = parse_wh(args.cell, "--cell")
+        if abs(tw / float(w) - th / float(h)) > 0.02:
+            log("WARNING: --cell %dx%d changes the aspect of %dx%d frames" % (tw, th, w, h))
+    elif args.height:
+        th = args.height
+        tw = max(1, round(w * th / float(h)))
+    else:
+        raise Fail(2, "give --cell WxH or --height H (the size of one pixel-art frame)")
+    small = []
+    for f in frames:
+        s = f.convert("RGBa").resize((tw, th), BOX).convert("RGBA")
+        s.putalpha(solid(s.getchannel("A"), args.alpha_thr))
+        small.append(s)
+    if args.palette:
+        colors = read_palette(args.palette)
+        source = args.palette
+    else:
+        colors = shared_palette(small, args.colors, 0)
+        source = "extracted, %d colours shared by all frames" % len(colors)
+    pal = palette_image(colors)
+    dither = Image.Dither.FLOYDSTEINBERG if args.dither else Image.Dither.NONE
+    outline = parse_color(args.outline) if args.outline else None
+    for i, s in enumerate(small):
+        a = s.getchannel("A")
+        out = s.convert("RGB").quantize(palette=pal, dither=dither).convert("RGBA")
+        out.putalpha(a)
+        if outline:
+            ring = ImageChops.subtract(a.filter(ImageFilter.MaxFilter(3)), a)
+            out.paste(Image.new("RGBA", out.size, outline + (255,)), (0, 0), ring)
+        dest = os.path.join(args.out, "%s_%02d.png" % (args.name, i))
+        save(out, dest, args.force)
+        print(dest)
+    write_hex(colors, os.path.join(args.out, "palette.hex"), True)
+    log("pixelize: %d frame(s) %dx%d -> %dx%d, palette: %s%s"
+        % (len(frames), w, h, tw, th, source, ", outline #%02x%02x%02x" % outline if outline else ""))
+
+
+# ---------------------------------------------------------------- contact / onion / anim
+
+def cmd_contact(args):
+    files = expand(args.files)
+    n = len(files)
+    t = args.thumb
+    thumbs = []
+    for path in files:
+        im = load(path)
+        scale = min(t / float(im.size[0]), t / float(im.size[1]))
+        if scale > 1 and args.pixel:
+            k = max(1, int(scale))
+            im = im.resize((im.size[0] * k, im.size[1] * k), NEAREST)
+        elif scale < 1:
+            im = resize_rgba(im, (max(1, round(im.size[0] * scale)), max(1, round(im.size[1] * scale))))
+        thumbs.append(im)
+    cw = max(th.size[0] for th in thumbs)        # cells follow the images' own shape
+    ch = max(th.size[1] for th in thumbs)
+    cols = args.cols or min(n, max(1, round(math.sqrt(n * ch / float(cw) * 1.6))))
+    rows = math.ceil(n / float(cols))
+    label_h = 0 if args.no_label else 18
+    gap = 6
+    sheet = Image.new("RGB", (gap + cols * (cw + gap), gap + rows * (ch + label_h + gap)), (40, 40, 40))
+    draw = ImageDraw.Draw(sheet)
+    fnt = font(12)
+    for i, (path, thumb) in enumerate(zip(files, thumbs)):
+        x = gap + (i % cols) * (cw + gap)
+        y = gap + (i // cols) * (ch + label_h + gap)
+        sheet.paste(backdrop((cw, ch), args.bg), (x, y))
+        ox, oy = x + (cw - thumb.size[0]) // 2, y + (ch - thumb.size[1]) // 2
+        sheet.paste(thumb, (ox, oy), thumb)
+        if args.guides:
+            box = content_box(thumb, 16)
+            if box:
+                draw.line([x, oy + box[3], x + cw - 1, oy + box[3]], fill=(255, 0, 0))
+            draw.line([x + cw // 2, y, x + cw // 2, y + ch - 1], fill=(0, 120, 255))
+        if label_h:
+            name = os.path.splitext(os.path.basename(path))[0]
+            draw.text((x + 2, y + ch + 2), ("%d %s" % (i, name))[: max(4, cw // 7)],
+                      fill=(230, 230, 230), font=fnt)
+    save(sheet, args.output, args.force)
+    log("contact: %d image(s) -> %s (%dx%d)" % (n, args.output, sheet.size[0], sheet.size[1]))
+    print(args.output)
+
+
+def cmd_onion(args):
+    frames = [load(p) for p in expand(args.frames)]
+    if len({f.size for f in frames}) != 1:
+        raise Fail(2, "frames differ in size; run `hi-post normalize` first")
+    w, h = frames[0].size
+    out = backdrop((w, h), args.bg).convert("RGBA")
+    share = max(40, 255 // max(1, len(frames) // 2))
+    for f in frames:
+        ghost = f.copy()
+        ghost.putalpha(f.getchannel("A").point(lambda v: v * share // 255))
+        out.alpha_composite(ghost)
+    boxes = [content_box(f, 16) for f in frames]
+    draw = ImageDraw.Draw(out)
+    for b in boxes:
+        if b:
+            draw.line([0, b[3], w - 1, b[3]], fill=(255, 0, 0, 255))
+            draw.line([0, b[1], w - 1, b[1]], fill=(0, 160, 0, 255))
+    draw.line([w // 2, 0, w // 2, h - 1], fill=(0, 120, 255, 255))
+    k = max(1, args.scale)
+    if k > 1:
+        out = out.resize((w * k, h * k), NEAREST)
+    save(out.convert("RGB"), args.output, args.force)
+    log("onion: %d frame(s) -> %s  (red = feet lines, green = head lines; one line each means "
+        "no drift)" % (len(frames), args.output))
+    print(args.output)
+
+
+def cmd_anim(args):
+    files = expand(args.frames)
+    frames = [load(p) for p in files]
+    if len(frames) == 1 and args.cell:
+        cw, ch = parse_wh(args.cell, "--cell")
+        sheet = frames[0]
+        frames = [sheet.crop((x, y, x + cw, y + ch))
+                  for y in range(0, sheet.size[1] - ch + 1, ch)
+                  for x in range(0, sheet.size[0] - cw + 1, cw)]
+        frames = [f for f in frames if content_box(f, 16)]
+    if len({f.size for f in frames}) != 1:
+        raise Fail(2, "frames differ in size; run `hi-post normalize` first")
+    k = max(1, args.scale)
+    ext = os.path.splitext(args.output)[1].lower()
+    if ext not in (".gif", ".png", ".apng", ".webp"):
+        raise Fail(2, "output must end in .gif, .png/.apng or .webp")
+    out = []
+    for f in frames:
+        if k > 1:
+            f = f.resize((f.size[0] * k, f.size[1] * k), NEAREST if args.pixel else LANCZOS)
+        out.append(flatten(f, args.bg))
+    if os.path.exists(args.output) and not args.force:
+        raise Fail(6, "refusing to overwrite %s (use --force)" % args.output)
+    os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
+    duration = round(1000.0 / args.fps)
+    out[0].save(args.output, save_all=True, append_images=out[1:], duration=duration, loop=0,
+                **({"disposal": 2} if ext == ".gif" else {}))
+    log("anim: %d frame(s) at %g fps -> %s  (for a human; to review yourself use `contact --guides` "
+        "and `onion`)" % (len(out), args.fps, args.output))
+    print(args.output)
+
+
+# ---------------------------------------------------------------- tile
+
+def edge_diff(a, b):
+    return sum(ImageStat.Stat(ImageChops.difference(a, b)).mean) / 3.0
+
+
+def seam_score(im):
+    """How much worse the wrap-around edge is than an ordinary neighbouring pixel pair.
+    About 1 = seamless; well above 2 = a visible seam."""
+    rgb = im.convert("RGB")
+    w, h = rgb.size
+    col = lambda x: rgb.crop((x, 0, x + 1, h))
+    row = lambda y: rgb.crop((0, y, w, y + 1))
+    xs = [int(w * t) for t in (0.2, 0.35, 0.5, 0.65, 0.8)]
+    ys = [int(h * t) for t in (0.2, 0.35, 0.5, 0.65, 0.8)]
+    inner_x = sum(edge_diff(col(x), col(x + 1)) for x in xs) / len(xs)
+    inner_y = sum(edge_diff(row(y), row(y + 1)) for y in ys) / len(ys)
+    return {"horizontal": round(edge_diff(col(w - 1), col(0)) / max(inner_x, 0.5), 2),
+            "vertical": round(edge_diff(row(h - 1), row(0)) / max(inner_y, 0.5), 2)}
+
+
+def cmd_tile(args):
+    im = load(args.input)
+    w, h = im.size
+    score = seam_score(im)
+    verdict = "seamless" if max(score.values()) <= args.limit else "VISIBLE SEAM"
+    print(json.dumps({"file": args.input, "seam_score": score, "limit": args.limit,
+                      "verdict": verdict}))
+    if args.preview:
+        n = args.n
+        out = Image.new("RGBA", (w * n, h * n))
+        for y in range(n):
+            for x in range(n):
+                out.paste(im, (x * w, y * h))
+        scale = min(1.0, 1536.0 / max(out.size))
+        if scale < 1:
+            out = out.resize((round(out.size[0] * scale), round(out.size[1] * scale)), LANCZOS)
+        save(flatten(out, args.bg), args.preview, args.force)
+        log("tile: %dx%d preview -> %s" % (n, n, args.preview))
+    if args.offset:
+        save(ImageChops.offset(im, w // 2, h // 2), args.offset, args.force)
+        log("tile: half-offset image -> %s (the old edges now cross the middle)" % args.offset)
+    if args.seam_mask:
+        band = args.band or max(16, min(w, h) // 8)
+        mask = Image.new("L", (w, h), 0)
+        d = ImageDraw.Draw(mask)
+        d.rectangle([w // 2 - band // 2, 0, w // 2 + band // 2, h - 1], fill=255)
+        d.rectangle([0, h // 2 - band // 2, w - 1, h // 2 + band // 2], fill=255)
+        save(mask, args.seam_mask, args.force)
+        log("tile: seam mask (white = repaint, band %dpx) -> %s" % (band, args.seam_mask))
+    if args.strict and verdict != "seamless":
+        raise Fail(1, "seam score %s is above --limit %g" % (score, args.limit))
+
+
+# ---------------------------------------------------------------- check
+
+def color_signature(im, thr=127):
+    """64-bin colour histogram of the opaque pixels, normalised."""
+    r, g, b = im.convert("RGB").split()
+    idx = ImageChops.add(ImageChops.add(r.point(lambda v: (v >> 6) * 16),
+                                        g.point(lambda v: (v >> 6) * 4)),
+                         b.point(lambda v: v >> 6))
+    hist = idx.histogram(solid(im.getchannel("A"), thr))[:64]
+    total = float(sum(hist)) or 1.0
+    return [v / total for v in hist]
+
+
+def signature_distance(a, b):
+    """0 = same colour make-up, 1 = nothing in common."""
+    return round(1.0 - sum(min(x, y) for x, y in zip(a, b)), 3)
+
+
+def cmd_check(args):
+    files = expand(args.frames)
+    frames = [load(p) for p in files]
+    uniform = len({f.size for f in frames}) == 1
+    anchor_sig = color_signature(load(args.anchor)) if args.anchor else None
+    sigs = [color_signature(f) for f in frames]
+    if anchor_sig is None:
+        anchor_sig = [sum(s[i] for s in sigs) / len(sigs) for i in range(64)]
+    rows = []
+    for path, f, sig in zip(files, frames, sigs):
+        box = content_box(f, 16)
+        w, h = f.size
+        row = {"file": os.path.basename(path), "cell": [w, h], "empty": box is None}
+        if box:
+            _labels, comps = components(reduced(solid(f.getchannel("A"), 16))[0])
+            big = max(c["area"] for c in comps)
+            row.update({
+                "content_w": box[2] - box[0], "content_h": box[3] - box[1],
+                "bottom": box[3], "center_x": round(mass_center_x(f, 16), 1),
+                "touches_edge": box[0] == 0 or box[1] == 0 or box[2] == w or box[3] == h,
+                "faint_pct": round(residue_pct(f), 2),
+                "islands": sum(1 for c in comps if c["area"] < 0.02 * big),
+                "color_distance": signature_distance(sig, anchor_sig)})
+        rows.append(row)
+    live = [r for r in rows if not r["empty"]]
+    flags = []
+    for r in rows:
+        if r["empty"]:
+            flags.append("%s: empty frame" % r["file"])
+    if live:
+        med_h = sorted(r["content_h"] for r in live)[len(live) // 2]
+        bottoms = [r["bottom"] for r in live]
+        med_b = sorted(bottoms)[len(bottoms) // 2]
+        for r in live:
+            dev = (r["content_h"] - med_h) / float(med_h)
+            r["height_dev_pct"] = round(dev * 100, 1)
+            if abs(dev) > args.height_tol:
+                flags.append("%s: height %+.0f%% from the median (fine for a crouch or jump, "
+                             "a scale error otherwise)" % (r["file"], dev * 100))
+            if uniform and abs(r["bottom"] - med_b) > args.baseline_tol:
+                flags.append("%s: feet at y=%d, others at y=%d" % (r["file"], r["bottom"], med_b))
+            if uniform and r["touches_edge"]:
+                flags.append("%s: content touches the cell edge (cropped?)" % r["file"])
+            if r["faint_pct"] > args.faint_tol:
+                flags.append("%s: %.1f%% faint leftover background (run `hi-post alpha`)"
+                             % (r["file"], r["faint_pct"]))
+            if r["islands"] > args.islands_tol:
+                flags.append("%s: %d detached specks" % (r["file"], r["islands"]))
+            if r["color_distance"] > args.color_tol:
+                flags.append("%s: colours differ from the %s by %.2f (different outfit or palette?)"
+                             % (r["file"], "anchor" if args.anchor else "set average",
+                                r["color_distance"]))
+    if not uniform:
+        flags.append("frames differ in size; baseline and edge checks skipped (normalize first)")
+    if args.json:
+        print(json.dumps({"frames": rows, "flags": flags}, indent=2))
+    else:
+        print("%-22s %9s %9s %7s %8s %7s %6s %6s" % ("frame", "content", "height%", "bottom",
+                                                    "center_x", "resid%", "specks", "colour"))
+        for r in rows:
+            if r["empty"]:
+                print("%-22s EMPTY" % r["file"][:22])
+                continue
+            print("%-22s %9s %+8.1f%% %7d %8.1f %7.2f %6d %6.2f" % (
+                r["file"][:22], "%dx%d" % (r["content_w"], r["content_h"]), r["height_dev_pct"],
+                r["bottom"], r["center_x"], r["faint_pct"], r["islands"], r["color_distance"]))
+        print("flags: %d" % len(flags))
+        for fl in flags:
+            print("  - " + fl)
+    if args.strict and flags:
+        raise Fail(1, "%d flag(s)" % len(flags))
+
+
+# ---------------------------------------------------------------- CLI
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="hi-post", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def add(name, fn, helptext):
+        s = sub.add_parser(name, help=helptext)
+        s.set_defaults(fn=fn)
+        s.add_argument("--force", action="store_true", help="allow overwriting outputs")
+        return s
+
+    s = add("info", cmd_info, "describe images")
+    s.add_argument("files", nargs="+")
+    s.add_argument("--thr", type=int, default=16)
+    s.add_argument("--json", action="store_true")
+
+    s = add("alpha", cmd_alpha, "clean transparency or key out a flat background")
+    s.add_argument("input", help="image, or a directory (then -o is a directory)")
+    s.add_argument("-o", "--output", required=True)
+    s.add_argument("--key", default="auto",
+                   help="auto (native alpha if present, else the border colour) | native | #rrggbb")
+    s.add_argument("--floor", type=int, default=24, help="native: alpha at or below this -> 0")
+    s.add_argument("--ceil", type=int, default=232, help="native: alpha at or above this -> 255")
+    s.add_argument("--tol", type=int, default=28, help="key: colour distance treated as background")
+    s.add_argument("--soft", type=int, default=24, help="key: width of the soft edge ramp")
+    s.add_argument("--connected", action="store_true",
+                   help="with --key #rrggbb: remove only background reachable from the border")
+    s.add_argument("--everywhere", action="store_true",
+                   help="with --key auto: also remove enclosed background-coloured areas")
+    s.add_argument("--no-despill", dest="despill", action="store_false",
+                   help="key: do not remove the key colour from soft edges")
+    s.add_argument("--erode", type=int, default=0, help="shrink the cut-out by N px")
+    s.add_argument("--feather", type=float, default=0, help="soften the edge by N px")
+    s.add_argument("--no-bleed", action="store_true",
+                   help="leave the colour of fully transparent pixels alone")
+
+    s = add("trim", cmd_trim, "crop to content")
+    s.add_argument("input")
+    s.add_argument("-o", "--output", required=True)
+    s.add_argument("--pad", type=int, default=0)
+    s.add_argument("--thr", type=int, default=16)
+
+    s = add("slice", cmd_slice, "cut a sheet into frames")
+    s.add_argument("input")
+    s.add_argument("--out", required=True)
+    s.add_argument("--name", default="frame")
+    s.add_argument("--grid", help="COLSxROWS: cut evenly instead of by content")
+    s.add_argument("--auto", action="store_true", help="by content (the default)")
+    s.add_argument("--expect", type=int, help="fail (exit 3) unless exactly N frames are found")
+    s.add_argument("--merge-gap", type=float, dest="merge_gap",
+                   help="px: parts closer than this are one figure (default 1%% of the long side)")
+    s.add_argument("--min-area", type=float, default=0.08, dest="min_area",
+                   help="drop fragments smaller than this share of the largest figure")
+    s.add_argument("--thr", type=int, default=16)
+
+    s = add("normalize", cmd_normalize, "uniform cell, shared scale, common baseline")
+    s.add_argument("frames", nargs="+")
+    s.add_argument("--out", required=True)
+    s.add_argument("--name", default="frame")
+    s.add_argument("--cell", default="auto", help="WxH or auto")
+    s.add_argument("--height", type=int, help="content height in px of the tallest frame")
+    s.add_argument("--scale", choices=["shared", "each", "none"], default="shared",
+                   help="shared: one factor for all (default) · each: every frame to the same height")
+    s.add_argument("--anchor", choices=["bottom", "center"], default="bottom")
+    s.add_argument("--xalign", choices=["mass", "box"], default="mass",
+                   help="centre by centre of mass (steady for limbs) or by the content box")
+    s.add_argument("--margin", type=int, default=2)
+    s.add_argument("--thr", type=int, default=16)
+
+    s = add("pack", cmd_pack, "sprite sheet + atlas")
+    s.add_argument("frames", nargs="+")
+    s.add_argument("-o", "--output", required=True)
+    s.add_argument("--cols", type=int)
+    s.add_argument("--padding", type=int, default=0)
+    s.add_argument("--extrude", type=int, default=0, help="repeat edge pixels N px (tiles)")
+    s.add_argument("--tag", action="append", help="NAME:FROM-TO[:FPS][:once], repeatable")
+    s.add_argument("--fps", type=float, default=10)
+    s.add_argument("--pivot", choices=["bottom", "center"], default="bottom")
+
+    s = add("palette", cmd_palette, "extract a shared palette")
+    s.add_argument("files", nargs="+")
+    s.add_argument("-o", "--output", required=True)
+    s.add_argument("--colors", type=int, default=16)
+    s.add_argument("--swatch", help="also write a swatch PNG")
+
+    s = add("pixelize", cmd_pixelize, "pixel-art frames with one shared palette")
+    s.add_argument("frames", nargs="+")
+    s.add_argument("--out", required=True)
+    s.add_argument("--name", default="frame")
+    s.add_argument("--cell", help="WxH of one pixel-art frame")
+    s.add_argument("--height", type=int, help="frame height; width follows the aspect")
+    s.add_argument("--colors", type=int, default=16)
+    s.add_argument("--palette", help=".hex, .gpl or .png palette to snap to")
+    s.add_argument("--alpha-thr", type=int, default=127, dest="alpha_thr")
+    s.add_argument("--outline", help="#rrggbb: add a 1px outline")
+    s.add_argument("--dither", action="store_true")
+
+    s = add("contact", cmd_contact, "labelled review sheet")
+    s.add_argument("files", nargs="+")
+    s.add_argument("-o", "--output", required=True)
+    s.add_argument("--cols", type=int)
+    s.add_argument("--thumb", type=int, default=256)
+    s.add_argument("--bg", default="checker", help="checker or #rrggbb")
+    s.add_argument("--guides", action="store_true", help="draw feet line and centre line")
+    s.add_argument("--pixel", action="store_true", help="enlarge small images without smoothing")
+    s.add_argument("--no-label", action="store_true", dest="no_label")
+
+    s = add("onion", cmd_onion, "overlay all frames")
+    s.add_argument("frames", nargs="+")
+    s.add_argument("-o", "--output", required=True)
+    s.add_argument("--bg", default="#ffffff")
+    s.add_argument("--scale", type=int, default=1)
+
+    s = add("anim", cmd_anim, "animated preview")
+    s.add_argument("frames", nargs="+", help="frames, or one sheet with --cell")
+    s.add_argument("-o", "--output", required=True)
+    s.add_argument("--fps", type=float, default=10)
+    s.add_argument("--cell", help="WxH: read frames from a packed sheet")
+    s.add_argument("--scale", type=int, default=1)
+    s.add_argument("--pixel", action="store_true", help="enlarge without smoothing")
+    s.add_argument("--bg", default="checker")
+
+    s = add("tile", cmd_tile, "seamless check and repair inputs")
+    s.add_argument("input")
+    s.add_argument("--preview", help="write an NxN tiled preview")
+    s.add_argument("--n", type=int, default=2)
+    s.add_argument("--offset", help="write the image shifted by half its size")
+    s.add_argument("--seam-mask", dest="seam_mask", help="write a cross-shaped inpaint mask")
+    s.add_argument("--band", type=int, help="mask band width in px (default 1/8 of the short side)")
+    s.add_argument("--limit", type=float, default=2.0, help="seam score above this = visible seam")
+    s.add_argument("--bg", default="checker")
+    s.add_argument("--strict", action="store_true", help="exit 1 when a seam is visible")
+
+    s = add("check", cmd_check, "QA numbers for a set of frames")
+    s.add_argument("frames", nargs="+")
+    s.add_argument("--anchor", help="approved character image to compare colours against")
+    s.add_argument("--height-tol", type=float, default=0.12, dest="height_tol")
+    s.add_argument("--baseline-tol", type=int, default=1, dest="baseline_tol")
+    s.add_argument("--faint-tol", type=float, default=0.5, dest="faint_tol")
+    s.add_argument("--islands-tol", type=int, default=3, dest="islands_tol")
+    s.add_argument("--color-tol", type=float, default=0.30, dest="color_tol")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--strict", action="store_true", help="exit 1 when anything is flagged")
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    try:
+        args.fn(args)
+    except Fail as e:
+        log("hi-post: " + str(e))
+        return e.code
+    except BrokenPipeError:
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

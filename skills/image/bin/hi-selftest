@@ -312,11 +312,245 @@ def test_gen():
 
 def test_post():
     try:
-        from PIL import Image, ImageDraw  # noqa: F401
+        from PIL import Image, ImageDraw
     except ImportError:
         ok(False, "post: Pillow is required for hi-post", "python3 -m pip install Pillow")
-    exec(compile(open(os.path.join(BIN, "hi-selftest-post.py")).read(), "hi-selftest-post.py", "exec"),
-         {"ok": ok, "run": run, "BIN": BIN, "SKILL": SKILL})
+    post = lambda *a: run("hi-post", *a)
+    T = (0, 0, 0, 0)
+    RED, GREEN, BLUE, MAGENTA = (220, 30, 30, 255), (30, 200, 60, 255), (40, 60, 220, 255), (255, 0, 255, 255)
+
+    with tempfile.TemporaryDirectory(prefix="hi-selftest-") as tmp:
+        j = lambda *parts: os.path.join(tmp, *parts)
+
+        # --- slice: 4 figures in a row; one has a detached hat, plus one stray speck
+        sheet = Image.new("RGBA", (400, 100), T)
+        d = ImageDraw.Draw(sheet)
+        boxes = [(10, 20, 70, 90), (110, 30, 170, 90), (210, 20, 270, 90), (310, 40, 370, 90)]
+        for bx, col in zip(boxes, (RED, GREEN, BLUE, RED)):
+            d.rectangle([bx[0], bx[1], bx[2] - 1, bx[3] - 1], fill=col)
+        d.rectangle([120, 22, 159, 26], fill=GREEN)       # hat, 3px above figure 2
+        d.rectangle([290, 5, 291, 6], fill=BLUE)          # speck
+        sheet.save(j("sheet.png"))
+        code, out, err = post("slice", j("sheet.png"), "--out", j("s1"), "--expect", 4)
+        rec = json.load(open(j("s1", "slices.json"))) if code == 0 else {}
+        got = [tuple(f["box"]) for f in rec.get("frames", [])]
+        ok(code == 0 and got == [(10, 20, 70, 90), (110, 22, 170, 90), (210, 20, 270, 90), (310, 40, 370, 90)],
+           "slice: finds 4 figures left to right, exact boxes, hat merged into its figure", "%s %s" % (got, err))
+        ok(rec["dropped"] == 1 and "1 small fragment" in err, "slice: the stray speck is dropped and reported")
+        ok(Image.open(j("s1", "frame_01.png")).size == (60, 68), "slice: frames are cropped to content")
+        code, out, err = post("slice", j("sheet.png"), "--out", j("s2"), "--expect", 5)
+        ok(code == 3 and "expected 5 frames, found 4" in err, "slice: --expect mismatch -> exit 3")
+        code, out, err = post("slice", j("sheet.png"), "--out", j("s3"), "--grid", "4x1")
+        ok(code == 0 and len(out.split()) == 4 and Image.open(j("s3", "frame_00.png")).size == (100, 100),
+           "slice: --grid cuts evenly")
+        code, out, err = post("slice", j("sheet.png"), "--out", j("s1"))
+        ok(code == 6, "slice: refuses to overwrite frames without --force")
+
+        two = Image.new("RGBA", (200, 200), T)
+        d = ImageDraw.Draw(two)
+        for bx, col in (((120, 10, 170, 80), BLUE), ((20, 14, 70, 80), RED), ((20, 120, 70, 190), GREEN), ((120, 116, 170, 190), RED)):
+            d.rectangle([bx[0], bx[1], bx[2] - 1, bx[3] - 1], fill=col)
+        two.save(j("two.png"))
+        code, out, err = post("slice", j("two.png"), "--out", j("s4"))
+        rec = json.load(open(j("s4", "slices.json")))
+        ok([f["box"][:2] for f in rec["frames"]] == [[20, 14], [120, 10], [20, 120], [120, 116]]
+           and [f["row"] for f in rec["frames"]] == [0, 0, 1, 1], "slice: two rows come out row-major")
+
+        opaque = Image.new("RGB", (64, 64), (200, 200, 200))
+        opaque.save(j("opaque.png"))
+        code, out, err = post("slice", j("opaque.png"), "--out", j("s5"))
+        ok(code == 2 and "hi-post alpha" in err, "slice: an image without transparency is refused with advice")
+
+        # --- alpha: native clean-up
+        nat = Image.new("RGBA", (64, 64), (150, 60, 200, 5))
+        ImageDraw.Draw(nat).rectangle([16, 16, 47, 47], fill=(10, 200, 170, 240))
+        nat.save(j("nat.png"))
+        code, out, err = post("alpha", j("nat.png"), "-o", j("nat_clean.png"))
+        im = Image.open(j("nat_clean.png"))
+        ok(code == 0 and "native alpha cleaned" in err and im.getpixel((2, 2))[3] == 0
+           and im.getpixel((30, 30)) == (10, 200, 170, 255), "alpha: faint background -> 0, near-opaque -> 255")
+        near = im.getpixel((14, 30))
+        ok(all(abs(c - t) <= 2 for c, t in zip(near[:3], (10, 200, 170))) and near[3] == 0,
+           "alpha: transparent pixels next to content take the content colour (no fringe)", str(im.getpixel((14, 30))))
+
+        # --- alpha: keying
+        key = Image.new("RGB", (96, 96), MAGENTA[:3])
+        d = ImageDraw.Draw(key)
+        d.rectangle([24, 24, 71, 71], fill=GREEN[:3])
+        d.rectangle([40, 40, 55, 55], fill=MAGENTA[:3])      # enclosed hole
+        d.rectangle([22, 24, 23, 71], fill=(217, 38, 217))   # soft edge: 15% green over magenta
+        key.save(j("key.png"))
+        code, out, err = post("alpha", j("key.png"), "-o", j("key_all.png"), "--key", "#ff00ff")
+        im = Image.open(j("key_all.png"))
+        ok(code == 0 and im.getpixel((3, 3))[3] == 0 and im.getpixel((30, 30)) == GREEN
+           and im.getpixel((48, 48))[3] == 0, "alpha: explicit key removes background and enclosed holes")
+        e = im.getpixel((22, 48))
+        ok(0 < e[3] < 255 and e[1] > 38 and e[0] < 217, "alpha: soft edge keeps partial alpha and loses key colour", str(e))
+        code, out, err = post("alpha", j("key.png"), "-o", j("key_auto.png"))
+        im = Image.open(j("key_auto.png"))
+        ok(code == 0 and "border-connected only" in err and im.getpixel((3, 3))[3] == 0
+           and im.getpixel((48, 48))[3] == 255, "alpha: auto key removes only border-connected background")
+        code, out, err = post("alpha", j("key.png"), "-o", j("x.png"), "--key", "native")
+        ok(code == 2, "alpha: --key native on an opaque image is a usage error")
+
+        # --- trim
+        code, out, err = post("trim", j("nat_clean.png"), "-o", j("trim.png"), "--pad", 3)
+        ok(code == 0 and Image.open(j("trim.png")).size == (38, 38), "trim: content box plus padding")
+
+        # --- normalize
+        os.makedirs(j("raw"))
+        for i, (w, h, col) in enumerate(((40, 80, RED), (60, 40, RED), (30, 76, RED))):
+            f = Image.new("RGBA", (120, 120), T)
+            ImageDraw.Draw(f).rectangle([10 + i * 7, 20, 10 + i * 7 + w - 1, 20 + h - 1], fill=col)
+            f.save(j("raw", "f_%d.png" % i))
+        code, out, err = post("normalize", j("raw"), "--out", j("norm"), "--height", 40, "--margin", 2)
+        rec = json.load(open(j("norm", "frames.json")))
+        frames = [Image.open(j("norm", "frame_%02d.png" % i)).convert("RGBA") for i in range(3)]
+        bbs = [f.getchannel("A").point(lambda v: 255 if v > 16 else 0).getbbox() for f in frames]
+        ok(code == 0 and rec["cell"] == [34, 44] and {f.size for f in frames} == {(34, 44)},
+           "normalize: one cell for all frames, sized from the content", str(rec["cell"]))
+        ok([b[3] - b[1] for b in bbs] == [40, 20, 38] and {b[3] for b in bbs} == {42},
+           "normalize: one shared scale (short pose stays short), all feet on the baseline", str(bbs))
+        ok(all(abs((b[0] + b[2]) / 2.0 - 17) <= 1 for b in bbs), "normalize: figures centred horizontally")
+        code, out, err = post("normalize", j("raw"), "--out", j("norm_each"), "--scale", "each", "--height", 40)
+        hs = []
+        for i in range(3):
+            f = Image.open(j("norm_each", "frame_%02d.png" % i)).convert("RGBA")
+            b = f.getchannel("A").point(lambda v: 255 if v > 16 else 0).getbbox()
+            hs.append(b[3] - b[1])
+        ok(code == 0 and hs == [40, 40, 40] and "wrong for crouches" in err, "normalize: --scale each equalises height and warns")
+        code, out, err = post("normalize", j("raw"), "--out", j("norm_small"), "--cell", "20x20", "--scale", "none")
+        ok(code == 2, "normalize: content that cannot fit the cell is refused")
+
+        # --- pack
+        code, out, err = post("pack", j("norm"), "-o", j("final", "hero.png"), "--cols", 2, "--padding", 2,
+                              "--extrude", 1, "--tag", "walk:0-1:8", "--tag", "die:2-2:5:once")
+        atlas = json.load(open(j("final", "hero.json"))) if code == 0 else {}
+        sheet = Image.open(j("final", "hero.png")) if code == 0 else None
+        ok(code == 0 and sheet.size == (2 + 2 * 38, 2 + 2 * 48) and atlas["size"] == {"w": 78, "h": 98}
+           and [(f["x"], f["y"]) for f in atlas["frames"]] == [(3, 3), (41, 3), (3, 51)],
+           "pack: sheet size and frame positions with padding and extrude", err)
+        ok(sheet.crop((3, 3, 37, 47)).tobytes() == frames[0].tobytes(), "pack: frame pixels are copied unchanged")
+        ok(atlas["animations"] == {"walk": {"frames": [0, 1], "fps": 8.0, "loop": True},
+                                   "die": {"frames": [2], "fps": 5.0, "loop": False}}
+           and atlas["pivot"] == {"x": 0.5, "y": 1.0}, "pack: animation tags and pivot in the atlas")
+        ase = json.load(open(j("final", "hero.aseprite.json")))
+        ok(ase["frames"][0]["frame"] == {"x": 3, "y": 3, "w": 34, "h": 44} and ase["frames"][0]["duration"] == 125
+           and ase["frames"][2]["duration"] == 200 and ase["meta"]["frameTags"][0] == {"name": "walk", "from": 0, "to": 1, "direction": "forward"}
+           and ase["meta"]["size"] == {"w": 78, "h": 98}, "pack: Aseprite-style atlas")
+        tile = Image.new("RGBA", (8, 8), BLUE)
+        tile.putpixel((0, 0), RED)
+        tile.save(j("tile8.png"))
+        code, out, err = post("pack", j("tile8.png"), "-o", j("final", "t.png"), "--extrude", 2)
+        im = Image.open(j("final", "t.png"))
+        ok(im.size == (12, 12) and im.getpixel((0, 0)) == RED and im.getpixel((1, 5)) == BLUE and im.getpixel((2, 2)) == RED,
+           "pack: extrude repeats the edge pixels")
+        code, out, err = post("pack", j("norm"), "-o", j("final", "hero.png"))
+        ok(code == 6, "pack: refuses to overwrite without --force")
+        code, out, err = post("pack", j("raw", "f_0.png"), j("trim.png"), "-o", j("final", "mixed.png"))
+        ok(code == 2 and "normalize" in err, "pack: frames of different sizes are refused")
+        code, out, err = post("pack", j("norm"), "-o", j("final", "bad.png"), "--tag", "walk:0-9")
+        ok(code == 2, "pack: a tag outside the frame range is a usage error")
+
+        # --- pixelize / palette
+        os.makedirs(j("big"))
+        for i in range(2):
+            f = Image.new("RGBA", (64, 64), T)
+            px = f.load()
+            for y in range(8, 56):
+                for x in range(16, 48):
+                    px[x, y] = (40 + x * 3, 30 + y * 3 + i * 20, 160, 255)
+            f.save(j("big", "g_%d.png" % i))
+        code, out, err = post("pixelize", j("big"), "--out", j("px"), "--cell", "16x16", "--colors", 4)
+        cols, alphas = set(), set()
+        for i in range(2):
+            f = Image.open(j("px", "frame_%02d.png" % i)).convert("RGBA")
+            ok(f.size == (16, 16), "pixelize: frame %d is 16x16" % i)
+            for _n, (r, g, b, a) in f.getcolors(maxcolors=1 << 16):
+                alphas.add(a)
+                if a:
+                    cols.add((r, g, b))
+        pal = [l for l in open(j("px", "palette.hex")).read().split() if l]
+        ok(code == 0 and alphas == {0, 255}, "pixelize: alpha is hard (0 or 255 only)", str(alphas))
+        ok(1 < len(cols) <= 4 and cols <= {tuple(int(c[k:k + 2], 16) for k in (0, 2, 4)) for c in pal},
+           "pixelize: at most 4 colours, shared by both frames, all listed in palette.hex", "%s %s" % (cols, pal))
+        open(j("two.hex"), "w").write("ff0000\n; comment\n#0000ff\n")
+        code, out, err = post("pixelize", j("big"), "--out", j("px2"), "--height", 16, "--palette", j("two.hex"), "--outline", "#000000")
+        cols = set()
+        for i in range(2):
+            for _n, (r, g, b, a) in Image.open(j("px2", "frame_%02d.png" % i)).convert("RGBA").getcolors(maxcolors=1 << 16):
+                if a:
+                    cols.add((r, g, b))
+        ok(code == 0 and cols == {(0, 0, 255), (0, 0, 0)} or cols == {(255, 0, 0), (0, 0, 255), (0, 0, 0)},
+           "pixelize: snaps to a given palette and adds the outline colour", str(cols))
+        code, out, err = post("palette", j("big"), "-o", j("pal.hex"), "--colors", 6, "--swatch", j("pal.png"))
+        n = len(open(j("pal.hex")).read().split())
+        ok(code == 0 and 2 <= n <= 6 and Image.open(j("pal.png")).size == (n * 24, 24), "palette: extracts a shared palette + swatch")
+
+        # --- contact / onion / anim
+        code, out, err = post("contact", j("norm"), "-o", j("contact.png"), "--guides", "--thumb", 64)
+        ok(code == 0 and Image.open(j("contact.png")).size == (86, 142), "contact: review sheet, cells shaped like the frames",
+           "%s %s" % (code, err))
+        code, out, err = post("onion", j("norm"), "-o", j("onion.png"), "--scale", 2)
+        ok(code == 0 and Image.open(j("onion.png")).size == (68, 88), "onion: overlay written at 2x")
+        code, out, err = post("anim", j("norm"), "-o", j("a.gif"), "--fps", 5)
+        g = Image.open(j("a.gif"))
+        ok(code == 0 and g.n_frames == 3 and g.info.get("duration") == 200, "anim: gif with 3 frames at 5 fps")
+        code, out, err = post("anim", j("final", "hero.png"), "-o", j("b.png"), "--cell", "38x48")
+        ok(code == 0 and Image.open(j("b.png")).n_frames == 3, "anim: reads frames back from a packed sheet (apng)")
+
+        # --- tile
+        import math
+        seamless = Image.new("RGB", (64, 64))
+        seamless.putdata([(int(127 + 100 * math.sin(2 * math.pi * x / 64)), int(127 + 100 * math.cos(2 * math.pi * y / 64)), 90)
+                          for y in range(64) for x in range(64)])
+        seamless.save(j("seamless.png"))
+        ramp = Image.new("RGB", (64, 64))
+        ramp.putdata([(x * 4, y * 4, 90) for y in range(64) for x in range(64)])
+        ramp.save(j("ramp.png"))
+        code, out, err = post("tile", j("seamless.png"), "--strict")
+        ok(code == 0 and json.loads(out)["verdict"] == "seamless", "tile: a periodic texture is seamless", out)
+        code, out, err = post("tile", j("ramp.png"), "--strict", "--preview", j("ramp2x2.png"),
+                              "--offset", j("ramp_off.png"), "--seam-mask", j("ramp_mask.png"), "--band", 16)
+        res = json.loads(out)
+        ok(code == 1 and res["verdict"] == "VISIBLE SEAM" and res["seam_score"]["horizontal"] > 10, "tile: a gradient has a visible seam -> exit 1 with --strict", out)
+        m = Image.open(j("ramp_mask.png"))
+        ok(Image.open(j("ramp2x2.png")).size == (128, 128) and m.getpixel((32, 5)) == 255 and m.getpixel((5, 32)) == 255
+           and m.getpixel((5, 5)) == 0 and Image.open(j("ramp_off.png")).getpixel((32, 32))[:2] == (0, 0),
+           "tile: 2x2 preview, half-offset image and cross mask")
+
+        # --- check
+        code, out, err = post("check", j("norm"), "--strict", "--json")
+        res = json.loads(out)
+        ok(code == 1 and any("frame_01" in f and "height -47%" in f for f in res["flags"]) and len(res["flags"]) == 1,
+           "check: flags the short frame's height, nothing else", str(res["flags"]))
+        os.makedirs(j("bad"))
+        for i in range(3):
+            f = Image.new("RGBA", (40, 60), T)
+            top = 8 if i == 1 else 10
+            ImageDraw.Draw(f).rectangle([10, top, 29, top + 47], fill=GREEN if i == 2 else RED)
+            f.save(j("bad", "b_%d.png" % i))
+        anchor = Image.new("RGBA", (40, 60), T)
+        ImageDraw.Draw(anchor).rectangle([10, 10, 29, 57], fill=RED)
+        anchor.save(j("anchor.png"))
+        code, out, err = post("check", j("bad"), "--anchor", j("anchor.png"), "--json")
+        fl = json.loads(out)["flags"]
+        ok(code == 0 and any("b_1" in f and "feet at y=56" in f for f in fl) and any("b_2" in f and "colours differ" in f for f in fl)
+           and not any("b_0" in f for f in fl), "check: baseline jitter and a recoloured frame are flagged; the good frame is not", str(fl))
+        edge = Image.new("RGBA", (40, 60), T)
+        ImageDraw.Draw(edge).rectangle([0, 10, 19, 57], fill=RED)
+        edge.save(j("bad", "b_3.png"))
+        code, out, err = post("check", j("bad"), "--anchor", j("anchor.png"))
+        ok("b_3.png: content touches the cell edge" in out, "check: content touching the cell edge is flagged")
+        code, out, err = post("check", j("nat.png"))
+        ok("faint leftover background" in out, "check: uncleaned faint background is flagged")
+        code, out, err = post("check", j("nat_clean.png"), "--strict")
+        ok(code == 0, "check: the cleaned image passes --strict")
+
+        code, out, err = post("info", j("nat.png"), j("opaque.png"), "--json")
+        res = json.loads(out)
+        ok(res[0]["native_alpha"] is True and res[1]["native_alpha"] is False and res[0]["content_box"] == [16, 16, 48, 48],
+           "info: native alpha detection and content box")
 
 
 # ---------------------------------------------------------------- skill files
