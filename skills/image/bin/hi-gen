@@ -1,0 +1,894 @@
+#!/usr/bin/env python3
+"""hi-gen — client for a stable-diffusion.cpp `sd-server` image backend (Qwen-Image-2.1).
+
+Python standard library only. Talks to exactly one base URL ($HANDS_IMAGE_URL or --url).
+It never starts, stops or reconfigures a server.
+
+  hi-gen probe [--deep] [--json]
+  hi-gen gen --prompt "..." [options]        one image per seed, each with a sidecar .json
+  hi-gen batch FILE [--skip-existing] [--keep-going] [--dry-run]
+  hi-gen regen SIDECAR.json [--out DIR] [--name STEM]
+  hi-gen cancel JOB_ID
+  hi-gen sizes
+
+Image paths are printed on stdout, one per line; everything else goes to stderr.
+Exit: 0 ok · 2 usage · 3 backend unreachable · 4 wrong backend / unsupported · 5 job failed
+      6 would overwrite · 130 interrupted
+"""
+import argparse
+import base64
+import datetime
+import hashlib
+import http.client
+import json
+import os
+import random
+import secrets
+import struct
+import sys
+import time
+import urllib.error
+import urllib.request
+import zlib
+
+DEFAULT_URL = "http://cosmo.lan:8710"
+SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+EX_USAGE, EX_DOWN, EX_WRONG, EX_FAILED, EX_EXISTS, EX_INT = 2, 3, 4, 5, 6, 130
+
+SIZES = {
+    "1k": {"1:1": (1024, 1024), "4:3": (1152, 864), "3:4": (864, 1152), "3:2": (1248, 832),
+           "2:3": (832, 1248), "16:9": (1536, 864), "9:16": (864, 1536)},
+    "2k": {"1:1": (2048, 2048), "4:3": (2400, 1792), "3:4": (1792, 2400), "3:2": (2528, 1696),
+           "2:3": (1696, 2528), "16:9": (2752, 1536), "9:16": (1536, 2752)},
+}
+SIZE_MULTIPLE = 32
+MAX_REFS = 10
+TURBO_SIGMAS = [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0]
+DEFAULT_NEGATIVE = ("blurry, low quality, jpeg artifacts, watermark, signature, text, cropped, "
+                    "out of frame, extra limbs, deformed hands")
+ALPHA_HEAD = "This is an RGBA image with transparency."
+ALPHA_TAIL = "The image has alpha channel and the background is transparent."
+PNG_COLOR_TYPES = {0: "L", 2: "RGB", 3: "P", 4: "LA", 6: "RGBA"}
+
+# Every option `gen` understands, with its default. `batch` items use the same keys.
+GEN_DEFAULTS = {
+    "prompt": None, "prompt_file": None, "template": None, "vars": None,
+    "neg": None, "size": None, "ar": "1:1", "tier": None, "preset": "draft",
+    "seed": None, "seeds": None, "n": 1,
+    "steps": None, "cfg": None, "sampler": None, "scheduler": None, "flow_shift": None,
+    "strength": None, "ref": [], "init": None, "mask": None, "alpha": False, "lora": [],
+    "json_merge": None, "out": ".", "name": "img", "format": "png",
+    "dry_run": False, "skip_existing": False, "force": False,
+    "timeout": 1800.0, "poll": 1.0, "queue_wait": 600.0, "quiet": False,
+}
+
+
+class Fail(Exception):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def version():
+    try:
+        with open(os.path.join(SKILL_DIR, "VERSION")) as f:
+            return f.read().strip()
+    except OSError:
+        return "unknown"
+
+
+def now_iso():
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def deep_merge(base, extra):
+    for k, v in extra.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            deep_merge(base[k], v)
+        else:
+            base[k] = v
+    return base
+
+
+def png_mode(data):
+    """Colour mode and size from a PNG header, or (None, None, None)."""
+    if len(data) < 26 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        return None, None, None
+    w, h, _depth, ctype = struct.unpack(">IIBB", data[16:26])
+    return PNG_COLOR_TYPES.get(ctype, "type%d" % ctype), w, h
+
+
+def tiny_png(w=256, h=256, rgb=(200, 40, 40)):
+    """A solid-colour PNG, built without Pillow (used by `probe --deep`)."""
+    def chunk(tag, payload):
+        return (struct.pack(">I", len(payload)) + tag + payload
+                + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF))
+    row = b"\x00" + bytes(rgb) * w
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(row * h)) + chunk(b"IEND", b""))
+
+
+# ---------------------------------------------------------------- HTTP
+
+class Backend:
+    def __init__(self, url):
+        self.url = url.rstrip("/")
+
+    def request(self, method, path, body=None, headers=None, timeout=60.0):
+        """-> (status, bytes). Raises Fail(EX_DOWN) when nothing answers."""
+        data = None
+        hdrs = {"Accept": "application/json", "User-Agent": "hi-gen"}
+        if isinstance(body, (dict, list)):
+            data = json.dumps(body).encode()
+            hdrs["Content-Type"] = "application/json"
+        elif body is not None:
+            data = body
+        hdrs.update(headers or {})
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers=hdrs)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+        except (http.client.InvalidURL, ValueError) as e:
+            raise Fail(EX_USAGE, "bad backend URL %r: %s" % (self.url, e))
+        except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as e:
+            reason = getattr(e, "reason", e)
+            raise Fail(EX_DOWN, "no answer from %s (%s). Is the image server running? "
+                                "hi-gen does not start servers." % (self.url, reason))
+
+    def get_json(self, path, timeout=20.0):
+        status, raw = self.request("GET", path, timeout=timeout)
+        try:
+            return status, json.loads(raw)
+        except ValueError:
+            return status, None
+
+    def identify(self):
+        """-> {"kind": native|compat|llamacpp|unknown, "caps": dict|None, "detail": str}"""
+        status, caps = self.get_json("/sdcpp/v1/capabilities")
+        if status == 200 and isinstance(caps, dict) and (
+                "features_by_mode" in caps or "supported_modes" in caps or "features" in caps):
+            return {"kind": "native", "caps": caps, "detail": "sd-server, native async API"}
+        status, models = self.get_json("/v1/models")
+        entries = models.get("data") if isinstance(models, dict) else None
+        if status == 200 and isinstance(entries, list) and entries:
+            owners = {str(m.get("owned_by", "")) for m in entries if isinstance(m, dict)}
+            ids = [str(m.get("id", "")) for m in entries if isinstance(m, dict)]
+            if "llamacpp" in owners:
+                return {"kind": "llamacpp", "caps": None,
+                        "detail": "llama.cpp chat server (model: %s), not an image backend"
+                                  % ", ".join(ids)}
+            if "sd-cpp-local" in ids:
+                return {"kind": "compat", "caps": None,
+                        "detail": "sd-server without the native /sdcpp/v1 API "
+                                  "(OpenAI-compatible routes only: no progress, no cancel)"}
+            return {"kind": "unknown", "caps": None,
+                    "detail": "an OpenAI-style server (models: %s) that is not sd-server"
+                              % ", ".join(ids)}
+        return {"kind": "unknown", "caps": None,
+                "detail": "something answers but it is not sd-server "
+                          "(no /sdcpp/v1/capabilities, no usable /v1/models)"}
+
+
+def require_image_backend(be):
+    ident = be.identify()
+    if ident["kind"] not in ("native", "compat"):
+        raise Fail(EX_WRONG, "%s is %s." % (be.url, ident["detail"]))
+    return ident
+
+
+def img_features(caps):
+    if not caps:
+        return {}
+    by_mode = caps.get("features_by_mode") or {}
+    return by_mode.get("img_gen") or caps.get("features") or {}
+
+
+# ---------------------------------------------------------------- request building
+
+def resolve_prompt(o):
+    if o["template"]:
+        try:
+            text = o["template"].format(**(o["vars"] or {}))
+        except KeyError as e:
+            raise Fail(EX_USAGE, "template needs a value for {%s} in vars" % e.args[0])
+    elif o["prompt_file"]:
+        src = sys.stdin if o["prompt_file"] == "-" else open(o["prompt_file"])
+        with src:
+            text = src.read()
+    else:
+        text = o["prompt"]
+    text = " ".join((text or "").split())
+    if not text:
+        raise Fail(EX_USAGE, "empty prompt (use --prompt, --prompt-file or a template)")
+    return text
+
+
+def wrap_alpha(text):
+    if not text.endswith((".", "!", "?")):
+        text += "."
+    return "%s %s %s" % (ALPHA_HEAD, text, ALPHA_TAIL)
+
+
+def resolve_size(o, caps):
+    """-> (width, height, [notes])"""
+    notes = []
+    if o["size"]:
+        try:
+            w, h = (int(x) for x in str(o["size"]).lower().split("x"))
+        except ValueError:
+            raise Fail(EX_USAGE, "--size wants WIDTHxHEIGHT, got %r" % o["size"])
+    else:
+        tier = o["tier"] or ("2k" if o["preset"] == "final" else "1k")
+        if tier not in SIZES or o["ar"] not in SIZES[tier]:
+            raise Fail(EX_USAGE, "unknown --ar %r / --tier %r (see `hi-gen sizes`)"
+                       % (o["ar"], tier))
+        w, h = SIZES[tier][o["ar"]]
+    rw = max(SIZE_MULTIPLE, int(round(w / SIZE_MULTIPLE)) * SIZE_MULTIPLE)
+    rh = max(SIZE_MULTIPLE, int(round(h / SIZE_MULTIPLE)) * SIZE_MULTIPLE)
+    if (rw, rh) != (w, h):
+        notes.append("size %dx%d rounded to %dx%d (multiple of %d)" % (w, h, rw, rh, SIZE_MULTIPLE))
+    lim = (caps or {}).get("limits") or {}
+    cw = min(max(rw, lim.get("min_width") or rw), lim.get("max_width") or rw)
+    ch = min(max(rh, lim.get("min_height") or rh), lim.get("max_height") or rh)
+    if (cw, ch) != (rw, rh):
+        notes.append("size %dx%d clamped to the server limits: %dx%d" % (rw, rh, cw, ch))
+    return cw, ch, notes
+
+
+def resolve_seeds(o):
+    if o["seeds"]:
+        raw = o["seeds"] if isinstance(o["seeds"], list) else str(o["seeds"]).split(",")
+        try:
+            return [int(s) for s in raw]
+        except ValueError:
+            raise Fail(EX_USAGE, "--seeds wants integers separated by commas")
+    n = int(o["n"] or 1)
+    if n < 1:
+        raise Fail(EX_USAGE, "--n must be at least 1")
+    if o["seed"] is not None and int(o["seed"]) >= 0:
+        return [int(o["seed"]) + i for i in range(n)]
+    rng = random.SystemRandom()   # chosen here, so the seed is always known and recorded
+    return [rng.randrange(1, 2**31 - 1) for _ in range(n)]
+
+
+def resolve_lora(spec, caps):
+    name, _, weight = str(spec).rpartition(":")
+    if not name:
+        name, weight = weight, "1.0"
+    try:
+        mult = float(weight)
+    except ValueError:
+        name, mult = str(spec), 1.0
+    for entry in (caps or {}).get("loras") or []:
+        if name in (entry.get("name"), entry.get("path"), entry.get("display_path")):
+            return {"path": entry.get("path") or name, "multiplier": mult, "is_high_noise": False}
+    return {"path": name, "multiplier": mult, "is_high_noise": False}
+
+
+def image_ref(path):
+    if not os.path.isfile(path):
+        raise Fail(EX_USAGE, "image not found: %s" % path)
+    return {"path": os.path.abspath(path), "sha256": sha256_file(path),
+            "bytes": os.path.getsize(path)}
+
+
+def b64_file(path):
+    with open(path, "rb") as f:
+        return base64.b64encode(f.read()).decode()
+
+
+def build_request(o, caps):
+    """-> (body without image bytes, images {field: descriptor(s)}, notes, prompt_original)"""
+    notes = []
+    original = resolve_prompt(o)
+    prompt = wrap_alpha(original) if o["alpha"] else original
+    w, h, size_notes = resolve_size(o, caps)
+    notes += size_notes
+    fmt = o["format"]
+    if o["alpha"] and fmt not in ("png", "webp"):
+        raise Fail(EX_USAGE, "--alpha needs --format png or webp (jpeg drops transparency)")
+
+    steps, cfg, sampler = o["steps"], o["cfg"], o["sampler"]
+    sigmas = None
+    if o["preset"] == "turbo":
+        if steps not in (None, 8):
+            raise Fail(EX_USAGE, "--preset turbo is fixed at 8 steps")
+        steps, sigmas = 8, list(TURBO_SIGMAS)
+        cfg = 1.0 if cfg is None else cfg
+        sampler = sampler or "euler"
+        model = json.dumps((caps or {}).get("model") or {}).lower()
+        if caps and "turbo" not in model:
+            notes.append("WARNING: --preset turbo, but the loaded model does not look like the "
+                         "Turbo weights; base weights with the Turbo schedule give poor images")
+    elif o["preset"] == "final" and steps is None:
+        steps = 30
+    elif o["preset"] not in ("draft", "final"):
+        raise Fail(EX_USAGE, "unknown --preset %r (draft, final, turbo)" % o["preset"])
+
+    neg = o["neg"]
+    if neg is None and (cfg is None or float(cfg) > 1.0):
+        neg = DEFAULT_NEGATIVE
+
+    body = {"prompt": prompt, "width": w, "height": h, "batch_count": 1,
+            "output_format": fmt, "embed_image_metadata": True}
+    if neg is not None:
+        body["negative_prompt"] = neg
+    if o["strength"] is not None:
+        body["strength"] = float(o["strength"])
+    sp, guide = {}, {}
+    if steps is not None:
+        sp["sample_steps"] = int(steps)
+    if sampler:
+        sp["sample_method"] = sampler
+    if o["scheduler"]:
+        sp["scheduler"] = o["scheduler"]
+    if o["flow_shift"] is not None:
+        sp["flow_shift"] = float(o["flow_shift"])
+    if sigmas:
+        sp["custom_sigmas"] = sigmas
+    if cfg is not None:
+        guide["txt_cfg"] = float(cfg)
+    if guide:
+        sp["guidance"] = guide
+    if sp:
+        body["sample_params"] = sp
+    if o["lora"]:
+        body["lora"] = [resolve_lora(s, caps) for s in o["lora"]]
+
+    refs = list(o["ref"] or [])
+    if len(refs) > MAX_REFS:
+        raise Fail(EX_USAGE, "at most %d reference images (got %d)" % (MAX_REFS, len(refs)))
+    images = {}
+    if refs:
+        images["ref_images"] = [image_ref(p) for p in refs]
+    if o["init"]:
+        images["init_image"] = image_ref(o["init"])
+    if o["mask"]:
+        images["mask_image"] = image_ref(o["mask"])
+        if not o["init"] and not refs:
+            raise Fail(EX_USAGE, "--mask needs --init (the image to repaint)")
+
+    feats = img_features(caps)
+    if caps and not o["force"]:
+        for field in images:
+            if feats and feats.get(field) is False:
+                raise Fail(EX_WRONG, "the server reports no support for %s with the loaded "
+                                     "model (use --force to send it anyway)" % field)
+    if o["json_merge"]:
+        extra = o["json_merge"]
+        if isinstance(extra, str):
+            try:
+                extra = json.loads(extra)
+            except ValueError as e:
+                raise Fail(EX_USAGE, "--json-merge is not valid JSON: %s" % e)
+        if not isinstance(extra, dict):
+            raise Fail(EX_USAGE, "--json-merge must be a JSON object")
+        deep_merge(body, extra)
+    return body, images, notes, original
+
+
+def attach_images(body, images):
+    """A copy of body with the image files inlined as base64."""
+    full = json.loads(json.dumps(body))
+    for field, desc in images.items():
+        if isinstance(desc, list):
+            full[field] = [b64_file(d["path"]) for d in desc]
+        else:
+            full[field] = b64_file(desc["path"])
+    return full
+
+
+# ---------------------------------------------------------------- transports
+
+def progress_text(job):
+    p = job.get("progress") or {}
+    stage = p.get("stage") or job.get("status") or "?"
+    if p.get("detail"):
+        stage += "/" + str(p["detail"])
+    text = stage
+    if p.get("completed") is not None and p.get("total"):
+        text += " %s/%s %s" % (p["completed"], p["total"], p.get("unit") or "")
+    if job.get("status") == "queued" and job.get("queue_position"):
+        text += " (queue position %s)" % job["queue_position"]
+    elapsed = p["elapsed_ms"] / 1000.0 if p.get("elapsed_ms") is not None else None
+    return text.strip(), elapsed
+
+
+def job_seconds(job):
+    """Generation time from the job's own clock, or None. Builds differ: newer ones report
+    Unix milliseconds, older ones whole seconds (too coarse to be worth reporting)."""
+    start, end = job.get("started"), job.get("completed")
+    if not start or not end or start < 1e11:
+        return None
+    return round((end - start) / 1000.0, 2)
+
+
+def run_native(be, full_body, o, label):
+    """Submit, poll to a terminal state. -> (image bytes, job dict)"""
+    deadline = time.monotonic() + float(o["queue_wait"])
+    delay = 2.0
+    while True:
+        status, raw = be.request("POST", "/sdcpp/v1/img_gen", body=full_body, timeout=120.0)
+        if status == 202:
+            break
+        if status == 429 and time.monotonic() < deadline:
+            log("%s queue full, retrying in %.0fs" % (label, delay))
+            time.sleep(delay)
+            delay = min(delay * 2, 30.0)
+            continue
+        raise Fail(EX_FAILED, "%s submit failed: HTTP %s %s%s" % (
+            label, status, raw[:500].decode("utf-8", "replace"),
+            {429: " (queue still full after waiting)",
+             503: " (the server has no model loaded)"}.get(status, "")))
+    try:
+        job_id = json.loads(raw)["id"]
+    except (ValueError, KeyError, TypeError):
+        raise Fail(EX_FAILED, "%s submit answered 202 without a job id" % label)
+
+    path = "/sdcpp/v1/jobs/%s" % job_id
+    started = time.monotonic()
+    last_text, last_print = None, 0.0
+    try:
+        while True:
+            status, job = be.get_json(path, timeout=60.0)
+            if status in (404, 410) or not isinstance(job, dict):
+                raise Fail(EX_FAILED, "%s job %s vanished (HTTP %s)" % (label, job_id, status))
+            state = job.get("status")
+            if state == "completed":
+                images = ((job.get("result") or {}).get("images")) or []
+                if not images or not images[0].get("b64_json"):
+                    raise Fail(EX_FAILED, "%s job %s completed without an image" % (label, job_id))
+                return base64.b64decode(images[0]["b64_json"]), job
+            if state in ("failed", "cancelled"):
+                err = job.get("error") or {}
+                raise Fail(EX_FAILED, "%s job %s %s: %s %s" % (
+                    label, job_id, state, err.get("code", ""), err.get("message", "")))
+            text, elapsed = progress_text(job)
+            mono = time.monotonic()
+            if elapsed is None:
+                elapsed = mono - started
+            stage_changed = (text.split(" ")[0] != (last_text or "").split(" ")[0])
+            if not o["quiet"] and text != last_text and (stage_changed or mono - last_print >= 5.0):
+                log("%s %s  %.0fs" % (label, text, elapsed))
+                last_text, last_print = text, mono
+            if mono - started > float(o["timeout"]):
+                be.request("POST", path + "/cancel", timeout=20.0)
+                raise Fail(EX_FAILED, "%s job %s exceeded --timeout %.0fs; cancel requested"
+                           % (label, job_id, float(o["timeout"])))
+            time.sleep(float(o["poll"]))
+    except KeyboardInterrupt:
+        try:
+            be.request("POST", path + "/cancel", timeout=20.0)
+            log("%s interrupted; cancel requested for %s" % (label, job_id))
+        except Fail:
+            log("%s interrupted; could not reach the server to cancel %s" % (label, job_id))
+        raise
+
+
+def multipart(fields, files):
+    boundary = "----higen" + secrets.token_hex(12)
+    out = []
+    for name, value in fields:
+        out.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
+                    % (boundary, name, value)).encode())
+    for name, filename, data in files:
+        out.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s\"\r\n"
+                    "Content-Type: application/octet-stream\r\n\r\n"
+                    % (boundary, name, filename)).encode() + data + b"\r\n")
+    out.append(("--%s--\r\n" % boundary).encode())
+    return b"".join(out), "multipart/form-data; boundary=%s" % boundary
+
+
+def run_compat(be, body, images, o, label):
+    """OpenAI-compatible routes; native fields travel in <sd_cpp_extra_args>."""
+    extra = {k: v for k, v in body.items()
+             if k not in ("prompt", "width", "height", "output_format", "batch_count")}
+    if "init_image" in images:
+        extra["init_image"] = b64_file(images["init_image"]["path"])
+    prompt = "%s <sd_cpp_extra_args>%s</sd_cpp_extra_args>" % (body["prompt"], json.dumps(extra))
+    size = "%dx%d" % (body["width"], body["height"])
+    if not o["quiet"]:
+        log("%s compat route, no progress reporting; waiting…" % label)
+    if images.get("ref_images") or images.get("mask_image"):
+        fields = [("prompt", prompt), ("n", "1"), ("size", size),
+                  ("output_format", body["output_format"])]
+        files = []
+        for d in images.get("ref_images") or []:
+            with open(d["path"], "rb") as f:
+                files.append(("image[]", os.path.basename(d["path"]), f.read()))
+        if images.get("mask_image"):
+            with open(images["mask_image"]["path"], "rb") as f:
+                files.append(("mask", "mask.png", f.read()))
+        payload, ctype = multipart(fields, files)
+        status, raw = be.request("POST", "/v1/images/edits", body=payload,
+                                 headers={"Content-Type": ctype}, timeout=float(o["timeout"]))
+    else:
+        status, raw = be.request("POST", "/v1/images/generations",
+                                 body={"prompt": prompt, "n": 1, "size": size,
+                                       "output_format": body["output_format"]},
+                                 timeout=float(o["timeout"]))
+    if status != 200:
+        raise Fail(EX_FAILED, "%s HTTP %s %s" % (label, status,
+                                                 raw[:500].decode("utf-8", "replace")))
+    try:
+        item = json.loads(raw)["data"][0]
+        return base64.b64decode(item["b64_json"]), {"result": {"images": [item]}}
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise Fail(EX_FAILED, "%s answered 200 without data[0].b64_json" % label)
+
+
+# ---------------------------------------------------------------- gen
+
+def write_new(path, data):
+    """Create path; never replace an existing file."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        raise Fail(EX_EXISTS, "refusing to overwrite %s" % path)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
+EDIT_HINT = (" — this request carried input images. The server reports only a generic failure; "
+             "if its log says \"editing requires Qwen3-VL vision weights\", it was started "
+             "without the vision projector (--llm_vision) and cannot edit until it has one. "
+             "`hi-gen probe --deep` tests this.")
+
+
+def run_gen(be, ident, o, emit=True):
+    """-> list of written image paths (also printed on stdout when emit)"""
+    caps = ident["caps"]
+    body, images, notes, original = build_request(o, caps)
+    for note in notes:
+        log("note: " + note)
+    seeds = resolve_seeds(o)
+    ext = {"jpeg": "jpg"}.get(o["format"], o["format"])
+    out_dir = o["out"] or "."
+    targets = []
+    for seed in seeds:
+        img_path = os.path.join(out_dir, "%s_%d.%s" % (o["name"], seed, ext))
+        exists = os.path.exists(img_path) or os.path.exists(img_path[:-len(ext)] + "json")
+        if exists and o["skip_existing"]:
+            log("skip (exists): %s" % img_path)
+            continue
+        if exists and not o["dry_run"]:
+            raise Fail(EX_EXISTS, "refusing to overwrite %s (pick another --name or --seed, "
+                                  "or use --skip-existing)" % img_path)
+        targets.append((seed, img_path))
+
+    if o["dry_run"]:
+        for seed, img_path in targets:
+            shown = dict(body, seed=seed)
+            shown.update(images)
+            print(json.dumps({"would_write": img_path, "transport": ident["kind"],
+                              "request": shown}, indent=2))
+        return []
+
+    os.makedirs(out_dir, exist_ok=True)
+    written = []
+    for i, (seed, img_path) in enumerate(targets, 1):
+        label = "[%s %d/%d seed %d]" % (o["name"], i, len(targets), seed)
+        req = dict(body, seed=seed)
+        t0 = time.monotonic()
+        try:
+            if ident["kind"] == "native":
+                data, job = run_native(be, attach_images(req, images), o, label)
+            else:
+                data, job = run_compat(be, req, images, o, label)
+        except Fail as e:
+            if e.code == EX_FAILED and images and "failed" in str(e):
+                raise Fail(e.code, str(e) + EDIT_HINT)
+            raise
+        wall = time.monotonic() - t0
+        write_new(img_path, data)
+        mode, pw, ph = png_mode(data)
+        first = ((job.get("result") or {}).get("images") or [{}])[0]
+        gen_s = job_seconds(job)
+        sidecar = {
+            "tool": "hi-gen", "version": version(), "created": now_iso(),
+            "url": be.url, "transport": ident["kind"],
+            "server_model": (caps or {}).get("model"),
+            "prompt_original": original, "seed": seed,
+            "request": dict(req, **images),
+            "job": {"id": job.get("id"), "generation_seconds": gen_s,
+                    "wall_seconds": round(wall, 2)},
+            "generation_info": first.get("generation_info"),
+            "output": {"path": os.path.abspath(img_path), "sha256": hashlib.sha256(data).hexdigest(),
+                       "bytes": len(data), "mode": mode, "width": pw, "height": ph},
+        }
+        side_path = img_path[:-len(ext)] + "json"
+        write_new(side_path, (json.dumps(sidecar, indent=2) + "\n").encode())
+        with open(os.path.join(out_dir, "manifest.jsonl"), "a") as mf:
+            mf.write(json.dumps({"file": os.path.basename(img_path), "seed": seed,
+                                 "created": sidecar["created"], "size": "%dx%d" % (req["width"], req["height"]),
+                                 "mode": mode, "seconds": gen_s or round(wall, 2),
+                                 "refs": len(images.get("ref_images") or []),
+                                 "prompt": original[:240]}) + "\n")
+        if o["alpha"] and mode and mode not in ("RGBA", "LA"):
+            log("note: --alpha was requested but the server returned %s (no alpha channel); "
+                "key the background out with `hi-post alpha`" % mode)
+        log("%s done in %.1fs -> %s (%s)" % (label, gen_s or wall, img_path, mode or "?"))
+        if emit:
+            print(img_path, flush=True)
+        written.append(img_path)
+    return written
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_probe(be, args):
+    ident = be.identify()
+    if args.json:
+        print(json.dumps(ident, indent=2))
+    if ident["kind"] not in ("native", "compat"):
+        raise Fail(EX_WRONG, "%s is %s." % (be.url, ident["detail"]))
+    caps = ident["caps"] or {}
+    if not args.json:
+        feats = img_features(caps)
+        lim = caps.get("limits") or {}
+        dflt = (caps.get("defaults_by_mode") or {}).get("img_gen") or caps.get("defaults") or {}
+        sp = dflt.get("sample_params") or {}
+        print("backend:    %s  (%s)" % (be.url, ident["detail"]))
+        if caps:
+            model = caps.get("model") or {}
+            print("model:      %s" % (model.get("name") or model.get("stem") or "(none loaded)"))
+            print("modes:      %s" % ", ".join(caps.get("supported_modes") or []))
+            print("size:       %sx%s .. %sx%s   queue: %s   batch: %s" % (
+                lim.get("min_width"), lim.get("min_height"), lim.get("max_width"),
+                lim.get("max_height"), lim.get("max_queue_size"), lim.get("max_batch_count")))
+            print("defaults:   %sx%s  steps %s  cfg %s  sampler %s  scheduler %s" % (
+                dflt.get("width"), dflt.get("height"), sp.get("sample_steps"),
+                (sp.get("guidance") or {}).get("txt_cfg"), sp.get("sample_method"),
+                sp.get("scheduler")))
+            print("features:   " + ", ".join("%s=%s" % (k, "yes" if v else "no")
+                                             for k, v in sorted(feats.items())))
+            print("samplers:   " + ", ".join(caps.get("samplers") or []))
+            print("loras:      %d" % len(caps.get("loras") or []))
+            print("formats:    " + ", ".join(
+                (caps.get("output_formats_by_mode") or {}).get("img_gen") or []))
+        else:
+            print("capabilities: not available on this server; limits and features unknown")
+    if args.deep:
+        deep_probe(be, ident)
+
+
+def deep_probe(be, ident):
+    """Two tiny real generations: does transparency come back, do reference edits run?"""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="hi-gen-probe-") as tmp:
+        base = dict(GEN_DEFAULTS, out=tmp, size="256x256", steps=4, quiet=True, n=1, force=True)
+        print("deep: text-to-image with transparency, 256x256, 4 steps …")
+        try:
+            paths = run_gen(be, ident, dict(base, name="alpha", alpha=True,
+                                            prompt="A single red apple, centered."), emit=False)
+            with open(paths[0], "rb") as f:
+                mode = png_mode(f.read())[0]
+            print("deep: alpha output      = %s (%s)" % ("yes" if mode in ("RGBA", "LA") else "NO",
+                                                         mode))
+        except Fail as e:
+            print("deep: text-to-image     = FAILED: %s" % e)
+        ref = os.path.join(tmp, "ref.png")
+        with open(ref, "wb") as f:
+            f.write(tiny_png())
+        print("deep: edit with one reference image, 256x256, 4 steps …")
+        try:
+            run_gen(be, ident, dict(base, name="edit", ref=[ref],
+                                    prompt="Change the red color to blue."), emit=False)
+            print("deep: reference editing = yes (the job ran; judge quality separately)")
+        except Fail as e:
+            print("deep: reference editing = NO: %s" % str(e).split(" — ")[0])
+            print("deep: Qwen-Image-2.1 editing needs the server started with the Qwen3-VL "
+                  "vision projector (--llm_vision); the server log has the exact reason")
+
+
+def cmd_gen(be, args):
+    o = dict(GEN_DEFAULTS)
+    o.update({k: v for k, v in vars(args).items() if k in GEN_DEFAULTS and v is not None})
+    ident = {"kind": "native", "caps": None} if (o["dry_run"] and args.offline) \
+        else require_image_backend(be)
+    run_gen(be, ident, o)
+
+
+def cmd_batch(be, args):
+    try:
+        with open(args.file) as f:
+            spec = json.load(f)
+    except (OSError, ValueError) as e:
+        raise Fail(EX_USAGE, "cannot read batch file %s: %s" % (args.file, e))
+    items = spec.get("items") if isinstance(spec, dict) else None
+    if not isinstance(items, list) or not items:
+        raise Fail(EX_USAGE, 'batch file needs {"defaults": {...}, "items": [{...}, ...]}')
+    shared = spec.get("defaults") or {}
+    unknown = sorted({k for d in [shared] + items for k in d} - set(GEN_DEFAULTS))
+    if unknown:
+        raise Fail(EX_USAGE, "unknown batch keys: %s" % ", ".join(unknown))
+    ident = {"kind": "native", "caps": None} if (args.dry_run and args.offline) \
+        else require_image_backend(be)
+    failed, done = [], 0
+    for idx, item in enumerate(items, 1):
+        o = dict(GEN_DEFAULTS)
+        o.update(shared)
+        o.update(item)
+        if "vars" in shared and "vars" in item:
+            o["vars"] = dict(shared["vars"], **item["vars"])
+        o["dry_run"] = args.dry_run or o["dry_run"]
+        o["skip_existing"] = args.skip_existing or o["skip_existing"]
+        if args.out:
+            o["out"] = args.out
+        try:
+            done += len(run_gen(be, ident, o))
+        except Fail as e:
+            if e.code in (EX_DOWN,) or not args.keep_going:
+                raise
+            log("item %d (%s) FAILED: %s" % (idx, o["name"], e))
+            failed.append(o["name"])
+    log("batch: %d image(s) written, %d item(s) failed%s"
+        % (done, len(failed), (": " + ", ".join(failed)) if failed else ""))
+    if failed:
+        raise Fail(EX_FAILED, "batch finished with failures")
+
+
+def cmd_regen(be, args):
+    try:
+        with open(args.sidecar) as f:
+            side = json.load(f)
+        req = dict(side["request"])
+    except (OSError, ValueError, KeyError) as e:
+        raise Fail(EX_USAGE, "not a hi-gen sidecar: %s (%s)" % (args.sidecar, e))
+    images = {}
+    for field in ("ref_images", "init_image", "mask_image"):
+        desc = req.pop(field, None)
+        if not desc:
+            continue
+        for d in (desc if isinstance(desc, list) else [desc]):
+            if not os.path.isfile(d["path"]):
+                raise Fail(EX_USAGE, "input image is gone: %s" % d["path"])
+            if sha256_file(d["path"]) != d["sha256"]:
+                log("WARNING: %s changed since the original run; the result will differ"
+                    % d["path"])
+        images[field] = desc
+    ident = require_image_backend(be)
+    was = (side.get("server_model") or {}).get("name")
+    now = ((ident["caps"] or {}).get("model") or {}).get("name")
+    if was and now and was != now:
+        log("WARNING: original model was %s, the server now has %s" % (was, now))
+    seed = req.pop("seed")
+    ext = {"jpeg": "jpg"}.get(req.get("output_format", "png"), req.get("output_format", "png"))
+    out_dir = args.out or os.path.dirname(os.path.abspath(args.sidecar))
+    stem = args.name or (os.path.basename(args.sidecar).rsplit(".", 1)[0] + "_regen")
+    img_path = os.path.join(out_dir, "%s.%s" % (stem, ext))
+    if os.path.exists(img_path):
+        raise Fail(EX_EXISTS, "refusing to overwrite %s" % img_path)
+    o = dict(GEN_DEFAULTS, quiet=False)
+    label = "[regen seed %d]" % seed
+    full = dict(req, seed=seed)
+    if ident["kind"] == "native":
+        data, _ = run_native(be, attach_images(full, images), o, label)
+    else:
+        data, _ = run_compat(be, full, images, o, label)
+    os.makedirs(out_dir, exist_ok=True)
+    write_new(img_path, data)
+    same = hashlib.sha256(data).hexdigest() == (side.get("output") or {}).get("sha256")
+    log("%s -> %s; byte-identical to the original: %s" % (label, img_path, "yes" if same else "no"))
+    print(img_path)
+
+
+def cmd_cancel(be, args):
+    status, raw = be.request("POST", "/sdcpp/v1/jobs/%s/cancel" % args.job_id, timeout=20.0)
+    print("HTTP %s %s" % (status, raw[:300].decode("utf-8", "replace")))
+    if status != 200:
+        raise Fail(EX_FAILED, "cancel was not accepted")
+
+
+def cmd_sizes(_be, _args):
+    print("%-6s %-12s %-12s" % ("aspect", "--tier 1k", "--tier 2k"))
+    for ar in SIZES["1k"]:
+        print("%-6s %-12s %-12s" % (ar, "%dx%d" % SIZES["1k"][ar], "%dx%d" % SIZES["2k"][ar]))
+    print("any other --size WxH is rounded to a multiple of %d" % SIZE_MULTIPLE)
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="hi-gen", description=__doc__.split("\n\n")[0],
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--url", default=os.environ.get("HANDS_IMAGE_URL", DEFAULT_URL),
+                   help="backend base URL (default: $HANDS_IMAGE_URL or %s)" % DEFAULT_URL)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("probe", help="identify the backend and print what it supports")
+    s.add_argument("--deep", action="store_true",
+                   help="also run two tiny generations to test transparency and reference editing")
+    s.add_argument("--json", action="store_true", help="print the raw capabilities")
+    s.set_defaults(fn=cmd_probe)
+
+    s = sub.add_parser("gen", help="generate one image per seed")
+    s.add_argument("--prompt")
+    s.add_argument("--prompt-file", help="read the prompt from a file ('-' = stdin)")
+    s.add_argument("--neg", help='negative prompt ("" = none; default: a short quality list)')
+    s.add_argument("--size", help="WIDTHxHEIGHT")
+    s.add_argument("--ar", help="aspect: 1:1 4:3 3:4 3:2 2:3 16:9 9:16 (default 1:1)")
+    s.add_argument("--tier", choices=["1k", "2k"], help="size table (default from --preset)")
+    s.add_argument("--preset", choices=["draft", "final", "turbo"])
+    s.add_argument("--seed", type=int, help="first seed (default: random, recorded)")
+    s.add_argument("--seeds", help="explicit seeds: 11,22,33")
+    s.add_argument("--n", type=int, help="number of images (consecutive or random seeds)")
+    s.add_argument("--steps", type=int)
+    s.add_argument("--cfg", type=float)
+    s.add_argument("--sampler")
+    s.add_argument("--scheduler")
+    s.add_argument("--flow-shift", type=float, dest="flow_shift")
+    s.add_argument("--strength", type=float, help="how far to move from --init (0..1)")
+    s.add_argument("--ref", action="append", help="reference image, repeatable (max %d)" % MAX_REFS)
+    s.add_argument("--init", help="image to start from (image-to-image / inpaint)")
+    s.add_argument("--mask", help="inpaint mask for --init (white = repaint)")
+    s.add_argument("--alpha", action="store_true", default=None,
+                   help="ask for a transparent background (wraps the prompt)")
+    s.add_argument("--lora", action="append", help="NAME[:WEIGHT], repeatable")
+    s.add_argument("--json-merge", dest="json_merge", help="JSON object merged into the request")
+    s.add_argument("--out", help="output directory (default .)")
+    s.add_argument("--name", help="file stem; files are STEM_<seed>.png + .json")
+    s.add_argument("--format", choices=["png", "jpeg", "webp"])
+    s.add_argument("--dry-run", action="store_true", default=None, dest="dry_run",
+                   help="print the request, generate nothing")
+    s.add_argument("--offline", action="store_true", help="with --dry-run: do not contact the server")
+    s.add_argument("--skip-existing", action="store_true", default=None, dest="skip_existing")
+    s.add_argument("--force", action="store_true", default=None,
+                   help="send inputs the server says it does not support")
+    s.add_argument("--timeout", type=float, help="seconds per image (default 1800)")
+    s.add_argument("--quiet", action="store_true", default=None)
+    s.set_defaults(fn=cmd_gen)
+
+    s = sub.add_parser("batch", help="run many gens from a JSON job file")
+    s.add_argument("file")
+    s.add_argument("--out", help="override the output directory for every item")
+    s.add_argument("--dry-run", action="store_true", dest="dry_run")
+    s.add_argument("--offline", action="store_true")
+    s.add_argument("--skip-existing", action="store_true", dest="skip_existing")
+    s.add_argument("--keep-going", action="store_true", dest="keep_going")
+    s.set_defaults(fn=cmd_batch)
+
+    s = sub.add_parser("regen", help="re-run the exact request recorded in a sidecar .json")
+    s.add_argument("sidecar")
+    s.add_argument("--out")
+    s.add_argument("--name")
+    s.set_defaults(fn=cmd_regen)
+
+    s = sub.add_parser("cancel", help="cancel a server job")
+    s.add_argument("job_id")
+    s.set_defaults(fn=cmd_cancel)
+
+    s = sub.add_parser("sizes", help="print the size table")
+    s.set_defaults(fn=cmd_sizes)
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    try:
+        args.fn(Backend(args.url), args)
+    except Fail as e:
+        log("hi-gen: " + str(e))
+        return e.code
+    except KeyboardInterrupt:
+        return EX_INT
+    except BrokenPipeError:
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

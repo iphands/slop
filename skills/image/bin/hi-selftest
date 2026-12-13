@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""hi-selftest — offline check of the hands-image skill. Needs no image server and no network.
+
+Part 1 runs bin/hi-gen against a fake sd-server on 127.0.0.1.
+Part 2 runs bin/hi-post on synthetic images with known answers (needs Pillow).
+Part 3 checks the skill's own files (frontmatter, verbs listed in SKILL.md exist, paths resolve).
+
+Prints one line per check and `OK` at the end; exits 1 on the first failure.
+    hi-selftest [gen] [post] [files]      (default: all three)
+"""
+import base64
+import http.server
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import zlib
+
+BIN = os.path.dirname(os.path.abspath(__file__))
+SKILL = os.path.dirname(BIN)
+ENV = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+ENV.pop("HANDS_IMAGE_URL", None)
+CHECKS = 0
+
+
+def ok(cond, what, detail=""):
+    global CHECKS
+    CHECKS += 1
+    if not cond:
+        print("FAIL  %s  %s" % (what, detail))
+        sys.exit(1)
+    print("ok    %s" % what)
+
+
+def run(tool, *args, stdin=None):
+    p = subprocess.run([sys.executable, os.path.join(BIN, tool)] + [str(a) for a in args],
+                       capture_output=True, text=True, env=ENV, input=stdin, timeout=120)
+    return p.returncode, p.stdout, p.stderr
+
+
+def png_bytes(w=8, h=8, rgba=(10, 200, 30, 255)):
+    def chunk(tag, payload):
+        return (struct.pack(">I", len(payload)) + tag + payload
+                + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF))
+    row = b"\x00" + bytes(rgba) * w
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(row * h)) + chunk(b"IEND", b""))
+
+
+# ---------------------------------------------------------------- fake sd-server
+
+class Fake:
+    """State shared with the request handler."""
+    def __init__(self):
+        self.mode = "native"          # native | compat | llama
+        self.reject_429 = 0           # how many submissions to answer with 429 first
+        self.never_finish = False
+        self.features = {"ref_images": True, "init_image": True, "mask_image": True}
+        self.submitted = []           # parsed native bodies
+        self.compat = []              # (path, content-type, raw body)
+        self.cancelled = []
+        self.polls = {}
+        self.png = png_bytes()
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    fake = None
+
+    def log_message(self, *a):
+        pass
+
+    def send_json(self, code, obj):
+        raw = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        f = self.fake
+        if self.path == "/sdcpp/v1/capabilities" and f.mode == "native":
+            return self.send_json(200, {
+                "model": {"name": "fake-qwen-image.gguf", "stem": "fake-qwen-image"},
+                "supported_modes": ["img_gen"],
+                "features_by_mode": {"img_gen": f.features},
+                "defaults_by_mode": {"img_gen": {"width": 1024, "height": 1024, "sample_params": {
+                    "sample_steps": 20, "sample_method": "euler", "guidance": {"txt_cfg": 6.0}}}},
+                "output_formats_by_mode": {"img_gen": ["png", "jpeg", "webp"]},
+                "samplers": ["euler"], "schedulers": ["default"],
+                "loras": [{"name": "pixel", "path": "loras/pixel.safetensors"}],
+                "limits": {"min_width": 64, "max_width": 2048, "min_height": 64,
+                           "max_height": 2048, "max_batch_count": 8, "max_queue_size": 64}})
+        if self.path == "/v1/models":
+            if f.mode == "llama":
+                return self.send_json(200, {"data": [{"id": "some-chat-model", "owned_by": "llamacpp"}]})
+            return self.send_json(200, {"data": [{"id": "sd-cpp-local", "owned_by": "local"}]})
+        if self.path.startswith("/sdcpp/v1/jobs/") and f.mode == "native":
+            job_id = self.path.rsplit("/", 1)[1]
+            n = f.polls[job_id] = f.polls.get(job_id, 0) + 1
+            body = f.submitted[int(job_id.split("_")[1])]
+            job = {"id": job_id, "kind": "img_gen", "created": 1775401200000, "started": None,
+                   "completed": None, "queue_position": 0, "result": None, "error": None}
+            if n == 1:
+                job.update(status="queued", queue_position=1)
+            elif n == 2 or f.never_finish:
+                job.update(status="generating", started=1775401201000, progress={
+                    "stage": "sampling", "detail": "", "completed": 3, "total": 20,
+                    "unit": "steps", "elapsed_ms": 900})
+            elif "FAILME" in body.get("prompt", ""):
+                job.update(status="failed", started=1775401201000, completed=1775401202000,
+                           error={"code": "generation_failed", "message": "boom"})
+            else:
+                job.update(status="completed", started=1775401201000, completed=1775401203500,
+                           result={"output_format": "png", "images": [{
+                               "index": 0, "b64_json": base64.b64encode(f.png).decode(),
+                               "generation_info": "fn main() { seed = %s }" % body.get("seed")}]})
+            return self.send_json(200, job)
+        self.send_json(404, {"error": {"message": "not found"}})
+
+    def do_POST(self):
+        f = self.fake
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == "/sdcpp/v1/img_gen" and f.mode == "native":
+            if f.reject_429 > 0:
+                f.reject_429 -= 1
+                return self.send_json(429, {"error": {"message": "queue full"}})
+            f.submitted.append(json.loads(raw))
+            job_id = "job_%d" % (len(f.submitted) - 1)
+            return self.send_json(202, {"id": job_id, "kind": "img_gen", "status": "queued",
+                                        "created": 1775401200000,
+                                        "poll_url": "/sdcpp/v1/jobs/" + job_id})
+        if self.path.endswith("/cancel") and f.mode == "native":
+            f.cancelled.append(self.path.split("/")[-2])
+            return self.send_json(200, {"cancel_requested": True})
+        if self.path in ("/v1/images/generations", "/v1/images/edits") and f.mode == "compat":
+            f.compat.append((self.path, self.headers.get("Content-Type", ""), raw))
+            return self.send_json(200, {"created": 1, "output_format": "png", "data": [
+                {"b64_json": base64.b64encode(f.png).decode()}]})
+        self.send_json(404, {"error": {"message": "not found"}})
+
+
+def test_gen():
+    fake = Fake()
+    Handler.fake = fake
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = "http://127.0.0.1:%d" % srv.server_address[1]
+    g = lambda *a, **k: run("hi-gen", "--url", url, *a, **k)
+
+    with tempfile.TemporaryDirectory(prefix="hi-selftest-") as tmp:
+        ref = os.path.join(tmp, "ref.png")
+        with open(ref, "wb") as fh:
+            fh.write(png_bytes(4, 4, (1, 2, 3, 255)))
+
+        code, out, err = g("probe")
+        ok(code == 0 and "fake-qwen-image" in out and "ref_images=yes" in out, "probe: native server")
+
+        fake.mode = "llama"
+        code, out, err = g("probe")
+        ok(code == 4 and "llama.cpp" in err, "probe: llama.cpp server is named and refused", err)
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp)
+        ok(code == 4 and not fake.submitted, "gen: refuses a non-image backend")
+        fake.mode = "native"
+
+        code, out, err = run("hi-gen", "--url", "http://127.0.0.1:9", "probe")
+        ok(code == 3 and "does not start servers" in err, "probe: nothing listening -> exit 3")
+
+        # a normal generation, with one 429 first
+        fake.reject_429 = 1
+        code, out, err = g("gen", "--prompt", "a  cat\n sitting", "--out", tmp, "--name", "cat",
+                           "--seed", 7, "--steps", 12, "--cfg", 4.5, "--size", "1000x500",
+                           "--ref", ref, "--alpha", "--lora", "pixel:0.8")
+        img, side = os.path.join(tmp, "cat_7.png"), os.path.join(tmp, "cat_7.json")
+        ok(code == 0 and out.strip() == img and os.path.isfile(img), "gen: image written, path on stdout", err)
+        ok("queue full" in err, "gen: waits out a 429 (queue full)")
+        ok("rounded to 992x512" in err, "gen: rounds the size to a multiple of 32 and says so")
+        body = fake.submitted[-1]
+        ok(body["prompt"] == "This is an RGBA image with transparency. a cat sitting. "
+                             "The image has alpha channel and the background is transparent.",
+           "gen: --alpha wraps the prompt, whitespace collapsed", body["prompt"])
+        ok((body["width"], body["height"], body["seed"], body["batch_count"]) == (992, 512, 7, 1),
+           "gen: size, seed, batch_count in the body")
+        ok(body["sample_params"] == {"sample_steps": 12, "guidance": {"txt_cfg": 4.5}},
+           "gen: only the requested sampling fields are sent", str(body["sample_params"]))
+        ok("negative_prompt" in body and "blurry" in body["negative_prompt"], "gen: default negative prompt")
+        ok(body["ref_images"] == [base64.b64encode(open(ref, "rb").read()).decode()],
+           "gen: reference image sent as base64 of the file")
+        ok(body["lora"] == [{"path": "loras/pixel.safetensors", "multiplier": 0.8, "is_high_noise": False}],
+           "gen: --lora name resolved through capabilities")
+        s = json.load(open(side))
+        ok(s["seed"] == 7 and s["output"]["mode"] == "RGBA" and s["job"]["generation_seconds"] == 2.5
+           and s["request"]["ref_images"][0]["sha256"] and "b64" not in json.dumps(s["request"])
+           and s["prompt_original"] == "a cat sitting" and "seed = 7" in s["generation_info"],
+           "gen: sidecar records seed, request, refs by hash, timing, generation_info")
+        ok(json.loads(open(os.path.join(tmp, "manifest.jsonl")).read().splitlines()[-1])["seed"] == 7,
+           "gen: manifest.jsonl line appended")
+
+        n = len(fake.submitted)
+        code, out, err = g("gen", "--prompt", "again", "--out", tmp, "--name", "cat", "--seed", 7)
+        ok(code == 6 and len(fake.submitted) == n, "gen: refuses to overwrite, submits nothing")
+        code, out, err = g("gen", "--prompt", "again", "--out", tmp, "--name", "cat", "--seed", 7,
+                           "--skip-existing")
+        ok(code == 0 and len(fake.submitted) == n, "gen: --skip-existing skips quietly")
+
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp, "--name", "m", "--seed", 20, "--n", 3,
+                           "--neg", "", "--cfg", 1.0)
+        ok(code == 0 and [b["seed"] for b in fake.submitted[-3:]] == [20, 21, 22]
+           and len(out.split()) == 3, "gen: --n makes one job per consecutive seed")
+        ok(fake.submitted[-1]["negative_prompt"] == "", 'gen: --neg "" sends an empty negative')
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp, "--name", "c1", "--seed", 30, "--cfg", 1.0)
+        ok("negative_prompt" not in fake.submitted[-1], "gen: no default negative at CFG 1")
+
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp, "--name", "r", "--n", 2)
+        seeds = [b["seed"] for b in fake.submitted[-2:]]
+        ok(code == 0 and all(sd > 0 for sd in seeds) and seeds[0] != seeds[1]
+           and os.path.isfile(os.path.join(tmp, "r_%d.png" % seeds[0])),
+           "gen: random seeds are chosen client-side and recorded")
+
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp, "--name", "t", "--seed", 1, "--preset", "turbo")
+        sp = fake.submitted[-1]["sample_params"]
+        ok(sp["sample_steps"] == 8 and sp["guidance"]["txt_cfg"] == 1.0 and len(sp["custom_sigmas"]) == 9
+           and "does not look like the Turbo weights" in err, "gen: turbo preset, with a warning on base weights")
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp, "--name", "f", "--seed", 1, "--preset", "final")
+        b = fake.submitted[-1]
+        ok((b["width"], b["height"], b["sample_params"]["sample_steps"]) == (2048, 2048, 30),
+           "gen: final preset = 2k tier, 30 steps")
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp, "--name", "big", "--seed", 1, "--size", "4096x4096")
+        ok(fake.submitted[-1]["width"] == 2048 and "clamped" in err, "gen: clamps to server limits")
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp, "--name", "j", "--seed", 1,
+                           "--json-merge", '{"vae_tiling_params":{"enabled":true},"sample_params":{"eta":0.5}}')
+        b = fake.submitted[-1]
+        ok(b["vae_tiling_params"] == {"enabled": True} and b["sample_params"] == {"eta": 0.5},
+           "gen: --json-merge deep-merges native fields")
+
+        code, out, err = g("gen", "--prompt", "FAILME", "--out", tmp, "--name", "bad", "--seed", 1)
+        ok(code == 5 and "boom" in err and not os.path.exists(os.path.join(tmp, "bad_1.png")),
+           "gen: a failed job -> exit 5, nothing written")
+        code, out, err = g("gen", "--prompt", "FAILME", "--out", tmp, "--name", "bad", "--seed", 2, "--ref", ref)
+        ok(code == 5 and "--llm_vision" in err, "gen: a failed edit explains the vision-projector cause")
+
+        fake.features = {"ref_images": False}
+        n = len(fake.submitted)
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp, "--name", "nr", "--seed", 1, "--ref", ref)
+        ok(code == 4 and len(fake.submitted) == n, "gen: unsupported input refused before submitting")
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp, "--name", "nr", "--seed", 1, "--ref", ref, "--force")
+        ok(code == 0, "gen: --force sends it anyway")
+        fake.features = {"ref_images": True, "init_image": True, "mask_image": True}
+
+        fake.never_finish = True
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp, "--name", "slow", "--seed", 1, "--timeout", 0.6)
+        ok(code == 5 and fake.cancelled and "cancel requested" in err, "gen: timeout cancels the server job")
+        fake.never_finish = False
+
+        code, out, err = g("gen", "--dry-run", "--prompt", "x", "--out", tmp, "--name", "dry", "--seed", 5)
+        n2 = len(fake.submitted)
+        ok(code == 0 and json.loads(out)["request"]["seed"] == 5 and not os.path.exists(os.path.join(tmp, "dry_5.png")),
+           "gen: --dry-run prints the request and writes nothing")
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp, "--name", "e", "--format", "jpeg", "--alpha")
+        ok(code == 2 and len(fake.submitted) == n2, "gen: --alpha with jpeg is a usage error")
+        code, out, err = g("gen", "--out", tmp)
+        ok(code == 2, "gen: empty prompt is a usage error")
+
+        # batch
+        jobs = os.path.join(tmp, "jobs.json")
+        json.dump({"defaults": {"template": "the same hero, {pose}, full body", "out": os.path.join(tmp, "b"),
+                                "seed": 100, "vars": {"pose": "standing"}},
+                   "items": [{"name": "idle"}, {"name": "run", "vars": {"pose": "running"}},
+                             {"name": "bad", "template": "FAILME"}]}, open(jobs, "w"))
+        code, out, err = g("batch", jobs, "--keep-going")
+        ok(code == 5 and sorted(os.listdir(os.path.join(tmp, "b"))) ==
+           ["idle_100.json", "idle_100.png", "manifest.jsonl", "run_100.json", "run_100.png"]
+           and "1 item(s) failed: bad" in err, "batch: runs items, --keep-going reports the failure", err)
+        ok(fake.submitted[-2]["prompt"] == "the same hero, running, full body", "batch: template + vars")
+        n = len(fake.submitted)
+        code, out, err = g("batch", jobs, "--keep-going", "--skip-existing")
+        ok(len(fake.submitted) == n + 1, "batch: --skip-existing redoes only the missing item")
+        json.dump({"items": [{"name": "x", "prompt": "y", "nope": 1}]}, open(jobs, "w"))
+        code, out, err = g("batch", jobs)
+        ok(code == 2 and "nope" in err, "batch: unknown keys are a usage error")
+
+        # regen
+        code, out, err = g("regen", side)
+        ok(code == 0 and "byte-identical to the original: yes" in err
+           and fake.submitted[-1]["seed"] == 7 and fake.submitted[-1]["width"] == 992
+           and fake.submitted[-1]["ref_images"], "regen: replays the sidecar request exactly", err)
+        code, out, err = g("regen", side)
+        ok(code == 6, "regen: refuses to overwrite its own output")
+
+        # compat-only server
+        fake.mode = "compat"
+        code, out, err = g("probe")
+        ok(code == 0 and "OpenAI-compatible routes only" in out, "probe: compat-only sd-server")
+        code, out, err = g("gen", "--prompt", "a dog", "--out", tmp, "--name", "dog", "--seed", 9, "--steps", 5)
+        path, ctype, raw = fake.compat[-1]
+        sent = json.loads(raw)
+        ok(code == 0 and path == "/v1/images/generations" and sent["size"] == "1024x1024"
+           and '<sd_cpp_extra_args>' in sent["prompt"] and '"seed": 9' in sent["prompt"]
+           and '"sample_steps": 5' in sent["prompt"], "compat: native fields ride in sd_cpp_extra_args")
+        code, out, err = g("gen", "--prompt", "edit it", "--out", tmp, "--name", "dog2", "--seed", 9, "--ref", ref)
+        path, ctype, raw = fake.compat[-1]
+        ok(code == 0 and path == "/v1/images/edits" and ctype.startswith("multipart/form-data")
+           and b'name="image[]"' in raw and open(ref, "rb").read() in raw,
+           "compat: references go as multipart image[] files")
+    srv.shutdown()
+
+
+# ---------------------------------------------------------------- hi-post
+
+def test_post():
+    try:
+        from PIL import Image, ImageDraw  # noqa: F401
+    except ImportError:
+        ok(False, "post: Pillow is required for hi-post", "python3 -m pip install Pillow")
+    exec(compile(open(os.path.join(BIN, "hi-selftest-post.py")).read(), "hi-selftest-post.py", "exec"),
+         {"ok": ok, "run": run, "BIN": BIN, "SKILL": SKILL})
+
+
+# ---------------------------------------------------------------- skill files
+
+def test_files():
+    import re
+    skill = open(os.path.join(SKILL, "SKILL.md")).read()
+    m = re.match(r"---\n(.*?)\n---\n", skill, re.S)
+    ok(bool(m), "files: SKILL.md has frontmatter")
+    front = m.group(1)
+    ok(re.search(r"^name: hands-image$", front, re.M) is not None, "files: name is hands-image")
+    ok(re.search(r"^description: .{40,}", front, re.M) is not None, "files: description present")
+    verbs = sorted(f[:-3] for f in os.listdir(os.path.join(SKILL, "verbs")) if f.endswith(".md"))
+    hint = re.search(r'^argument-hint: "<([^>]+)>', front, re.M)
+    ok(hint is not None and sorted(hint.group(1).split("|")) == verbs,
+       "files: argument-hint lists exactly the verbs in verbs/", "%s vs %s" % (hint and hint.group(1), verbs))
+    for v in verbs:
+        ok(re.search(r"^\| `%s` " % re.escape(v), skill, re.M) is not None, "files: SKILL.md table has `%s`" % v)
+    missing = []
+    for root, _dirs, names in os.walk(SKILL):
+        for name in names:
+            if not name.endswith(".md"):
+                continue
+            text = open(os.path.join(root, name)).read()
+            for ref in re.findall(r"\$SKILL_DIR/([A-Za-z0-9_./-]+)", text):
+                if not os.path.exists(os.path.join(SKILL, ref.rstrip("."))):
+                    missing.append("%s -> %s" % (name, ref))
+    ok(not missing, "files: every $SKILL_DIR/ path in the docs exists", "; ".join(missing))
+    for tool in ("hi-gen", "hi-post", "hi-selftest"):
+        ok(os.access(os.path.join(BIN, tool), os.X_OK), "files: bin/%s is executable" % tool)
+    ok(re.match(r"^\d+\.\d+\.\d+\n$", open(os.path.join(SKILL, "VERSION")).read()) is not None,
+       "files: VERSION is x.y.z")
+    json.load(open(os.path.join(SKILL, "templates", "jobs.example.json")))
+    code, out, err = run("hi-gen", "batch", os.path.join(SKILL, "templates", "jobs.example.json"),
+                         "--dry-run", "--offline")
+    ok(code == 0 and out.count('"would_write"') >= 2, "files: templates/jobs.example.json is a valid batch", err)
+
+
+def main():
+    parts = sys.argv[1:] or ["gen", "post", "files"]
+    table = {"gen": test_gen, "post": test_post, "files": test_files}
+    for part in parts:
+        if part not in table:
+            print(__doc__)
+            return 2
+        table[part]()
+    print("OK  (%d checks: %s)" % (CHECKS, ", ".join(parts)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
