@@ -111,6 +111,64 @@ def png_mode(data):
     return PNG_COLOR_TYPES.get(ctype, "type%d" % ctype), w, h
 
 
+def png_transparent_share(data, limit=600 * 600):
+    """Share (0..1) of pixels with alpha below 128 in an 8-bit RGBA PNG, decoded with the
+    standard library. None when the image is another kind or too large to decode in pure Python.
+    The server returns RGBA even for opaque pictures, so the mode alone proves nothing."""
+    mode, w, h = png_mode(data)
+    if mode != "RGBA" or w * h > limit or data[24] != 8 or data[28] != 0:
+        return None
+    pos, idat = 8, []
+    while pos + 8 <= len(data):
+        length, tag = struct.unpack(">I4s", data[pos:pos + 8])
+        if tag == b"IDAT":
+            idat.append(data[pos + 8:pos + 8 + length])
+        pos += 12 + length
+    try:
+        raw = zlib.decompress(b"".join(idat))
+    except zlib.error:
+        return None
+    stride, bpp = w * 4, 4
+    prev = bytearray(stride)
+    clear = 0
+    for y in range(h):
+        base = y * (stride + 1)
+        ftype = raw[base]
+        line = bytearray(raw[base + 1:base + 1 + stride])
+        if ftype == 1:
+            for i in range(bpp, stride):
+                line[i] = (line[i] + line[i - bpp]) & 255
+        elif ftype == 2:
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 255
+        elif ftype == 3:
+            for i in range(stride):
+                left = line[i - bpp] if i >= bpp else 0
+                line[i] = (line[i] + ((left + prev[i]) >> 1)) & 255
+        elif ftype == 4:
+            for i in range(stride):
+                a = line[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else (b if pb <= pc else c))) & 255
+        clear += sum(1 for v in line[3::4] if v < 128)
+        prev = line
+    return clear / float(w * h)
+
+
+def is_turbo(caps):
+    """True when the loaded model looks like the few-step Turbo weights."""
+    return "turbo" in json.dumps((caps or {}).get("model") or {}).lower()
+
+
+def server_sampling(caps):
+    """The server's own defaults: (steps, cfg), either may be None when unknown."""
+    dflt = ((caps or {}).get("defaults_by_mode") or {}).get("img_gen") or (caps or {}).get("defaults") or {}
+    sp = dflt.get("sample_params") or {}
+    return sp.get("sample_steps"), (sp.get("guidance") or {}).get("txt_cfg")
+
+
 def tiny_png(w=256, h=256, rgb=(200, 40, 40)):
     """A solid-colour PNG, built without Pillow (used by `probe --deep`)."""
     def chunk(tag, payload):
@@ -305,23 +363,36 @@ def build_request(o, caps):
 
     steps, cfg, sampler = o["steps"], o["cfg"], o["sampler"]
     sigmas = None
+    turbo = is_turbo(caps)
+    srv_steps, srv_cfg = server_sampling(caps)
+    if turbo and o["preset"] != "turbo":
+        if steps is not None:
+            notes.append("the Turbo weights run a fixed 8-step schedule; a server started with "
+                         "its own sigma list ignores --steps")
+        if cfg is not None and float(cfg) > 1.0:
+            notes.append("CFG above 1 on the Turbo weights over-saturates and takes about 60% "
+                         "longer (measured); 1.0 is the setting it was distilled for")
     if o["preset"] == "turbo":
         if steps not in (None, 8):
             raise Fail(EX_USAGE, "--preset turbo is fixed at 8 steps")
         steps, sigmas = 8, list(TURBO_SIGMAS)
         cfg = 1.0 if cfg is None else cfg
         sampler = sampler or "euler"
-        model = json.dumps((caps or {}).get("model") or {}).lower()
-        if caps and "turbo" not in model:
+        if caps and not turbo:
             notes.append("WARNING: --preset turbo, but the loaded model does not look like the "
                          "Turbo weights; base weights with the Turbo schedule give poor images")
-    elif o["preset"] == "final" and steps is None:
-        steps = 30
+    elif o["preset"] == "final" and steps is None and not turbo:
+        steps = 30          # base weights only; Turbo keeps its fixed schedule
     elif o["preset"] not in ("draft", "final"):
         raise Fail(EX_USAGE, "unknown --preset %r (draft, final, turbo)" % o["preset"])
 
     neg = o["neg"]
-    if neg is None and (cfg is None or float(cfg) > 1.0):
+    effective_cfg = cfg if cfg is not None else srv_cfg     # None = unknown
+    if effective_cfg is not None and float(effective_cfg) <= 1.0:
+        if neg:
+            notes.append("a negative prompt has no effect at CFG %s; say what you want in the "
+                         "prompt instead" % effective_cfg)
+    elif neg is None:
         neg = DEFAULT_NEGATIVE
 
     body = {"prompt": prompt, "width": w, "height": h, "batch_count": 1,
@@ -619,9 +690,11 @@ def run_gen(be, ident, o, emit=True):
                                  "mode": mode, "seconds": gen_s or round(wall, 2),
                                  "refs": len(images.get("ref_images") or []),
                                  "prompt": original[:240]}) + "\n")
-        if o["alpha"] and mode and mode not in ("RGBA", "LA"):
-            log("note: --alpha was requested but the server returned %s (no alpha channel); "
-                "key the background out with `hi-post alpha`" % mode)
+        if o["alpha"]:
+            share = png_transparent_share(data)
+            if (mode and mode not in ("RGBA", "LA")) or (share is not None and share < 0.02):
+                log("note: --alpha was requested but the result has no transparent area; "
+                    "regenerate, or key the background out with `hi-post alpha --key auto`")
         log("%s done in %.1fs -> %s (%s)" % (label, gen_s or wall, img_path, mode or "?"))
         if emit:
             print(img_path, flush=True)
@@ -646,7 +719,9 @@ def cmd_probe(be, args):
         print("backend:    %s  (%s)" % (be.url, ident["detail"]))
         if caps:
             model = caps.get("model") or {}
-            print("model:      %s" % (model.get("name") or model.get("stem") or "(none loaded)"))
+            print("model:      %s%s" % (model.get("name") or model.get("stem") or "(none loaded)",
+                                        "   [Turbo: fixed 8 steps, CFG 1, negative prompt inert]"
+                                        if is_turbo(caps) else ""))
             print("modes:      %s" % ", ".join(caps.get("supported_modes") or []))
             print("size:       %sx%s .. %sx%s   queue: %s   batch: %s" % (
                 lim.get("min_width"), lim.get("min_height"), lim.get("max_width"),
@@ -671,21 +746,24 @@ def deep_probe(be, ident):
     """Two tiny real generations: does transparency come back, do reference edits run?"""
     import tempfile
     with tempfile.TemporaryDirectory(prefix="hi-gen-probe-") as tmp:
-        base = dict(GEN_DEFAULTS, out=tmp, size="256x256", steps=4, quiet=True, n=1, force=True)
-        print("deep: text-to-image with transparency, 256x256, 4 steps …")
+        base = dict(GEN_DEFAULTS, out=tmp, size="512x512", quiet=True, n=1, force=True)
+        print("deep: text-to-image with transparency, 512x512 …")
         try:
             paths = run_gen(be, ident, dict(base, name="alpha", alpha=True,
                                             prompt="A single red apple, centered."), emit=False)
             with open(paths[0], "rb") as f:
-                mode = png_mode(f.read())[0]
-            print("deep: alpha output      = %s (%s)" % ("yes" if mode in ("RGBA", "LA") else "NO",
-                                                         mode))
+                share = png_transparent_share(f.read())
+            if share is None:
+                print("deep: alpha output      = unknown (could not decode the result)")
+            else:
+                print("deep: alpha output      = %s (%.0f%% of the test image is transparent)"
+                      % ("yes" if share > 0.05 else "NO", share * 100))
         except Fail as e:
             print("deep: text-to-image     = FAILED: %s" % e)
         ref = os.path.join(tmp, "ref.png")
         with open(ref, "wb") as f:
             f.write(tiny_png())
-        print("deep: edit with one reference image, 256x256, 4 steps …")
+        print("deep: edit with one reference image, 512x512 …")
         try:
             run_gen(be, ident, dict(base, name="edit", ref=[ref],
                                     prompt="Change the red color to blue."), emit=False)

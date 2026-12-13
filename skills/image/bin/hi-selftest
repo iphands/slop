@@ -58,6 +58,8 @@ class Fake:
         self.mode = "native"          # native | compat | llama
         self.reject_429 = 0           # how many submissions to answer with 429 first
         self.never_finish = False
+        self.model = "fake-qwen-image.gguf"
+        self.steps, self.cfg = 20, 6.0     # the server's own defaults
         self.features = {"ref_images": True, "init_image": True, "mask_image": True}
         self.submitted = []           # parsed native bodies
         self.compat = []              # (path, content-type, raw body)
@@ -84,11 +86,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         f = self.fake
         if self.path == "/sdcpp/v1/capabilities" and f.mode == "native":
             return self.send_json(200, {
-                "model": {"name": "fake-qwen-image.gguf", "stem": "fake-qwen-image"},
+                "model": {"name": f.model, "stem": f.model.rsplit(".", 1)[0]},
                 "supported_modes": ["img_gen"],
                 "features_by_mode": {"img_gen": f.features},
                 "defaults_by_mode": {"img_gen": {"width": 1024, "height": 1024, "sample_params": {
-                    "sample_steps": 20, "sample_method": "euler", "guidance": {"txt_cfg": 6.0}}}},
+                    "sample_steps": f.steps, "sample_method": "euler", "guidance": {"txt_cfg": f.cfg}}}},
                 "output_formats_by_mode": {"img_gen": ["png", "jpeg", "webp"]},
                 "samplers": ["euler"], "schedulers": ["default"],
                 "loras": [{"name": "pixel", "path": "loras/pixel.safetensors"}],
@@ -263,6 +265,29 @@ def test_gen():
         ok(code == 2 and len(fake.submitted) == n2, "gen: --alpha with jpeg is a usage error")
         code, out, err = g("gen", "--out", tmp)
         ok(code == 2, "gen: empty prompt is a usage error")
+
+        # the loaded model changes what the presets send
+        fake.model, fake.steps, fake.cfg = "fake-qwen-image-turbo.gguf", 8, 1.0
+        code, out, err = g("probe")
+        ok("[Turbo: fixed 8 steps" in out, "probe: names the Turbo weights")
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp, "--name", "tf", "--seed", 1, "--preset", "final")
+        b = fake.submitted[-1]
+        ok(code == 0 and "sample_params" not in b and "negative_prompt" not in b and b["width"] == 2048,
+           "gen: on Turbo, final sends no step count and no negative prompt", str(b.get("sample_params")))
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp, "--name", "tc", "--seed", 1, "--cfg", 6,
+                           "--steps", 30, "--neg", "ugly")
+        ok("over-saturates" in err and "ignores --steps" in err, "gen: on Turbo, warns about CFG above 1 and about --steps")
+        code, out, err = g("gen", "--prompt", "x", "--out", tmp, "--name", "tn", "--seed", 1, "--neg", "ugly")
+        ok("no effect at CFG" in err, "gen: says a negative prompt is inert at CFG 1")
+        fake.png = png_bytes(8, 8, (10, 200, 30, 255))
+        code, out, err = g("probe", "--deep")
+        ok("alpha output      = NO (0%" in out and "reference editing = yes" in out,
+           "probe --deep: an opaque RGBA result is not counted as transparency", out[-300:])
+        fake.png = png_bytes(8, 8, (10, 200, 30, 0))
+        code, out, err = g("probe", "--deep")
+        ok("alpha output      = yes (100%" in out, "probe --deep: measures real transparency")
+        fake.png = png_bytes()
+        fake.model, fake.steps, fake.cfg = "fake-qwen-image.gguf", 20, 6.0
 
         # batch
         jobs = os.path.join(tmp, "jobs.json")
