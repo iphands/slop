@@ -1,0 +1,19 @@
+{
+  "defaults": {
+    "template": "A full-body game character: {subject}, standing in a neutral pose, side view facing right, centered, whole figure visible from head to feet. {style}",
+    "vars": {
+      "subject": "a stout dwarf knight with a long red beard, teal plate armor and a red cape",
+      "style": "Clean cel-shaded cartoon style, bold dark outlines, flat colors."
+    },
+    "alpha": true,
+    "ar": "3:4",
+    "seed": 1000,
+    "out": "assets/gen/style/raw"
+  },
+  "items": [
+    { "name": "cel" },
+    { "name": "painted", "vars": { "style": "Hand-painted fantasy game art, warm palette, soft rim light, crisp shapes." } },
+    { "name": "flat", "vars": { "style": "Flat vector illustration, simple geometric shapes, no outlines, limited palette of six colors." } },
+    { "name": "inked", "vars": { "style": "Black ink line art with flat muted watercolor fills on white, loose hand-drawn lines." } }
+  ]
+}

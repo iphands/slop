@@ -556,6 +556,24 @@ def test_post():
            and m.getpixel((5, 5)) == 0 and Image.open(j("ramp_off.png")).getpixel((32, 32))[:2] == (0, 0),
            "tile: 2x2 preview, half-offset image and cross mask")
 
+        code, out, err = post("tile", j("ramp.png"), "--axis", "x", "--offset", j("ramp_offx.png"),
+                              "--seam-mask", j("ramp_maskx.png"), "--band", 16)
+        m = Image.open(j("ramp_maskx.png"))
+        ok(Image.open(j("ramp_offx.png")).getpixel((32, 10))[:2] == (0, 40) and m.getpixel((32, 5)) == 255
+           and m.getpixel((5, 32)) == 0, "tile: --axis x shifts and masks the horizontal wrap only")
+
+        # --- mask
+        code, out, err = post("mask", j("sheet.png"), "-o", j("m1.png"), "--box", "10,20,70,90", "--ellipse", "300,0,400,100")
+        m = Image.open(j("m1.png"))
+        ok(code == 0 and m.size == (400, 100) and m.getpixel((40, 50)) == 255 and m.getpixel((350, 50)) == 255
+           and m.getpixel((302, 2)) == 0 and m.getpixel((150, 50)) == 0, "mask: boxes and ellipses, white = repaint")
+        code, out, err = post("mask", j("sheet.png"), "-o", j("m2.png"), "--slices", j("s1", "slices.json"), "--index", 1, "--grow", 4)
+        m = Image.open(j("m2.png"))
+        ok(code == 0 and m.getpixel((108, 20)) == 255 and m.getpixel((173, 50)) == 255 and m.getpixel((100, 50)) == 0
+           and m.getpixel((40, 50)) == 0, "mask: a sliced frame's box, grown by 4px")
+        code, out, err = post("mask", j("sheet.png"), "-o", j("m3.png"))
+        ok(code == 2, "mask: no shapes is a usage error")
+
         # --- check
         code, out, err = post("check", j("norm"), "--strict", "--json")
         res = json.loads(out)

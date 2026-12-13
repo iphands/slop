@@ -13,6 +13,7 @@
   onion     FRAMES -o OUT.png            all frames overlaid: shows scale and baseline drift
   anim      FRAMES -o OUT.gif            animated preview for a human (gif / apng / webp)
   tile      IN                           hard-seam check, 2x2 preview, offset + seam mask for repair
+  mask      IN -o MASK.png               inpaint mask from boxes, ellipses or sliced frames
   check     FRAMES                       numbers for QA: height drift, baseline, colour, residue
 
 FRAMES / FILES are image files or a directory (its *.png, natural order).
@@ -980,19 +981,71 @@ def cmd_tile(args):
             out = out.resize((round(out.size[0] * scale), round(out.size[1] * scale)), LANCZOS)
         save(flatten(out, args.bg), args.preview, args.force)
         log("tile: %dx%d preview -> %s" % (n, n, args.preview))
+    do_x, do_y = args.axis in ("both", "x"), args.axis in ("both", "y")
     if args.offset:
-        save(ImageChops.offset(im, w // 2, h // 2), args.offset, args.force)
-        log("tile: half-offset image -> %s (the old edges now cross the middle)" % args.offset)
+        save(ImageChops.offset(im, w // 2 if do_x else 0, h // 2 if do_y else 0),
+             args.offset, args.force)
+        log("tile: half-offset image (%s) -> %s (the old edges now cross the middle)"
+            % (args.axis, args.offset))
     if args.seam_mask:
         band = args.band or max(16, min(w, h) // 8)
         mask = Image.new("L", (w, h), 0)
         d = ImageDraw.Draw(mask)
-        d.rectangle([w // 2 - band // 2, 0, w // 2 + band // 2, h - 1], fill=255)
-        d.rectangle([0, h // 2 - band // 2, w - 1, h // 2 + band // 2], fill=255)
+        if do_x:
+            d.rectangle([w // 2 - band // 2, 0, w // 2 + band // 2, h - 1], fill=255)
+        if do_y:
+            d.rectangle([0, h // 2 - band // 2, w - 1, h // 2 + band // 2], fill=255)
         save(mask, args.seam_mask, args.force)
         log("tile: seam mask (white = repaint, band %dpx) -> %s" % (band, args.seam_mask))
     if args.strict and hard:
         raise Fail(1, "seam ratio %s is above --limit %g" % (ratio, args.limit))
+
+
+# ---------------------------------------------------------------- mask
+
+def parse_box(text):
+    m = re.fullmatch(r"(\d+),(\d+),(\d+),(\d+)", text.strip())
+    if not m:
+        raise Fail(2, "box wants X0,Y0,X1,Y1 in pixels, got %r" % text)
+    x0, y0, x1, y1 = (int(v) for v in m.groups())
+    if x1 <= x0 or y1 <= y0:
+        raise Fail(2, "box %r is empty (X1 must exceed X0, Y1 must exceed Y0)" % text)
+    return x0, y0, x1, y1
+
+
+def cmd_mask(args):
+    """An inpaint mask the size of IN: white = repaint, black = keep."""
+    with Image.open(args.input) as im:
+        size = im.size
+    mask = Image.new("L", size, 0)
+    draw = ImageDraw.Draw(mask)
+    shapes = [("box", parse_box(b)) for b in args.box or []]
+    shapes += [("ellipse", parse_box(b)) for b in args.ellipse or []]
+    if args.slices:
+        try:
+            with open(args.slices) as f:
+                frames = json.load(f)["frames"]
+        except (OSError, ValueError, KeyError) as e:
+            raise Fail(2, "cannot read frame boxes from %s: %s" % (args.slices, e))
+        for i in args.index or []:
+            if i < 0 or i >= len(frames):
+                raise Fail(2, "--index %d is outside the %d frames in %s" % (i, len(frames), args.slices))
+            shapes.append(("box", tuple(frames[i]["box"])))
+    if not shapes:
+        raise Fail(2, "nothing to mask: give --box, --ellipse, or --slices with --index")
+    g = args.grow
+    for kind, (x0, y0, x1, y1) in shapes:
+        xy = [max(0, x0 - g), max(0, y0 - g), min(size[0], x1 + g) - 1, min(size[1], y1 + g) - 1]
+        (draw.rectangle if kind == "box" else draw.ellipse)(xy, fill=255)
+    if args.feather > 0:
+        mask = mask.filter(ImageFilter.GaussianBlur(args.feather))
+    if args.invert:
+        mask = ImageChops.invert(mask)
+    save(mask, args.output, args.force)
+    white = mask.histogram()[255] * 100.0 / (size[0] * size[1])
+    log("mask: %d shape(s), %.1f%% of %dx%d will be repainted -> %s"
+        % (len(shapes), white, size[0], size[1], args.output))
+    print(args.output)
 
 
 # ---------------------------------------------------------------- check
@@ -1218,9 +1271,23 @@ def build_parser():
     s.add_argument("--offset", help="write the image shifted by half its size")
     s.add_argument("--seam-mask", dest="seam_mask", help="write a cross-shaped inpaint mask")
     s.add_argument("--band", type=int, help="mask band width in px (default 1/8 of the short side)")
+    s.add_argument("--axis", choices=["both", "x", "y"], default="both",
+                   help="offset and mask for wrapping in both directions, or only x (a scrolling "
+                        "layer) or only y")
     s.add_argument("--limit", type=float, default=1.5, help="seam ratio above this = hard seam")
     s.add_argument("--bg", default="checker")
     s.add_argument("--strict", action="store_true", help="exit 1 on a hard seam")
+
+    s = add("mask", cmd_mask, "inpaint mask: white = repaint")
+    s.add_argument("input", help="the image the mask is for (only its size is used)")
+    s.add_argument("-o", "--output", required=True)
+    s.add_argument("--box", action="append", help="X0,Y0,X1,Y1 rectangle, repeatable")
+    s.add_argument("--ellipse", action="append", help="X0,Y0,X1,Y1 bounding box of an ellipse")
+    s.add_argument("--slices", help="slices.json from `hi-post slice`; mask whole frames by --index")
+    s.add_argument("--index", type=int, action="append", help="frame number in --slices, repeatable")
+    s.add_argument("--grow", type=int, default=0, help="enlarge every shape by N px")
+    s.add_argument("--feather", type=float, default=0, help="soften the mask edge by N px")
+    s.add_argument("--invert", action="store_true", help="repaint everything except the shapes")
 
     s = add("check", cmd_check, "QA numbers for a set of frames")
     s.add_argument("frames", nargs="+")

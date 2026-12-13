@@ -22,13 +22,16 @@ Sources: HF `Qwen/Qwen-Image-2.1` card (HF) · Unsloth GGUF card and docs (UN) �
 
 - Up to **10 reference images**; preserves identity of people and products [doc HF].
 - Local edits by circles, painted annotations, or a separate mask [doc HF].
-- **Native transparency**, chosen by the prompt, not by a switch [doc HF, SD]:
+- **Native transparency**, chosen by the prompt, not by a switch [doc HF, SD] **[measured]**:
   `This is an RGBA image with transparency. <description>. The image has alpha channel and the
-  background is transparent.` Works for generation and editing. Alpha survives only in PNG/WebP.
-- Renders text in images; put the wanted text in double quotes [doc HF].
+  background is transparent.` (`hi-gen --alpha` adds both sentences.) Alpha survives only in
+  PNG/WebP. The raw alpha is soft at both ends — clean it with `hi-post alpha` [measured].
+- Renders text in images; put the wanted text in double quotes [doc HF] [measured, 1 sample].
 - **No ControlNet** [doc UN]. Pose is steered by words and references only.
 - Not documented as abilities: sprite sheets, exact grids, pixel-exact art, layered output.
-  Treat every multi-figure layout as approximate and slice by content (`hi-post slice --auto`).
+  In practice it draws multi-figure sheets well, with one consistent character per image
+  [measured, calibration F1], but never on an exact grid: slice by content (`hi-post slice`).
+- Image-to-image and masked inpainting work without the vision projector [measured].
 
 ## Sizes
 
@@ -45,8 +48,8 @@ Width and height divisible by 32 [doc SD]. Server limits come from `hi-gen probe
 | 9:16 | 864×1536 | 1536×2752 |
 
 1k table [doc UN], 2k table [doc HF]. Other sizes are allowed; hi-gen rounds to a multiple of 32
-and prints the size it used. Wide strips for sprite rows (e.g. 2048×512) are **untested** — the
-`sprites` verb says how to check them.
+and prints the size it used. Sprite sizes that worked [measured]: 2048×512 (one row of 4),
+2048×1536 (3 rows of 4). The same seed at a different size is a different picture [measured, F6].
 
 ## Sampling settings — sources disagree
 
@@ -62,33 +65,40 @@ Unsloth also reports that edits at 1024 come out over-sharpened and over-saturat
 recommends 2048 for editing [doc UN]. Not confirmed here.
 
 Because of the disagreement the presets below send **no steps and no CFG unless you ask**, so the
-server's configured defaults apply until `calibration.md` says what is best on this machine.
+server's configured defaults apply. Measured so far (see `calibration.md`): on the **Turbo**
+weights CFG 1.0 is right, CFG 3–6 over-saturates and costs 60% more time, and the server's own
+sigma list overrides any step count. The base weights have not been calibrated.
 
 ## hi-gen presets [choice]
 
 | Preset | Sends | For |
 |---|---|---|
 | `draft` (default) | tier 1k; nothing else | exploring, many seeds |
-| `final` | tier 2k; `sample_steps` 30 | the keeper |
-| `turbo` | `sample_steps` 8, `txt_cfg` 1.0, `sample_method` euler, turbo sigmas | **only** when the loaded model is the Turbo weights |
+| `final` | tier 2k; `sample_steps` 30 on base weights, nothing on Turbo | the keeper |
+| `turbo` | `sample_steps` 8, `txt_cfg` 1.0, `sample_method` euler, turbo sigmas | Turbo weights on a server that was **not** started with the Turbo settings |
+
+hi-gen reads the loaded model from `probe` and adapts: Turbo is recognised by "turbo" in the
+model name.
 
 Turbo sigmas [doc SD]: `1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0`.
 Do not use base-model step counts with Turbo, or the Turbo list with base weights [doc UN].
 
-A negative prompt only acts when CFG > 1 [doc UN]. Default negative [choice], used when `--neg`
-is not given and the request sets CFG above 1 or leaves CFG to the server:
+A negative prompt only acts when CFG > 1 [doc UN]. Default negative [choice], sent when `--neg`
+is not given and the effective CFG (the request's, else the server default) is above 1 or unknown:
 
 ```text
 blurry, low quality, jpeg artifacts, watermark, signature, text, cropped, out of frame, extra limbs, deformed hands
 ```
 
 Pass `--neg ""` to send none. Drop `text` from it when the asset should contain lettering.
+On Turbo (CFG 1) nothing is sent, so exclusions go in the prompt as plain words ("no shadows").
 
 ## Memory and speed
 
 Unsloth figures for Q4_K_M with encoder and VAE in stable-diffusion.cpp: about 9.1 GB VRAM for
 generation, 10.2 GB when editing; "estimates, not tested minimums" [doc UN]. Fewer steps are
-faster but do not lower memory [doc UN]. Timings on this hardware: see `calibration.md`.
+faster but do not lower memory [doc UN]. Timings here [measured, Turbo]: ≈5 s at 1K,
+≈20 s at 2048×1536, ≈28 s at 2752×1536.
 
 ## Prompting facts (details in `../guides/prompting.md`)
 

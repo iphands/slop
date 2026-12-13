@@ -1,0 +1,88 @@
+# Calibration — what was actually measured
+
+Everything here was run through `bin/hi-gen` / `bin/hi-post` and looked at. Each entry says which
+model was loaded, because the server's model changed during the session. Add rows; do not edit
+old ones — a new measurement that disagrees goes underneath with its date.
+
+## Setup (2026-12-13)
+
+| | |
+|---|---|
+| Server | `sd-server`, image `ghcr.io/leejet/stable-diffusion.cpp:master-cuda@sha256:bc12de38…`, `http://cosmo.lan:8710` |
+| GPU | NVIDIA RTX PRO 6000 Blackwell (shared with an LLM server at the time) |
+| Text encoder / VAE | `Qwen3-VL-8B-Instruct-UD-Q5_K_XL.gguf` / `qwen_image_2.1_vae_bf16.safetensors` |
+| Vision projector | **none** (`--llm_vision` not passed; log: "no vision weights detected, vision disabled") |
+| Model A (first minutes) | `qwen-image-2.1-Q8_0.gguf`, server defaults euler / 20 steps / CFG 6.0 |
+| Model B (rest of session) | `qwen-image-2.1-turbo-Q8_0.gguf`, server-side Turbo sigma list, 8 steps, CFG 1.0 |
+
+Times are wall-clock per image with 1 s polling, so ±1 s. Nothing was repeated N≥3 times: treat
+the numbers as single observations, not benchmarks.
+
+## API behaviour of this build (differs from upstream `master` docs)
+
+| Observation | Consequence |
+|---|---|
+| Job `created/started/completed` are Unix **seconds**, not milliseconds | hi-gen reports wall time instead |
+| No `progress` object, no `generation_info` (`"null"`) | no step progress; seed is known because hi-gen picks it |
+| Capabilities: `cancel_generating=no`, `cancel_queued=yes` | a running job cannot be stopped; Ctrl-C only stops waiting |
+| Limits 64..4096 px, queue 64, batch 8 | |
+| Output is **always RGBA**, also for opaque pictures (≈98% opaque) | PNG mode is not evidence of transparency; hi-gen decodes and measures |
+| A server started with `--sigmas` overrides `sample_steps` from the request (log: "set sample_steps to 8") | on Turbo, `--steps` is ignored |
+| Failed edit returns only `generation_failed: generate_image returned no results`; the reason is in the server log | hi-gen appends the likely cause when the request carried images |
+| Same request, same seed → byte-identical PNG (`hi-gen regen`, 1024², Model B) | sidecars really do reproduce |
+
+## What works / what does not (Model B, Turbo, unless noted)
+
+| Capability | Result |
+|---|---|
+| Text-to-image | works |
+| Native transparency via `--alpha` | **works**. Background alpha comes back ≈1–16 (not 0) and the figure's interior ≈232–254 (not 255): always run `hi-post alpha` (floor 24, ceil 232) |
+| Reference-image editing (`--ref`) | **fails on this server**: "Qwen Image 2.1 editing requires Qwen3-VL vision weights; provide --llm_vision or a combined encoder". Untested until the projector is loaded |
+| Image-to-image (`--init --strength`) | works without the projector |
+| Masked inpainting (`--init --mask`) | works without the projector; outside the mask the picture is kept (mean abs diff 0.5–0.7 of 255 on a sprite sheet, 3.4–4.7 on a texture) |
+| In-image text | "FRONT" / "SIDE" / "BACK" labels came out spelled correctly (1 sample) |
+| Model A | one image only (1024², ≈19 s including queue wait, noticeably softer than Model B). Not calibrated |
+
+## Timings (Model B)
+
+| Size | Seconds | Note |
+|---|---|---|
+| 1024×1024, 1152×864, 2048×512 | ≈5 | |
+| 1536×864 | ≈6 | |
+| 1024×1024 at CFG 3 or 6 | ≈8 | CFG > 1 runs the model twice per step |
+| 2048×1536 | ≈20 | also with a mask (inpaint) |
+| 2752×1536 | ≈28 | |
+| 2752×1536 from a 1536×864 `--init`, strength 0.35 / 0.6 | ≈17 / ≈23 | fewer steps run at lower strength |
+
+## Settings (Model B)
+
+- **CFG**: 1.0 is right. Same seed at CFG 3 and 6: darker, over-saturated, blue cast, stray specks
+  in the background, +60% time.
+- **Steps**: fixed at 8 by the server; 10 / 20 / 30 requested → identical pixels.
+- **Negative prompt**: inert at CFG 1 (expected from the docs; hi-gen does not send one).
+
+## Findings that shape the workflows
+
+| # | Finding | Evidence |
+|---|---|---|
+| F1 | **One image keeps one character.** A 2048×512 strip of 4 frames and a 2048×1536 sheet of 12 frames (3 rows: idle, walk, attack) each showed the same character in every frame | 4 sheets viewed |
+| F2 | **A new image is a new character.** Same description + same seed in a second image gave a different rendering (other proportions, other view) | run strip vs 12-frame sheet, seed 5 |
+| F3 | **Poses must be spelled out per frame.** "Four frames of a walk cycle" gave four near-identical poses; "Frame 1: right leg stretched far forward… Frame 2: legs together…" gave four distinct, correct ones | strips seed 11 vs seeds 21–23 |
+| F4 | **Never mention a ground.** "feet on the same ground line" made the model draw a line joining all figures, which defeats content slicing. "No ground, no floor line, no shadows" removed it | strips seed 11 vs 21–23 |
+| F5 | Figures in neighbouring rows can nearly touch (a raised axe under the feet above); the default merge gap joined two of them. `slice --expect N` now searches the gap | 12-frame sheet: 11 → 12 |
+| F6 | **Same seed at another size is another picture.** The 2K render of a 1K pick had a different composition. Image-to-image from the pick (`--init`, strength ≈0.35) kept it | forge hall, seed 5 |
+| F7 | "A page of six different thumbnails" returned six near-identical figures. Variety comes from separate prompts, not from asking for it inside one image | 1 sample |
+| F8 | "Seamless tileable texture" is not seamless: the wrap edge cuts stones. Offset + seam-mask inpaint made the wrap edge continuous; the repainted band still showed a few odd stones | cobblestone, viewed at 2×2 |
+| F9 | No number separated that seam from the texture's own mortar lines; `hi-post tile` reports hard seams only | ratios 1.36 / 0.66 on a visibly cut tile |
+| F10 | A 3×3 grid of nine named icons came back complete, separated, and sliced to 9 | 1 sample |
+| F11 | Inpainting one frame of a 12-frame sheet (mask = that frame's box + 24 px) redrew the same character in place and left the other 11 untouched | 1 sample, seed 31 |
+| F12 | `pixelize` to 48 px / 16 colours from a detailed painted character loses the face (beard and skin merge). Needs a simpler source style or a larger cell | 12 frames viewed |
+| F13 | Sketch → colour by image-to-image at strength 0.7 kept layout and labels but coloured only two of three figures | 1 sample |
+| F14 | Prompt adherence is not total: "with a round wooden shield" was ignored once (Model A) | 1 sample |
+
+## Not measured
+
+Reference editing and everything built on it (anchor → poses, turnaround from an anchor) ·
+Model A settings · more than 4 frames per row or more than 12 per sheet · sprites at 2K ·
+LoRA · JPEG/WebP output · the OpenAI-compatible fallback against a real server · queue-full (429)
+behaviour on a real server · any import of the atlas files into a game engine.

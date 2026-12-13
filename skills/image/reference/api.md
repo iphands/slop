@@ -1,9 +1,9 @@
 # sd-server HTTP contract (what `bin/hi-gen` speaks)
 
 Backend: `sd-server` from stable-diffusion.cpp. Source for everything here: upstream
-`examples/server/api.md` on `master`, read 2026-12-13. **Nothing in this file has been observed
-against a live server yet** — see `calibration.md` for what has been measured. A pinned container
-image can be older than `master`, so the client probes instead of assuming.
+`examples/server/api.md` on `master`, read 2026-12-13. The server here runs an older pinned
+image and differs in places — `calibration.md` ("API behaviour of this build") lists what was
+actually observed. The client probes instead of assuming.
 
 Base URL: `$HANDS_IMAGE_URL` (default `http://cosmo.lan:8710`). No auth.
 
