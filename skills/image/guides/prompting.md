@@ -39,6 +39,9 @@ and pass `--prompt-file`.
   four", then row by row.
 - **Name every item in a set**: "a red health potion, a blue mana potion, an iron sword, …" (F10).
 - **Check the picture against the prompt, item by item.** A stated shield was once left out (F14).
+- **"No X" is weak.** "no breath clouds" did not stop breath puffs; removing the word that
+  causes them ("breathing") did (F16). Prefer not mentioning the cause over forbidding the effect.
+- **Repeat carried items per row.** An item is drawn only where it is mentioned (F17).
 
 ## Transparency
 

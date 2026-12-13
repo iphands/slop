@@ -78,7 +78,7 @@ hi-post pack work/frames -o final/hero.png --cols 4 --tag idle:0-3:4 --tag walk:
 
 ## What is and is not verified
 
-`reference/calibration.md` is the record: setup, timings, fourteen findings, and a list of what
+`reference/calibration.md` is the record: setup, timings, eighteen findings, and a list of what
 was **not** measured (reference editing, base-weights settings, larger sheets, LoRA, importing
 the atlas into an engine, most of `ui` and the parallax procedures). Verb files mark untested
 steps as such. When something new is measured, add a dated row there.

@@ -51,7 +51,7 @@ correct frames here; the rest follow the same pattern and are untested.
 
 | Animation | Frames |
 |---|---|
-| idle ✓ | standing still · breathing in · standing still · breathing out |
+| idle | standing still · shoulders slightly raised · standing still · shoulders slightly lowered, mouth closed |
 | walk ✓ | right leg stretched far forward, left leg far back, arms swinging · legs together under the body, standing tall · left leg stretched far forward, right leg far back, arms swinging the other way · legs together, body slightly lowered |
 | run | leaning forward, right knee high, left leg pushing off behind · both feet off the ground, body stretched · leaning forward, left knee high, right leg pushing off · both feet off the ground, body tucked |
 | jump | crouching low, arms back · pushing off, arms swinging up · at the top, knees tucked · falling, legs reaching down |
@@ -60,10 +60,17 @@ correct frames here; the rest follow the same pattern and are untested.
 | death | staggering backward · falling to the knees · collapsing sideways · lying flat on the ground |
 | cast | arms drawn in, hands glowing · one arm thrust forward, palm open · arm extended, leaning in · returning to stance |
 
-Notes from the measured runs: the "breathing" frames grew little breath puffs, which slice with
-the figure; adding "no breath clouds, no effects" is the obvious remedy but has not been tried.
-The one run strip tried (described as leaps, in a separate image) came out in a three-quarter
-front view although the prompt said side view — check the view of every row.
+Notes from the measured runs:
+
+- **Do not write "breathing".** It draws breath puffs on the idle frames, and "no breath clouds"
+  did not remove them (F16). The idle row above avoids the word; it removed the puff from the
+  one frame it was tried on (by inpainting), so check the others.
+- **Name carried items in every row.** A staff appeared only in the row that mentioned it (F17).
+  Write "holding the staff" in the idle and walk rows too, or the character drops it.
+- The one run strip tried (described as leaps, in a separate image) came out in a three-quarter
+  front view although the prompt said side view — check the view of every row.
+- From a side view you cannot tell from stills whether walk frames 1 and 3 show opposite legs.
+  Say so in the report and let the user watch the GIF.
 
 ## 3. Generate candidates, clean, pick
 

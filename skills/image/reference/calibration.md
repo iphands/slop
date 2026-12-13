@@ -79,10 +79,16 @@ the numbers as single observations, not benchmarks.
 | F12 | `pixelize` to 48 px / 16 colours from a detailed painted character loses the face (beard and skin merge). Needs a simpler source style or a larger cell | 12 frames viewed |
 | F13 | Sketch → colour by image-to-image at strength 0.7 kept layout and labels but coloured only two of three figures | 1 sample |
 | F14 | Prompt adherence is not total: "with a round wooden shield" was ignored once (Model A) | 1 sample |
+| F15 | The written `sprites` procedure, run start to finish on a new character (mage, 3 candidates at 2048×1536): all three sliced to exactly 12; the chosen one normalised to a 174×168 cell with 0 `check` flags and one baseline in the walk onion | seeds 101–103 |
+| F16 | "breathing in / breathing out" idle frames grow breath puffs, and adding "no breath clouds" to the prompt did **not** remove them (3 of 3 sheets). Rewording the idle row without the word "breathing" and inpainting one frame did remove it from that frame | seeds 101–103; repair seed 201 |
+| F17 | A carried item is drawn only in the rows that mention it: the mage's staff appeared in the casting row and not in idle or walk (3 of 3 sheets) | seeds 101–103 |
+| F18 | Inpainting one frame of a 2048×1536 sheet took ≈30 s in that run (≈20 s in the earlier one) | seeds 201, 31 |
 
 ## Not measured
 
 Reference editing and everything built on it (anchor → poses, turnaround from an anchor) ·
-Model A settings · more than 4 frames per row or more than 12 per sheet · sprites at 2K ·
+Model A settings · more than 4 frames per row or more than 12 per sheet · sprites at 2K · whether walk frames 1
+and 3 really show opposite legs (not decidable from a side-view still) · any animation in motion
+(only stills were reviewed) ·
 LoRA · JPEG/WebP output · the OpenAI-compatible fallback against a real server · queue-full (429)
 behaviour on a real server · any import of the atlas files into a game engine.
