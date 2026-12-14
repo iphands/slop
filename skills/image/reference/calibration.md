@@ -83,6 +83,11 @@ the numbers as single observations, not benchmarks.
 | F16 | "breathing in / breathing out" idle frames grow breath puffs, and adding "no breath clouds" to the prompt did **not** remove them (3 of 3 sheets). Rewording the idle row without the word "breathing" and inpainting one frame did remove it from that frame | seeds 101–103; repair seed 201 |
 | F17 | A carried item is drawn only in the rows that mention it: the mage's staff appeared in the casting row and not in idle or walk (3 of 3 sheets) | seeds 101–103 |
 | F18 | Inpainting one frame of a 2048×1536 sheet took ≈30 s in that run (≈20 s in the earlier one) | seeds 201, 31 |
+| F19 | **A pasted figure carries identity into a new sheet.** A concept painting, cut out and pasted into one cell of an otherwise empty transparent canvas, with everything else masked and `--strength 1.0`, gave five more views of the same character (front, front-diagonal, side, back-diagonal, back): 3 of 3 seeds recognisably the same, 2 of 3 with every direction right | courier, 2048×1024, seeds 41–43 |
+| F20 | **Where the kept figure sits decides whether the layout holds.** A kept reference *row* above two masked rows failed 6 of 8 (six figures per row, or only legs drawn under the references). A kept standing figure at the **start of each row**, followed by four masked cells (2 rows × 5 at 2560×1024, ≈18 s), gave the designed layout — but only for some seeds (82 on five of five canvases; 81, 83 drew six per row) | courier, seeds 51–85 |
+| F21 | **Action poses resist back views.** "back view" in the sheet prompt gave back-facing run frames but front-facing slash frames. Re-inpainting only those cells, with the good row kept and the wording "seen from behind, the back of the cape toward the viewer, the face hidden", gave back views — with extra figures per row and occasional flaws (a clipped figure, a doubled blade, a missing shield) | courier N and NE |
+| F22 | Rows that nearly touch vertically (a raised sword under the feet above) merge at any merge gap above 0; `slice --merge-gap 0 --min-area 0.15` separated every sheet of this layout | 8 sheets |
+| F23 | Run cycles drawn this way have little pose variation between frames (the back view least); the four frames are closer to one pose than to a cycle | courier, all directions, stills only |
 
 ## Not measured
 
