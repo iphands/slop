@@ -59,6 +59,25 @@ Typical defects and what to do:
 | The character itself is off | new seed; the whole sheet is one draw |
 | Size drifts between frames of one row | it was drawn that way: regenerate, or accept and say so. Do not hide it with `--scale each` |
 
+## Animation (from `animate`)
+
+Look at each chosen candidate's `overlay.png` (magenta = the guide) and the final contact sheet.
+
+- [ ] **Facing**: every frame faces the direction asked. A back view drawn for a front view
+  passes the silhouette scores; the `facing` check and your eyes catch it.
+- [ ] **Legs alternate**: the two contact frames show opposite legs leading; passing and flight
+  frames are different from both.
+- [ ] Each frame sits inside its guide outline; no frame is a copy of its neighbour
+  (`motion_ratio` near 1).
+- [ ] The body rises and falls across the cycle; the head stays roughly in place sideways.
+- [ ] Held items are present in every frame and in the same hand; note any that flicker.
+- [ ] Face, hair and outfit are the same drawing across frames, not just the same colours.
+- [ ] The loop closes: the last frame leads into the first.
+- [ ] Mirrored directions: say in the report that handedness is swapped.
+- [ ] Frames marked FAILED by `hi-anim` are listed in the report with their scores.
+
+You have not seen it move. Say so, and point the user at the preview.
+
 ## Concept art and scenes
 
 - [ ] The focal subject reads at thumbnail size.

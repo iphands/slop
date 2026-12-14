@@ -1,0 +1,17 @@
+{
+  "name": "idle",
+  "about": "Standing, breathing. A small rise and fall; feet planted.",
+  "cycle": true,
+  "symmetric_half": false,
+  "default_frames": 4,
+  "fps": 4,
+  "key_poses": ["rest", "rising", "top", "settling"],
+  "limb": {
+    "hip_r": [[0, 4]], "knee_r": [[0, 10], [0.5, 4]], "foot_r": [[0, 0]],
+    "hip_l": [[0, -4]], "knee_l": [[0, 10], [0.5, 4]], "foot_l": [[0, 0]],
+    "sh_r": [[0, 4], [0.5, 8]], "el_r": [[0, 22], [0.5, 26]], "sh_abd_r": [[0, 9]],
+    "sh_l": [[0, 6], [0.5, 2]], "el_l": [[0, 70]], "sh_abd_l": [[0, 9]]
+  },
+  "root": {"lean": [[0, 2], [0.5, 0]], "twist": [[0, 0]], "flight": [[0, 0.0]]},
+  "props": {"sword_pitch": [[0, 50]]}
+}

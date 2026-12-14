@@ -4,10 +4,14 @@ A Claude Code skill that makes game art with a self-hosted **Qwen-Image-2.1** se
 (stable-diffusion.cpp `sd-server`): concept art, sketches and model sheets, characters, real
 sprite sheets with an atlas, seamless tiles, icon sets, UI art, backgrounds, and edits.
 
-It is two tools plus the instructions for using them well:
+It is four tools plus the instructions for using them well:
 
 - `bin/hi-gen` — talks to the server. Python 3 standard library only.
-- `bin/hi-post` — cleans, slices, aligns, packs, pixelises and reviews. Python 3 + Pillow.
+- `bin/hi-post` — cleans, slices, aligns, packs, pixelises, scores and reviews. Python 3 + Pillow.
+- `bin/hi-pose` — renders pose guides (a keyframed mannequin in eight directions) with the
+  ground truth needed to score results against them.
+- `bin/hi-anim` — runs an animation spec end to end: guides, generation, scoring, automatic
+  selection, packing.
 
 ## Install
 
@@ -47,14 +51,29 @@ stays untested until the projector is loaded.
 | `/hands-image concept <what>` | explored and finalised concept art |
 | `/hands-image sketch <what>` | pencil/ink studies, thumbnails, turnaround sheets |
 | `/hands-image character <who>` | an approved anchor image + `CHARACTER.md` |
-| `/hands-image sprites <who, which animations>` | sheet PNG + atlas JSON + GIF preview |
+| `/hands-image sprites <who, which poses>` | static sheet PNG + atlas JSON |
+| `/hands-image animate <who, which motions>` | scored animation sheet (run, walk, idle, attacks; up to 8 directions) + atlas with stride and no-slide speed |
 | `/hands-image tiles <material / set>` | seamless textures (tested and repaired) and tile sets |
 | `/hands-image icons <list>` | a matching icon set, sliced and named |
 | `/hands-image ui <element>` | frames, buttons, logos |
 | `/hands-image scene <place>` | backgrounds, parallax layers |
 | `/hands-image edit <image, change>` | enlarge, restyle, repaint a region |
 
-## How a sprite sheet is made (the short version)
+## How animation is made (the short version)
+
+Pose is never described in words. `hi-pose` draws every frame's pose as a mannequin in the
+character's colours; the model repaints those guides as the character, next to an approved
+standing figure, in two gentle image-to-image passes; `hi-post score` measures each result
+against its guide (silhouette, legs, motion, per-part colour); `hi-anim` keeps the best of
+several candidates per frame and reports what still fails. See `verbs/animate.md` and, for why,
+`reference/research.md`.
+
+```bash
+hi-anim guides ANIMATION.json     # look at the guides first
+hi-anim run ANIMATION.json        # generate, score, select, assemble, pack
+```
+
+## How a static sprite sheet is made (the short version)
 
 1. The whole sheet is **one generation** — rows are animations, every frame described in its own
    sentence. Measured: figures in one image are one character; a second image is not, even with
@@ -78,7 +97,7 @@ hi-post pack work/frames -o final/hero.png --cols 4 --tag idle:0-3:4 --tag walk:
 
 ## What is and is not verified
 
-`reference/calibration.md` is the record: setup, timings, eighteen findings, and a list of what
+`reference/calibration.md` is the record: setup, timings, the numbered findings, and a list of what
 was **not** measured (reference editing, base-weights settings, larger sheets, LoRA, importing
 the atlas into an engine, most of `ui` and the parallax procedures). Verb files mark untested
 steps as such. When something new is measured, add a dated row there.
@@ -96,11 +115,14 @@ verbs/<verb>.md           one procedure per verb
 guides/prompting.md       prompt structure and the rules that came from measurement
 guides/consistency.md     the three ways to keep a character the same
 guides/qa.md              review checklists per asset kind
+guides/animation.md       key poses, frame counts, writing a motion file
 reference/api.md          the sd-server contract hi-gen speaks
 reference/model.md        sizes, presets, settings ([doc] / [measured] / [choice])
 reference/calibration.md  what was measured on this server
+reference/research.md     how others do sprite animation, and what was taken from it
 templates/                STYLE.md, CHARACTER.md, jobs.example.json
-bin/hi-gen  bin/hi-post  bin/hi-selftest
+motions/                  run, walk, idle, slash: joint-angle curves
+bin/hi-gen  bin/hi-post  bin/hi-pose  bin/hi-anim  bin/hi-selftest
 ```
 
 ## Maintaining

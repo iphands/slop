@@ -111,8 +111,17 @@ def swing(deg):
 
 # ---------------------------------------------------------------- motion
 
-def curve(points, phase):
-    """Piecewise-linear cyclic curve through [[phase, value], ...] with period 1."""
+def curve(points, phase, cyclic=True):
+    """Piecewise-linear curve through [[phase, value], ...]. Cyclic curves wrap with period 1;
+    one-shot curves hold their first and last values outside the keyed range."""
+    if not cyclic:
+        pts = sorted((float(p), float(v)) for p, v in points)
+        if phase <= pts[0][0]:
+            return pts[0][1]
+        for (p0, v0), (p1, v1) in zip(pts, pts[1:]):
+            if phase <= p1:
+                return v0 + (v1 - v0) * ((phase - p0) / (p1 - p0)) if p1 > p0 else v1
+        return pts[-1][1]
     pts = sorted((float(p) % 1.0, float(v)) for p, v in points)
     if len(pts) == 1:
         return pts[0][1]
@@ -141,15 +150,16 @@ def pose_at(motion, phase):
     half a cycle later."""
     pose = {}
     sym = motion.get("symmetric_half", False)
+    cyc = motion.get("cycle", True)
     for ch, pts in (motion.get("limb") or {}).items():
         if sym:
-            pose[ch + "_r"] = curve(pts, phase)
-            pose[ch + "_l"] = curve(pts, phase + 0.5)
+            pose[ch + "_r"] = curve(pts, phase, cyc)
+            pose[ch + "_l"] = curve(pts, phase + 0.5, cyc)
         else:
-            pose[ch] = curve(pts, phase)
+            pose[ch] = curve(pts, phase, cyc)
     for group in ("root", "props"):
         for ch, pts in (motion.get(group) or {}).items():
-            pose[ch] = curve(pts, phase)
+            pose[ch] = curve(pts, phase, cyc)
     return pose
 
 
@@ -247,8 +257,8 @@ def figure(motion, phase, heads=5.0, bulk=1.0, props=True):
         {"name": "pelvis", "kind": "capsule", "a": joints["hip_r"], "b": joints["hip_l"], "r": P["r_pelvis"], "side": "c"},
         {"name": "torso", "kind": "capsule", "a": add(hip_c, mul(spine, 0.03)), "b": add(chest, mul(spine, -0.05)),
          "r": P["r_torso"], "side": "c"},
-        {"name": "cape", "kind": "capsule", "a": add(chest, mul(fwd, -0.07)),
-         "b": add(add(hip_c, mul(spine, P["torso"] * 0.25)), mul(fwd, -0.13)), "r": P["r_torso"] * 0.95, "side": "c"},
+        {"name": "cape", "kind": "capsule", "a": add(chest, mul(fwd, -0.05)),
+         "b": add(add(hip_c, mul(spine, P["torso"] * 0.45)), mul(fwd, -0.085)), "r": P["r_torso"] * 0.72, "side": "c"},
         {"name": "head", "kind": "sphere", "a": head_c, "b": head_c, "r": P["head_r"], "side": "c"},
         {"name": "face", "kind": "sphere", "a": add(head_c, mul(fwd, P["head_r"] * 0.55)),
          "b": None, "r": P["head_r"] * 0.62, "side": "c"},
@@ -403,7 +413,7 @@ def render(parts, joints, cam, style="dressed", palette=None, ss=3):
             if far and part["side"] == far:
                 col = shade(col, 0.70)
             draw_part(draw, boot, cam, col + (255,), ss, grow=cam.scale * 0.004)
-        draw_part(mdraw, part, cam, PART_IDS[part["name"]], 1)
+        draw_part(mdraw, part, cam, PART_IDS[part["name"]], 1, grow=line)   # same outline as the guide
     return big.resize((w, h), Image.Resampling.LANCZOS), mask
 
 
@@ -428,7 +438,7 @@ def parse_wh(text):
         raise Fail(2, "size wants WxH, got %r" % text)
 
 
-def frame_meta(motion, phase, index, direction, cam, parts, joints, contacts, mask):
+def frame_meta(motion, phase, index, direction, cam, parts, joints, contacts, mask, palette):
     box = mask.convert("L").point(lambda v: 255 if v else 0).getbbox()
     lower = part_region(mask, LOWER_PARTS)
     far = far_sides(joints, cam)
@@ -440,6 +450,7 @@ def frame_meta(motion, phase, index, direction, cam, parts, joints, contacts, ma
         "root": [round(v, 2) for v in cam.project(joints["hip_c"])],
         "joints": {k: [round(c, 2) for c in cam.project(v)] for k, v in joints.items()},
         "contacts": contacts, "far_side": far, "near_side": {"r": "l", "l": "r"}.get(far),
+        "skin": list(hexrgb(palette.get("face") or DRESSED["face"])),
         "parts": {n: list(c) for n, c in PART_IDS.items()}, "lower_parts": LOWER_PARTS,
     }
 
@@ -471,6 +482,7 @@ def cmd_render(args):
                "figure_px": args.figure, "pitch": args.pitch, "heads": args.heads, "bulk": args.bulk,
                "styles": args.style.split(","), "stride_heights": round(stride, 4),
                "stride_px": round(stride * args.figure, 1), "directions": {}}
+    clipped = []
     for d in dirs:
         out = os.path.join(args.out, d)
         os.makedirs(out, exist_ok=True)
@@ -489,12 +501,20 @@ def cmd_render(args):
                 guide.save(path)
             mask.save(os.path.join(out, stem + ".mask.png"))
             with open(os.path.join(out, stem + ".json"), "w") as f:
-                json.dump(frame_meta(motion, phase, i, d, cam, parts, joints, contacts, mask), f, indent=1)
+                json.dump(frame_meta(motion, phase, i, d, cam, parts, joints, contacts, mask, palette), f, indent=1)
             names.append(stem)
+            box = mask.convert("L").point(lambda v: 255 if v else 0).getbbox()
+            if box and (box[0] <= 0 or box[1] <= 0 or box[2] >= cell[0] or box[3] >= cell[1]):
+                clipped.append(stem)
         summary["directions"][d] = names
         print(out)
+    summary["clipped"] = clipped
     with open(os.path.join(args.out, "guides.json"), "w") as f:
         json.dump(summary, f, indent=1)
+    if clipped:
+        log("hi-pose: WARNING: %d guide(s) reach the cell edge, so part of the figure leaves the cell (%s%s). "
+            "Use a smaller --figure or a larger --cell." % (len(clipped), ", ".join(clipped[:4]),
+                                                            " ..." if len(clipped) > 4 else ""))
     log("hi-pose: %s, %d frame(s) x %d direction(s), figure %dpx in %dx%d cells, stride %.0fpx per cycle"
         % (motion["name"], n, len(dirs), args.figure, cell[0], cell[1], summary["stride_px"]))
 

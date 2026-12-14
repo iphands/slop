@@ -1,8 +1,8 @@
 ---
 name: hands-image
-description: Generate game art with the local Qwen-Image-2.1 server (stable-diffusion.cpp sd-server at $HANDS_IMAGE_URL, default http://cosmo.lan:8710) — concept art, sketches and model sheets, character anchors, real sprite sheets (one character, many poses, sliced, aligned, packed with an atlas), seamless tiles, icon sets, UI art, backgrounds, and edits of existing images. Use when the user asks to make, draw, generate or fix game assets, sprites, sprite sheets, concept art, textures, tiles, icons or placeholder art. Verbs — probe, style, concept, sketch, character, sprites, tiles, icons, ui, scene, edit.
-argument-hint: "<probe|style|concept|sketch|character|sprites|tiles|icons|ui|scene|edit> [what to make]"
-allowed-tools: Bash(${CLAUDE_SKILL_DIR}/bin/hi-gen:*), Bash(${CLAUDE_SKILL_DIR}/bin/hi-post:*), Bash(${CLAUDE_SKILL_DIR}/bin/hi-selftest:*), Bash(ls:*), Bash(file:*), Bash(date:*)
+description: Generate game art with the local Qwen-Image-2.1 server (stable-diffusion.cpp sd-server at $HANDS_IMAGE_URL, default http://cosmo.lan:8710) — concept art, sketches and model sheets, character anchors, sprite sheets, animation frames (run, walk, idle, attacks in eight directions, drawn over rendered pose guides and scored against them), seamless tiles, icon sets, UI art, backgrounds, and edits of existing images. Use when the user asks to make, draw, generate, animate or fix game assets, sprites, sprite sheets, animations, concept art, textures, tiles, icons or placeholder art. Verbs — probe, style, concept, sketch, character, sprites, animate, tiles, icons, ui, scene, edit.
+argument-hint: "<probe|style|concept|sketch|character|sprites|animate|tiles|icons|ui|scene|edit> [what to make]"
+allowed-tools: Bash(${CLAUDE_SKILL_DIR}/bin/hi-gen:*), Bash(${CLAUDE_SKILL_DIR}/bin/hi-post:*), Bash(${CLAUDE_SKILL_DIR}/bin/hi-pose:*), Bash(${CLAUDE_SKILL_DIR}/bin/hi-anim:*), Bash(${CLAUDE_SKILL_DIR}/bin/hi-selftest:*), Bash(ls:*), Bash(file:*), Bash(date:*)
 ---
 
 # hands-image
@@ -12,13 +12,15 @@ allowed-tools: Bash(${CLAUDE_SKILL_DIR}/bin/hi-gen:*), Bash(${CLAUDE_SKILL_DIR}/
 **SKILL_DIR = `${CLAUDE_SKILL_DIR}`** — wherever another file of this skill says `$SKILL_DIR/…`,
 it means this literal path. Only this file is substituted.
 
-Two tools do the work. Run them by full path:
+Four tools do the work. Run them by full path:
 
 - `$SKILL_DIR/bin/hi-gen` — talks to the image server (`probe`, `gen`, `batch`, `regen`, `cancel`, `sizes`).
 - `$SKILL_DIR/bin/hi-post` — turns generations into assets (`info`, `alpha`, `trim`, `slice`,
-  `normalize`, `pack`, `pixelize`, `palette`, `contact`, `onion`, `anim`, `tile`, `mask`, `check`).
+  `normalize`, `pack`, `pixelize`, `palette`, `contact`, `onion`, `anim`, `tile`, `mask`, `score`, `check`).
+- `$SKILL_DIR/bin/hi-pose` — renders pose guides with ground truth for animation (`list`, `render`, `sheet`).
+- `$SKILL_DIR/bin/hi-anim` — runs an animation spec end to end: guides, generation, scoring, selection, packing.
 
-Both print `--help`. Neither needs anything beyond Python 3 (hi-post also Pillow).
+All print `--help`. None needs anything beyond Python 3 and Pillow (hi-gen: Python 3 only).
 
 ## Route
 
@@ -35,7 +37,8 @@ Both print `--help`. Neither needs anything beyond Python 3 (hi-post also Pillow
 | `concept` | concept art: environments, characters, props, key art | style |
 | `sketch` | line art, silhouettes, thumbnails, turnaround / model sheets | style (optional) |
 | `character` | one approved **anchor** image of a character + `CHARACTER.md` | style |
-| `sprites` | sliced, aligned, packed sprite sheet + atlas JSON + preview | character |
+| `sprites` | static sprite sheets and one-off poses: sliced, aligned, packed + atlas JSON | character |
+| `animate` | **anything that moves**: run, walk, idle, attacks, in up to eight directions — drawn over pose guides and scored against them | character |
 | `tiles` | seamless textures and tile sets | style |
 | `icons` | sets of item / ability icons with transparent backgrounds | style |
 | `ui` | panels, buttons, frames, logos and lettering | style |
@@ -93,6 +96,8 @@ assets/gen/<kind>/<slug>/final/   what the game loads: PNG, atlas JSON, preview
 | `$SKILL_DIR/guides/prompting.md` | before writing any prompt for this model |
 | `$SKILL_DIR/guides/consistency.md` | whenever the same character or style must recur |
 | `$SKILL_DIR/guides/qa.md` | every time you review a result |
+| `$SKILL_DIR/guides/animation.md` | before `animate`: key poses, frame counts, motion files |
+| `$SKILL_DIR/reference/research.md` | why animation is done with pose guides; what else exists |
 | `$SKILL_DIR/reference/model.md` | sizes, presets, settings |
 | `$SKILL_DIR/reference/calibration.md` | what is measured on this server, and what is not |
 | `$SKILL_DIR/reference/api.md` | only when hi-gen is not enough |

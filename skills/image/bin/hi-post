@@ -1116,7 +1116,7 @@ def cmd_score(args):
         raise Fail(2, "%d frame(s) but %d guide(s): they must correspond one to one"
                    % (len(files), len(guides)))
     anchor_sig = color_signature(load(args.anchor)) if args.anchor else None
-    rows, gens, sils, overlays = [], [], [], []
+    rows, gens, sils, overlays, sigs = [], [], [], [], []
     for path, meta in zip(files, guides):
         gen = load(path)
         cell = tuple(meta["cell"])
@@ -1148,7 +1148,28 @@ def cmd_score(args):
                 row["near_minus_far_lum"] = round(vals["near"] - vals["far"], 1)
         if anchor_sig:
             row["color_distance"] = signature_distance(color_signature(gen), anchor_sig)
+        # facing: a figure drawn from behind has the same silhouette as one drawn from the front,
+        # but no face. Compare how much skin colour the head area shows with what the guide shows.
+        skin = meta.get("skin")
+        dressed = meta["_mask"][:-len(".mask.png")] + ".dressed.png"
+        if skin and os.path.isfile(dressed):
+            head = region_of(part_mask, [meta["parts"][p] for p in ("head", "face", "hair") if p in meta["parts"]])
+            head = head.filter(ImageFilter.MaxFilter(25))
+            area = float(count(head) or 1)
+            def skin_share(rgb, region, tol):
+                near = color_distance(rgb, tuple(skin)).point(lambda v: 255 if v <= tol else 0)
+                return count(ImageChops.darker(near, region)) / area
+            expected = skin_share(Image.open(dressed).convert("RGB"), head, 40)
+            shown = skin_share(ImageChops.offset(gen.convert("RGB"), dx, dy), ImageChops.darker(head, ga_fit), 60)
+            row["face_expected"], row["face_shown"] = round(expected, 3), round(shown, 3)
+            if expected >= 0.15:
+                row["facing_ok"] = shown >= 0.4 * expected        # full face expected
+            elif expected >= 0.08:
+                row["facing_ok"] = shown >= 0.25 * expected       # a profile: less skin, more shading
+            elif expected < 0.02:
+                row["facing_ok"] = shown <= 0.10                  # the face should be hidden
         rows.append(row)
+        sigs.append(color_signature(gen))
         gens.append(ga)
         sils.append(sil)
         if args.overlay:
@@ -1156,6 +1177,18 @@ def cmd_score(args):
             view = flatten(gen, "#ececec").convert("RGB")
             view.paste((255, 0, 200), (0, 0), edge)
             overlays.append(view)
+    # consistency: each frame's colour make-up against the sheet's typical frame. A frame where a
+    # prop appears, vanishes or flips (a shield showing its other face) stands out.
+    if len(sigs) >= 3:
+        typical = [sorted(s[k] for s in sigs)[len(sigs) // 2] for k in range(64)]
+        total = sum(typical) or 1.0
+        typical = [v / total for v in typical]
+        for r, sig in zip(rows, sigs):
+            r["inconsistency"] = signature_distance(sig, typical)
+            r["signature"] = [round(v, 4) for v in sig]      # so frames can be compared across sheets
+        typical_out = [round(v, 4) for v in typical]
+    else:
+        typical_out = None
     # motion: how much each frame differs from the next, relative to how much the guides differ
     n = len(rows)
     pairs = range(n) if args.cycle else range(n - 1)
@@ -1169,7 +1202,10 @@ def cmd_score(args):
     summary = {"frames": n, "pose_iou": mean("pose_iou"), "lower_iou": mean("lower_iou"),
                "min_lower_iou": min(r["lower_iou"] for r in rows), "motion_ratio": mean("motion_ratio"),
                "min_motion_ratio": min([r["motion_ratio"] for r in rows if r.get("motion_ratio") is not None] or [0]),
-               "color_distance": mean("color_distance") if anchor_sig else None}
+               "color_distance": mean("color_distance") if anchor_sig else None,
+               "wrong_facing": sum(1 for r in rows if r.get("facing_ok") is False),
+               "max_inconsistency": max([r.get("inconsistency", 0.0) for r in rows] or [0.0]),
+               "typical_signature": typical_out}
     flags = []
     for r in rows:
         if args.min_lower is not None and r["lower_iou"] < args.min_lower:
@@ -1178,6 +1214,12 @@ def cmd_score(args):
             flags.append("%s: pose does not match the guide (pose_iou %.2f < %.2f)" % (r["file"], r["pose_iou"], args.min_pose))
         if args.min_motion is not None and r.get("motion_ratio") is not None and r["motion_ratio"] < args.min_motion:
             flags.append("%s: barely differs from the next frame (motion_ratio %.2f < %.2f)" % (r["file"], r["motion_ratio"], args.min_motion))
+        if args.max_inconsistency is not None and r.get("inconsistency", 0.0) > args.max_inconsistency:
+            flags.append("%s: differs from the rest of the sheet (%.2f > %.2f): a prop or colour changed"
+                         % (r["file"], r["inconsistency"], args.max_inconsistency))
+        if r.get("facing_ok") is False:
+            flags.append("%s: faces the wrong way (skin in the head area %.2f, the guide shows %.2f)"
+                         % (r["file"], r["face_shown"], r["face_expected"]))
         if args.max_color is not None and r.get("color_distance") is not None and r["color_distance"] > args.max_color:
             flags.append("%s: colours differ from the anchor (%.2f > %.2f)" % (r["file"], r["color_distance"], args.max_color))
     result = {"summary": summary, "frames": rows, "flags": flags}
@@ -1191,19 +1233,23 @@ def cmd_score(args):
             sheet.paste(v.resize((int(w * k), int(h * k)), LANCZOS), (i * int(w * k), 0))
         save(sheet, args.overlay, True)
     if args.json:
-        print(json.dumps(result, indent=1))
+        slim = {"summary": {k: v for k, v in summary.items() if k != "typical_signature"},
+                "frames": [{k: v for k, v in r.items() if k != "signature"} for r in rows], "flags": flags}
+        print(json.dumps(slim, indent=1))
     else:
-        print("%-24s %8s %9s %8s %7s %12s %8s %6s" % ("frame", "pose_iou", "lower_iou", "coverage", "motion",
-                                                     "motion_ratio", "near-far", "colour"))
+        print("%-24s %8s %9s %8s %7s %12s %8s %6s %6s" % ("frame", "pose_iou", "lower_iou", "coverage", "motion",
+                                                         "motion_ratio", "near-far", "colour", "facing"))
         for r in rows:
             f = lambda k, fmt: (fmt % r[k]) if r.get(k) is not None else "-"
-            print("%-24s %8.3f %9.3f %8.2f %7s %12s %8s %6s" % (
+            print("%-24s %8.3f %9.3f %8.2f %7s %12s %8s %6s %6s" % (
                 r["file"][:24], r["pose_iou"], r["lower_iou"], r["coverage"], f("motion", "%.3f"),
-                f("motion_ratio", "%.2f"), f("near_minus_far_lum", "%+.0f"), f("color_distance", "%.2f")))
+                f("motion_ratio", "%.2f"), f("near_minus_far_lum", "%+.0f"), f("color_distance", "%.2f"),
+                {True: "ok", False: "WRONG", None: "-"}[r.get("facing_ok")]))
         print("mean: pose_iou %.3f  lower_iou %.3f (min %.3f)  motion_ratio %.2f (min %.2f)%s" % (
             summary["pose_iou"], summary["lower_iou"], summary["min_lower_iou"], summary["motion_ratio"],
             summary["min_motion_ratio"],
-            "  colour %.2f" % summary["color_distance"] if anchor_sig else ""))
+            ("  colour %.2f" % summary["color_distance"] if anchor_sig else "")
+            + "  wrong facing %d" % summary["wrong_facing"]))
         if flags:
             print("flags: %d" % len(flags))
             for fl in flags:
@@ -1465,6 +1511,8 @@ def build_parser():
     s.add_argument("--min-lower", type=float, dest="min_lower")
     s.add_argument("--min-motion", type=float, dest="min_motion")
     s.add_argument("--max-color", type=float, dest="max_color")
+    s.add_argument("--max-inconsistency", type=float, dest="max_inconsistency",
+                   help="colour difference from the sheet's typical frame (props flipping or vanishing)")
     s.add_argument("--overlay", help="write a sheet of the frames with the guide outline on top")
     s.add_argument("--json-out", dest="json_out", help="write the scorecard here")
     s.add_argument("--json", action="store_true")

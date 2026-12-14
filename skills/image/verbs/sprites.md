@@ -1,4 +1,9 @@
-# sprites — a real sprite sheet: one character, many poses
+# sprites — a sprite sheet of one character in several poses
+
+> **For anything that moves — run, walk, idle, attacks, eight directions — use
+> `verbs/animate.md` instead.** Poses described in words come out as near-copies with legs that
+> do not alternate (F3, F23). This file is for static sheets: a set of distinct poses, portraits,
+> a turnaround, where exact motion does not matter.
 
 `hi-gen` / `hi-post` below mean `$SKILL_DIR/bin/hi-gen` / `$SKILL_DIR/bin/hi-post`.
 Read `$SKILL_DIR/guides/prompting.md` and `$SKILL_DIR/guides/consistency.md` first.

@@ -117,6 +117,38 @@ One seed, one direction: single observations.
 | F29 | Frame-to-frame silhouette change alone does not separate real motion from alignment jitter: the old side-view run scored 0.33, the old back-view run (visibly near-copies) 0.10, the new guided run 0.44. Use the guide-relative numbers |
 | F30 | The pure-Pillow guide renderer covered all eight directions and any camera pitch, so the Blender renderer in the plan was **not built** (spike 0.1 not run beyond confirming Blender starts headless) |
 
+### The whole run sheet (same day): five directions, `hi-anim`, two passes 0.60 → 0.70
+
+Three candidates per direction (six for the side view), ≈45 s per candidate. Scores of the chosen
+sheet; "accepted" uses pose ≥ 0.50, legs ≥ 0.40, motion ≥ 0.55, facing, inconsistency ≤ 0.14.
+
+| Direction | Seed | Pose | Legs mean (min) | Frames accepted | Seen |
+|---|---|---|---|---|---|
+| front (s) | 82 | 0.71 | 0.67 (0.61) | 7 of 8 (one near-copy frame) | faces the viewer; leg change is small at camera pitch 0 |
+| front-diagonal (se) | 82 | 0.71 | 0.61 (0.46) | 8 of 8 | clear cycle |
+| side (e) | 85 | 0.64 | 0.54 (0.39) | 7 of 8 | clear leg cycle; **shield and sword change place between frames** |
+| back-diagonal (ne) | 84 | 0.67 | 0.61 (0.52) | 8 of 8 | back view, legs alternate |
+| back (n) | 83 | 0.78 | 0.75 (0.66) | 8 of 8 | back view; small leg change at pitch 0 |
+
+38 of 40 frames accepted. In the Godot demo the run plays at the atlas speed (stride 164 px per
+cycle at 150 px standing height → 247 px/s); judged from a recorded clip's frames, not watched.
+
+| # | Finding |
+|---|---|
+| F31 | **A silhouette cannot tell front from back.** For the front view 2 of 3 candidates were drawn from behind, and they scored *higher* on pose and legs than the correct one |
+| F32 | Comparing chest/cape/face region colours with the guide did **not** separate them (correct 0.26, wrong 0.28 and 0.18): the short cape leaves the back tunic-coloured. Measuring **skin colour in the head area** did: guide 0.18, correct 0.16, wrong 0.00 and 0.05; back views 0.02–0.05 against a guide of 0.00 |
+| F33 | The facing check gave false alarms on profiles (2 of 8 side-view frames) at a 0.4× threshold; profiles now use 0.25× |
+| F34 | **Held props are the weak point.** In the side view the shield shows in front in some frames and behind in others, and the sword changes side; none of six candidates was clean. The colour-consistency number catches the large flips (0.17 against ≤ 0.08 on steady sheets) but not all of them |
+| F35 | A frame borrowed from another candidate must be checked against the sheet it goes into: two borrowed frames that passed against their own sheet were a visibly different drawing in the base sheet |
+| F36 | Until the part mask was drawn with the guide's outline, a guide scored only 0.84–0.88 against itself; the rows of the first table above were measured with that smaller mask and read slightly low |
+| F37 | Front and back runs at camera pitch 0 change little from frame to frame (legs hide each other); a pitched camera would separate the feet but the standing figures would have to be redrawn at that pitch. Not tried |
+
+**Planned but not built:** the Blender renderer (F30), the local VLM judge and its accuracy test,
+the reference-editing strategy (server has no vision projector), upper/lower body layers with
+mirrored half-cycles, `hi-bench`, and command-line `mirror` / `despeckle` / `normalize --root`
+(those three exist only inside `hi-anim`). Walk, idle and slash guides render but no frames have
+been generated from them.
+
 ## Not measured
 
 Reference editing and everything built on it (anchor → poses, turnaround from an anchor) ·

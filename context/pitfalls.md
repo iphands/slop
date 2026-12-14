@@ -1415,3 +1415,24 @@ first — the backend line in their log was the whole answer. Reproduce X11 with
 - glass: `examples/window/src/gpu.rs` (`acquire`, `after_present`), `examples/window/src/platform.rs`
   (`choose`); `context/wgpu.md`, `context/pitfalls.md`; commits c97c218, 4f2116e — 2026-12-17
 
+# AI sprite animation: poses in words, results accepted by eye
+Asked an image model (Qwen-Image-2.1) for a run cycle by describing each frame ("right leg forward,
+left leg back…"). It returned near-copies with legs that did not alternate; the back view was
+four copies of one pose. Alignment then made it worse: each frame was planted on its own feet and
+centred on its own centre of mass, which removed the body's rise and fall and added sideways
+jitter. Nothing measured a frame before it shipped — stills looked plausible, motion did not.
+A second trap appeared once pose guides existed: a silhouette-overlap score happily accepted a
+front-view run drawn **from behind** (2 of 3 candidates, and they scored higher), and a
+"compare chest and cape colours" check failed to separate them (right 0.26, wrong 0.18) because a
+short cape leaves the back as tunic-coloured as the front.
+
+Avoid: give pose as a picture the harness renders itself (a mannequin in the character's colours),
+repaint it by masked image-to-image in two gentle passes, and score every frame against the guide
+it came from — the harness knows the intended pose, so no pose detector is needed. Keep frames
+registered to the guide instead of re-centring them. Score what a silhouette cannot see with a
+check that measures the actual difference (skin colour in the head area for facing), and validate
+each new check on known right and wrong examples before trusting it. Generate several candidates
+and select by score, but never paste a frame from one candidate into another's sheet without
+checking it matches that sheet. Small held props (sword, shield) still flip between frames.
+## Sources
+- skills/image: `bin/hi-pose`, `bin/hi-anim`, `bin/hi-post` (cmd_score), `reference/calibration.md` (F23–F37), `reference/research.md` — 2026-12-13

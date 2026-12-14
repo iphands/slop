@@ -13,7 +13,9 @@ Finding numbers (Fn) refer to `../reference/calibration.md`.
 | A new image conditioned on a **reference image** (`--ref`) | expected yes — it is what the model is built for | documented; **not measured here** (needs the vision projector) |
 | The same seed at another size | no — a different picture | measured, F6 |
 
-So there are exactly three mechanisms. Use them in this order of preference.
+So there are exactly three mechanisms. Use them in this order of preference. For animation
+there is a fourth, built on the second: `verbs/animate.md` keeps the approved standing figure
+in every canvas and repaints rendered pose guides beside it (F24).
 
 ## 1. One sheet (works today)
 

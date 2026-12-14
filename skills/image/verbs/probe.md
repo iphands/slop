@@ -10,7 +10,21 @@ hi-gen probe            # identity, model, limits, defaults, features — instan
 hi-gen probe --deep     # plus two real 512px generations (~5 s): transparency? reference editing?
 ```
 
-Run `--deep` before `character`, `sprites` or `edit`, because those choose their method from it.
+Run `--deep` before `character`, `sprites`, `animate` or `edit`, because those choose their
+method from it.
+
+## What each verb needs
+
+| Needs | Used by | Without it |
+|---|---|---|
+| text-to-image, transparency | everything | stop |
+| image-to-image and masks (`init_image`, `mask_image`) | `animate`, `edit`, repairs | `animate` cannot run |
+| reference editing (`deep: reference editing = yes`) | optional everywhere | pasted-figure and pose-guide methods are used instead (F19, F24) |
+| Pillow | `hi-post`, `hi-pose`, `hi-anim` | only `hi-gen` works |
+
+`animate` was calibrated on the Turbo weights: two passes at strength 0.6 then 0.7. On other
+weights re-run the sweep in `$SKILL_DIR/reference/calibration.md` ("Animation harness") before
+trusting those numbers.
 
 ## Reading the output
 

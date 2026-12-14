@@ -6,7 +6,7 @@ Part 2 runs bin/hi-post on synthetic images with known answers (needs Pillow).
 Part 3 checks the skill's own files (frontmatter, verbs listed in SKILL.md exist, paths resolve).
 
 Prints one line per check and `OK` at the end; exits 1 on the first failure.
-    hi-selftest [gen] [post] [files]      (default: all three)
+    hi-selftest [gen] [post] [pose] [anim] [files]      (default: all)
 """
 import base64
 import http.server
@@ -145,12 +145,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_json(404, {"error": {"message": "not found"}})
 
 
-def test_gen():
+def start_fake():
     fake = Fake()
     Handler.fake = fake
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    url = "http://127.0.0.1:%d" % srv.server_address[1]
+    return fake, srv, "http://127.0.0.1:%d" % srv.server_address[1]
+
+
+def test_gen():
+    fake, srv, url = start_fake()
     g = lambda *a, **k: run("hi-gen", "--url", url, *a, **k)
 
     with tempfile.TemporaryDirectory(prefix="hi-selftest-") as tmp:
@@ -608,6 +612,166 @@ def test_post():
            "info: native alpha detection and content box")
 
 
+# ---------------------------------------------------------------- hi-pose, score, hi-anim
+
+def test_pose():
+    from PIL import Image
+    pose = lambda *a: run("hi-pose", *a)
+    post = lambda *a: run("hi-post", *a)
+    with tempfile.TemporaryDirectory(prefix="hi-selftest-") as tmp:
+        j = lambda *parts: os.path.join(tmp, *parts)
+        code, out, err = pose("list")
+        listed = [line.split()[0] for line in out.splitlines() if line.strip()]
+        ok(code == 0 and {"run", "walk", "idle", "slash"} <= set(listed), "pose: run, walk, idle and slash are listed", out[:80])
+        code, out, err = pose("render", "--motion", "slash", "--dirs", "e", "--out", j("sl"), "--figure", 150, "--cell", "256x256")
+        s0 = json.load(open(j("sl", "e", "slash_e_00.json")))
+        s5 = json.load(open(j("sl", "e", "slash_e_05.json")))
+        ok(code == 0 and json.load(open(j("sl", "guides.json")))["frames"] == 6 and s0["phase"] == 0 and s5["phase"] == 1
+           and abs(s0["joints"]["hand_r"][1] - s5["joints"]["hand_r"][1]) < 12
+           and json.load(open(j("sl", "e", "slash_e_01.json")))["joints"]["hand_r"][1] < s0["joints"]["hand_r"][1] - 20,
+           "pose: a one-shot motion runs from its first key to its last (arm raised at the wind-up)")
+        code, out, err = pose("render", "--motion", "slash", "--dirs", "e", "--out", j("sl2"), "--figure", 230, "--cell", "256x256")
+        ok(code == 0 and "leaves the cell" in err, "pose: a guide that leaves its cell is reported", err[-200:])
+        code, out, err = pose("render", "--motion", "run", "--dirs", "e,w,s", "--out", j("g"), "--figure", 200,
+                              "--cell", "256x256", "--style", "dressed,coded")
+        summary = json.load(open(j("g", "guides.json"))) if code == 0 else {}
+        ok(code == 0 and summary["frames"] == 8 and len(summary["directions"]["e"]) == 8 and summary["stride_px"] > 50,
+           "pose: 8 run frames per direction, stride reported", err[-200:])
+        meta = lambda d, i: json.load(open(j("g", d, "run_%s_%02d.json" % (d, i))))
+        m0, m3, m4 = meta("e", 0), meta("e", 3), meta("e", 4)
+        ok(Image.open(j("g", "e", "run_e_00.dressed.png")).size == (256, 256)
+           and Image.open(j("g", "e", "run_e_00.coded.png")).mode == "RGBA", "pose: guide images in each style, cell-sized")
+        ok(m0["contacts"] == {"r": True, "l": False} and m4["contacts"] == {"r": False, "l": True}
+           and m3["contacts"] == {"r": False, "l": False}, "pose: contacts alternate, with a flight frame between",
+           "%s %s %s" % (m0["contacts"], m3["contacts"], m4["contacts"]))
+        ok(m0["joints"]["toe_r"][0] > m0["joints"]["toe_l"][0] + 20 and m4["joints"]["toe_l"][0] > m4["joints"]["toe_r"][0] + 20,
+           "pose: facing right, the right foot leads at frame 0 and the left at frame 4")
+        ok(abs(m0["lower_bbox"][3] - m0["baseline_y"]) <= 3 and m3["baseline_y"] - m3["lower_bbox"][3] >= 4,
+           "pose: stance frames stand on the baseline, the flight frame is off the ground",
+           "%s %s %s" % (m0["lower_bbox"], m3["lower_bbox"], m0["baseline_y"]))
+        ok(m0["far_side"] == "l" and meta("w", 0)["far_side"] == "r" and meta("s", 0)["far_side"] is not None,
+           "pose: the far body side depends on the direction")
+        ok(abs(meta("w", 0)["joints"]["toe_r"][0] - (256 - m0["joints"]["toe_r"][0])) < 1.0,
+           "pose: west is the mirror image of east")
+        mask = Image.open(j("g", "e", "run_e_00.mask.png")).convert("RGB")
+        allowed = {tuple(c) for c in m0["parts"].values()} | {(0, 0, 0)}
+        ok({c for _n, c in mask.getcolors(maxcolors=4096)} <= allowed, "pose: the part mask holds only flat part colours")
+        code, out, err = pose("render", "--motion", "run", "--dirs", "e", "--out", j("g"), "--figure", 200, "--cell", "256x256")
+        ok(code == 6, "pose: refuses to overwrite guides without --force")
+        code, out, err = pose("render", "--motion", "run", "--dirs", "x", "--out", j("g2"))
+        ok(code == 2, "pose: an unknown direction is a usage error")
+        code, out, err = pose("render", "--motion", "nope", "--dirs", "e", "--out", j("g2"))
+        ok(code == 2, "pose: an unknown motion is a usage error")
+        code, out, err = pose("sheet", j("g"), "-o", j("sheet.png"), "--style", "coded", "--scale", 0.5)
+        ok(code == 0 and Image.open(j("sheet.png")).size == (8 * 128, 3 * 128), "pose: contact sheet of the guides")
+
+        # --- score: the guides themselves are a perfect generation
+        g = lambda i: j("g", "e", "run_e_%02d.dressed.png" % i)
+        perfect = [g(i) for i in range(8)]
+        code, out, err = post("score", *perfect, "--guides", j("g", "e"), "--json", "--min-pose", 0.9, "--min-lower", 0.9,
+                              "--min-motion", 0.8, "--strict", "--overlay", j("ov.png"), "--json-out", j("card.json"))
+        res = json.loads(out) if code == 0 else {}
+        ok(code == 0 and res["summary"]["pose_iou"] > 0.95 and res["summary"]["lower_iou"] > 0.95
+           and 0.95 < res["summary"]["motion_ratio"] < 1.05 and not res["flags"],
+           "score: frames identical to their guides score ~1 and pass --strict", err[-300:] + out[-200:])
+        ok(Image.open(j("ov.png")).size[1] > 0 and json.load(open(j("card.json")))["summary"]["frames"] == 8,
+           "score: overlay sheet and scorecard written")
+        shifted = [g((i + 2) % 8) for i in range(8)]            # a quarter-cycle out of step
+        code, out, err = post("score", *shifted, "--guides", j("g", "e"), "--json", "--min-lower", 0.6, "--strict")
+        res = json.loads(out)
+        ok(code == 1 and res["summary"]["lower_iou"] < 0.6 and any("legs do not match" in f for f in res["flags"]),
+           "score: frames a quarter-cycle out of step fail the leg check", str(res["summary"]))
+        copies = [g(0)] * 8
+        code, out, err = post("score", *copies, "--guides", j("g", "e"), "--json", "--min-motion", 0.5, "--strict")
+        res = json.loads(out)
+        ok(code == 1 and res["summary"]["motion_ratio"] == 0 and any("barely differs" in f for f in res["flags"]),
+           "score: eight copies of one frame fail the motion check", str(res["summary"]))
+        code, out, err = post("score", *perfect[:5], "--guides", j("g", "e"))
+        ok(code == 2 and "one to one" in err, "score: frame and guide counts must match")
+        Image.open(g(0)).resize((128, 128)).save(j("small.png"))
+        code, out, err = post("score", *([j("small.png")] * 8), "--guides", j("g", "e"))
+        ok(code == 2 and "before trimming" in err, "score: resized frames are refused")
+        far_dark = json.loads(run("hi-post", "score", *perfect, "--guides", j("g", "e"), "--json")[1])
+        ok(all(f.get("near_minus_far_lum", 1) > 0 for f in far_dark["frames"]), "score: the near leg reads lighter than the far leg")
+
+
+def test_anim():
+    from PIL import Image
+    fake, srv, url = start_fake()
+    env = dict(ENV, HANDS_IMAGE_URL=url)
+
+    def anim(*args):
+        p = subprocess.run([sys.executable, os.path.join(BIN, "hi-anim")] + [str(a) for a in args],
+                           capture_output=True, text=True, env=env, timeout=300)
+        return p.returncode, p.stdout, p.stderr
+
+    with tempfile.TemporaryDirectory(prefix="hi-selftest-") as tmp:
+        j = lambda *parts: os.path.join(tmp, *parts)
+        anchor = Image.new("RGBA", (60, 200), (0, 0, 0, 0))
+        from PIL import ImageDraw
+        ImageDraw.Draw(anchor).rectangle([10, 0, 49, 199], fill=(200, 60, 40, 255))
+        anchor.save(j("anchor.png"))
+        spec = {"name": "hero", "out": "out", "description": "a test hero", "style": "Flat test style.",
+                "anchors": {"e": "anchor.png"}, "mirror": {"w": "e"}, "cell": 256, "figure": 200, "margin": 16,
+                "frames_per_row": 4, "passes": [0.6, 0.7], "candidates": 2, "seed": 5,
+                "motions": [{"motion": "run", "frames": 8, "fps": 12, "words": "four frames of a run cycle"}],
+                "accept": {"pose_iou": 0.8, "lower_iou": 0.8, "motion_ratio": 0.7}, "output": {"height": 100, "pad": 2}}
+        json.dump(spec, open(j("ANIMATION.json"), "w"))
+        code, out, err = anim("guides", j("ANIMATION.json"))
+        canvas = j("out", "work", "run", "e", "canvas.png")
+        ok(code == 0 and Image.open(canvas).size == (1280, 512) and Image.open(j("out", "work", "run", "e", "mask.png")).getpixel((640, 100)) == 255
+           and Image.open(j("out", "work", "run", "e", "mask.png")).getpixel((128, 120)) == 0,
+           "anim: canvas of anchor + guide cells, anchors kept out of the mask", err[-300:])
+        prompt = open(j("out", "work", "run", "e", "prompt.txt")).read()
+        ok("a test hero" in prompt and "drawn 10 times in 2 rows of 5" in prompt and "side view, facing right" in prompt
+           and prompt.rstrip().endswith("Flat test style."), "anim: prompt built from description, layout, view and style")
+
+        fake.png = open(canvas, "rb").read()            # the server "draws" exactly the guides
+        code, out, err = anim("run", j("ANIMATION.json"))
+        ok(code == 0 and "accepted 8 of 8 frames" in out, "anim: a perfect generation is accepted", (out + err)[-400:])
+        ok(len(fake.submitted) == 4 and [b["seed"] for b in fake.submitted] == [5, 5, 6, 6]
+           and [b["strength"] for b in fake.submitted] == [0.6, 0.7, 0.6, 0.7]
+           and all("init_image" in b and "mask_image" in b for b in fake.submitted),
+           "anim: two passes for each of two candidates, masked image-to-image")
+        atlas = json.load(open(j("out", "final", "hero.json")))
+        ok(sorted(atlas["animations"]) == ["run_e", "run_w"] and atlas["animations"]["run_e"]["frames"] == list(range(8))
+           and atlas["animations"]["run_w"]["mirrored_from"] == "e" and atlas["animations"]["run_e"]["stride_px"] > 20
+           and atlas["animations"]["run_e"]["speed_px_per_s"] > 20 and atlas["standing_height"] == 100,
+           "anim: atlas has both directions, the mirror note, stride and a no-slide speed", str(atlas["animations"].get("run_e")))
+        sheet = Image.open(j("out", "final", "hero.png"))
+        cw, ch = atlas["cell"]["w"], atlas["cell"]["h"]
+        e0 = sheet.crop((atlas["frames"][0]["x"], atlas["frames"][0]["y"], atlas["frames"][0]["x"] + cw, atlas["frames"][0]["y"] + ch))
+        w0 = sheet.crop((atlas["frames"][8]["x"], atlas["frames"][8]["y"], atlas["frames"][8]["x"] + cw, atlas["frames"][8]["y"] + ch))
+        from PIL import ImageOps
+        ok(ImageOps.mirror(e0).tobytes() == w0.tobytes(), "anim: the west frames are mirrored east frames")
+        boxes = []
+        for f in atlas["frames"][:8]:
+            cell = sheet.crop((f["x"], f["y"], f["x"] + cw, f["y"] + ch)).getchannel("A").point(lambda v: 255 if v > 64 else 0)
+            boxes.append(cell.getbbox())
+        ok(abs(max(b[3] for b in boxes) - atlas["baseline_y"]) <= 2 and min(b[3] for b in boxes) <= max(b[3] for b in boxes) - 3,
+           "anim: stance frames stand on the atlas baseline and flight frames stay above it",
+           "%s baseline %s" % ([b[3] for b in boxes], atlas["baseline_y"]))
+        n = len(fake.submitted)
+        code, out, err = anim("run", j("ANIMATION.json"))
+        ok(code == 0 and len(fake.submitted) == n, "anim: a second run reuses finished generations")
+        code, out, err = anim("report", j("ANIMATION.json"))
+        ok(code == 0 and sum(1 for line in out.splitlines() if line.rstrip().endswith(" ok")) == 8
+           and "FAILED" not in out, "anim: report lists every frame's scores", out[-200:])
+
+        spec["out"] = "out2"
+        json.dump(spec, open(j("ANIMATION.json"), "w"))
+        blank = Image.new("RGBA", (1280, 512), (0, 0, 0, 0))
+        blank.save(j("blank.png"))
+        fake.png = open(j("blank.png"), "rb").read()
+        code, out, err = anim("run", j("ANIMATION.json"), "--candidates", 1)
+        ok(code == 1 and "accepted 0 of 8 frames" in out, "anim: an empty generation fails acceptance and says so", (out + err)[-300:])
+        spec["anchors"] = {"e": "missing.png"}
+        json.dump(spec, open(j("ANIMATION.json"), "w"))
+        code, out, err = anim("run", j("ANIMATION.json"))
+        ok(code == 2 and "anchor" in err, "anim: a missing anchor is a usage error")
+    srv.shutdown()
+
+
 # ---------------------------------------------------------------- skill files
 
 def test_files():
@@ -634,7 +798,7 @@ def test_files():
                 if not os.path.exists(os.path.join(SKILL, ref.rstrip("."))):
                     missing.append("%s -> %s" % (name, ref))
     ok(not missing, "files: every $SKILL_DIR/ path in the docs exists", "; ".join(missing))
-    for tool in ("hi-gen", "hi-post", "hi-selftest"):
+    for tool in ("hi-gen", "hi-post", "hi-pose", "hi-anim", "hi-selftest"):
         ok(os.access(os.path.join(BIN, tool), os.X_OK), "files: bin/%s is executable" % tool)
     ok(re.match(r"^\d+\.\d+\.\d+\n$", open(os.path.join(SKILL, "VERSION")).read()) is not None,
        "files: VERSION is x.y.z")
@@ -645,8 +809,8 @@ def test_files():
 
 
 def main():
-    parts = sys.argv[1:] or ["gen", "post", "files"]
-    table = {"gen": test_gen, "post": test_post, "files": test_files}
+    parts = sys.argv[1:] or ["gen", "post", "pose", "anim", "files"]
+    table = {"gen": test_gen, "post": test_post, "pose": test_pose, "anim": test_anim, "files": test_files}
     for part in parts:
         if part not in table:
             print(__doc__)

@@ -1,0 +1,523 @@
+#!/usr/bin/env python3
+"""hi-anim — animation frames from pose guides: one spec in, a scored sprite sheet out.
+
+  hi-anim run SPEC.json [--only run:e,run:s] [--candidates N] [--dry-run] [--no-pack]
+  hi-anim guides SPEC.json            render the guides and canvases only, to look at
+  hi-anim report SPEC.json            print the scorecards of a finished run
+
+For every motion and direction in the spec:
+  1. hi-pose renders pose guides (image, part mask, joints) to the character's proportions;
+  2. a canvas is built: the approved standing figure at the start of each row, guides in the
+     other cells; everything but the standing figures is masked;
+  3. hi-gen redraws the masked cells over the guides, in passes of rising strength, for
+     several seeds (candidates);
+  4. hi-post score measures every candidate frame against its guide;
+  5. the best candidate sheet is taken, and frames that miss the acceptance values are
+     replaced from other candidates when one passes; what still fails is reported, not hidden;
+  6. frames stay registered to the guide (no per-frame re-centring), are scaled together,
+     mirrored for the opposite directions, and packed with an atlas that carries the stride.
+
+Needs bin/hi-pose, bin/hi-gen, bin/hi-post next to it. Resumable: finished generations are kept.
+Exit: 0 ok · 1 some frames failed acceptance · 2 usage · other: the failing tool's code
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import math
+import os
+import subprocess
+import sys
+
+try:
+    from PIL import Image, ImageDraw, ImageOps
+except ImportError:
+    sys.stderr.write("hi-anim needs Pillow (python3 -m pip install Pillow)\n")
+    sys.exit(2)
+
+BIN = os.path.dirname(os.path.abspath(__file__))
+VIEW_WORDS = {
+    "e": "side view, facing right",
+    "se": "three-quarter front view, turned toward the right",
+    "s": "front view, facing straight toward the viewer",
+    "ne": "seen from behind in three-quarter back view, turned away toward the right, the back of the "
+          "character toward the viewer and the face turned away",
+    "n": "seen from directly behind, the back of the character toward the viewer and the face hidden",
+    "w": "side view, facing left",
+    "sw": "three-quarter front view, turned toward the left",
+    "nw": "seen from behind in three-quarter back view, turned away toward the left",
+}
+DEFAULTS = {
+    "cell": 512, "figure": 400, "margin": 24, "frames_per_row": 4, "passes": [0.6, 0.7],
+    "candidates": 3, "seed": 82, "guide_style": "dressed", "camera": {"pitch": 0},
+    "body": {"heads": 5.0, "bulk": 1.0},
+    "accept": {"pose_iou": 0.50, "lower_iou": 0.40, "motion_ratio": 0.55, "inconsistency": 0.14},
+    "output": {"height": 150, "pad": 4},
+    "mirror": {},
+}
+
+
+class Fail(Exception):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def load_tool(name):
+    """Import a sibling tool (no .py suffix) as a module, to reuse its functions."""
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), os.path.join(BIN, name))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def tool(name, *args, capture=False, ok_codes=(0,)):
+    cmd = [sys.executable, os.path.join(BIN, name)] + [str(a) for a in args]
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    p = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    if p.returncode not in ok_codes:
+        raise Fail(p.returncode or 1, "%s %s failed (%d): %s" % (name, args[0], p.returncode,
+                                                                 (p.stderr or p.stdout).strip()[-600:]))
+    return p.stdout if capture else p
+
+
+def load_spec(path):
+    try:
+        with open(path) as f:
+            spec = json.load(f)
+    except (OSError, ValueError) as e:
+        raise Fail(2, "cannot read spec %s: %s" % (path, e))
+    for key, value in DEFAULTS.items():
+        if isinstance(value, dict):
+            spec[key] = dict(value, **(spec.get(key) or {}))
+        else:
+            spec.setdefault(key, value)
+    for key in ("name", "out", "description", "style", "anchors", "motions"):
+        if not spec.get(key):
+            raise Fail(2, "spec needs %r" % key)
+    base = os.path.dirname(os.path.abspath(path))
+    rel = lambda p: p if os.path.isabs(p) else os.path.normpath(os.path.join(base, p))
+    spec["out"] = rel(spec["out"])
+    spec["anchors"] = {d: rel(p) for d, p in spec["anchors"].items()}
+    for d, p in spec["anchors"].items():
+        if not os.path.isfile(p):
+            raise Fail(2, "anchor for direction %s not found: %s" % (d, p))
+    for d, src in spec["mirror"].items():
+        if src not in spec["anchors"]:
+            raise Fail(2, "mirror %s <- %s: %s is not a generated direction" % (d, src, src))
+    return spec
+
+
+def jobs(spec, only):
+    wanted = None
+    if only:
+        wanted = {tuple(x.split(":")) for x in only.split(",")}
+    out = []
+    for m in spec["motions"]:
+        for d in spec["anchors"]:
+            if wanted is None or (m["motion"], d) in wanted:
+                out.append((m, d))
+    if not out:
+        raise Fail(2, "nothing selected by --only %s" % only)
+    return out
+
+
+def paths(spec, motion, direction):
+    w = os.path.join(spec["out"], "work", motion["motion"], direction)
+    return {"work": w, "guides": os.path.join(spec["out"], "work", motion["motion"], "guides"),
+            "gdir": os.path.join(spec["out"], "work", motion["motion"], "guides", direction),
+            "canvas": os.path.join(w, "canvas.png"), "mask": os.path.join(w, "mask.png"),
+            "prompt": os.path.join(w, "prompt.txt"), "raw": os.path.join(spec["out"], "raw"),
+            "frames": os.path.join(w, "frames"), "selection": os.path.join(w, "selection.json")}
+
+
+# ---------------------------------------------------------------- guides, canvas, prompt
+
+def render_guides(spec, motion):
+    gdir = os.path.join(spec["out"], "work", motion["motion"], "guides")
+    pal = os.path.join(gdir, "palette.json")
+    os.makedirs(gdir, exist_ok=True)
+    with open(pal, "w") as f:
+        json.dump(spec["body"].get("palette") or {}, f)
+    args = ["render", "--motion", motion.get("file") or motion["motion"], "--dirs", ",".join(spec["anchors"]),
+            "--out", gdir, "--frames", motion.get("frames", 8), "--pitch", spec["camera"]["pitch"],
+            "--figure", motion.get("figure", spec["figure"]), "--cell", "%dx%d" % (spec["cell"], spec["cell"]),
+            "--margin", spec["margin"], "--heads", spec["body"]["heads"], "--bulk", spec["body"]["bulk"],
+            "--style", spec["guide_style"], "--palette", pal, "--force"]
+    if spec["body"].get("no_props"):
+        args.append("--no-props")
+    tool("hi-pose", *args)
+    with open(os.path.join(gdir, "guides.json")) as f:
+        return json.load(f)
+
+
+def layout(spec, n):
+    per = spec["frames_per_row"]
+    rows = int(math.ceil(n / float(per)))
+    c = spec["cell"]
+    w = (per + 1) * c
+    w += (-w) % 32
+    return per, rows, c, (w, rows * c)
+
+
+def build_canvas(spec, motion, direction, summary, P, hp):
+    """Canvas: the standing anchor at the start of each row, then the guides. Mask: all but the anchors."""
+    n = summary["frames"]
+    per, rows, c, size = layout(spec, n)
+    anchor = Image.open(spec["anchors"][direction]).convert("RGBA")
+    box = hp.content_box(anchor, 16)
+    anchor = anchor.crop(box)
+    h = summary["figure_px"]              # the anchor stands as tall as the guide figure
+    a = hp.resize_rgba(anchor, (max(1, round(anchor.size[0] * h / float(anchor.size[1]))), h))
+    canvas = Image.new("RGBA", size, (0, 0, 0, 0))
+    mask = Image.new("L", size, 255)
+    for row in range(rows):
+        x, y = (c - a.size[0]) // 2, row * c + c - spec["margin"] - h
+        canvas.alpha_composite(a, (x, y))
+        ImageDraw.Draw(mask).rectangle([x - 14, y - 14, x + a.size[0] + 14, y + h + 14], fill=0)
+    for i, stem in enumerate(summary["directions"][direction]):
+        g = Image.open(os.path.join(P["gdir"], "%s.%s.png" % (stem, spec["guide_style"]))).convert("RGBA")
+        canvas.alpha_composite(g, ((i % per + 1) * c, (i // per) * c))
+    os.makedirs(P["work"], exist_ok=True)
+    canvas.save(P["canvas"])
+    mask.save(P["mask"])
+    view = (spec.get("view_words") or {}).get(direction) or VIEW_WORDS[direction]
+    words = motion.get("words") or ("frames of %s" % motion["motion"])
+    count = rows * (per + 1)
+    prompt = (
+        "A sprite sheet of one game character, %s, drawn %d times in %d row%s of %d, exactly %d figures in each row, "
+        "every figure %s. Each row starts with the character standing still, followed by %s. %s "
+        "Identical character, identical size and colors in every figure, full body from head to feet. "
+        "Wide empty gaps between all figures, nothing touching. No ground, no floor line, no shadows, "
+        "no motion lines, no effects, no text, no numbers. %s"
+        % (spec["description"].strip(), count, rows, "" if rows == 1 else "s", per + 1, per + 1, view, words,
+           (motion.get("items") or spec.get("items") or "").strip(), spec["style"].strip()))
+    with open(P["prompt"], "w") as f:
+        f.write(prompt)
+    return size
+
+
+# ---------------------------------------------------------------- generate, score, select
+
+def generate(spec, motion, direction, P, size, seed, dry):
+    """Passes of rising strength, each starting from the previous result. -> final raw image path"""
+    init = P["canvas"]
+    final = None
+    for k, strength in enumerate(spec["passes"], 1):
+        name = "%s_%s_p%d" % (motion["motion"], direction, k)
+        out = os.path.join(P["raw"], "%s_%d.png" % (name, seed))
+        if not os.path.exists(out):
+            args = ["gen", "--init", init, "--mask", P["mask"], "--strength", strength, "--alpha",
+                    "--size", "%dx%d" % size, "--prompt-file", P["prompt"], "--seed", seed,
+                    "--out", P["raw"], "--name", name, "--quiet"]
+            if dry:
+                log("would run: hi-gen " + " ".join(str(a) for a in args))
+                return None
+            tool("hi-gen", *args)
+        init = final = out
+    return final
+
+
+def cut_cells(spec, n, raw, out_dir, hp):
+    per, rows, c, _size = layout(spec, n)
+    clean = os.path.join(out_dir, "sheet.png")
+    os.makedirs(out_dir, exist_ok=True)
+    tool("hi-post", "alpha", raw, "-o", clean, "--force")
+    sheet = Image.open(clean).convert("RGBA")
+    files = []
+    for i in range(n):
+        x, y = (i % per + 1) * c, (i // per) * c
+        f = os.path.join(out_dir, "f_%02d.png" % i)
+        sheet.crop((x, y, x + c, y + c)).save(f)
+        files.append(f)
+    return files
+
+
+def score(spec, motion, direction, P, cand_dir, files):
+    card = os.path.join(cand_dir, "scorecard.json")
+    args = ["score"] + files + ["--guides", P["gdir"], "--motion", motion["motion"], "--anchor",
+                                spec["anchors"][direction], "--json-out", card,
+                                "--overlay", os.path.join(cand_dir, "overlay.png"), "--json"]
+    if not motion.get("loop", True):
+        args.append("--no-cycle")
+    tool("hi-post", *args)
+    with open(card) as f:
+        return json.load(f)
+
+
+def passes(frame, accept):
+    if frame["pose_iou"] < accept["pose_iou"] or frame["lower_iou"] < accept["lower_iou"]:
+        return False
+    if frame.get("facing_ok") is False:
+        return False                      # right silhouette, drawn facing the wrong way
+    if frame.get("inconsistency", 0.0) > accept.get("inconsistency", 1.0):
+        return False                      # a prop or colour differs from the rest of its sheet
+    ratio = frame.get("motion_ratio")
+    return ratio is None or ratio >= accept["motion_ratio"]
+
+
+def select(spec, cards):
+    """The sheet with the fewest failing frames (then the best leg overlap); its failing frames
+    are replaced from other candidates that pass. -> (base seed, [{frame, seed, replaced, ok, …}])"""
+    accept = spec["accept"]
+    fails = lambda s: sum(1 for fr in cards[s]["frames"] if not passes(fr, accept))
+    order = sorted(cards, key=lambda s: (fails(s), -cards[s]["summary"]["lower_iou"]))
+    base = order[0]
+    typical = cards[base]["summary"].get("typical_signature")
+
+    def fits_base(frame):
+        """A frame from another sheet must look like the sheet it is pasted into."""
+        sig = frame.get("signature")
+        if not typical or not sig:
+            return True
+        return (1.0 - sum(min(a, b) for a, b in zip(sig, typical))) <= accept.get("inconsistency", 1.0)
+
+    chosen = []
+    for i, fr in enumerate(cards[base]["frames"]):
+        pick, src = fr, base
+        if not passes(fr, accept):
+            alts = [(cards[s]["frames"][i]["lower_iou"], s) for s in order[1:]
+                    if passes(cards[s]["frames"][i], accept) and fits_base(cards[s]["frames"][i])]
+            if alts:
+                _v, src = max(alts)
+                pick = cards[src]["frames"][i]
+        chosen.append({"frame": i, "seed": src, "replaced": src != base, "ok": passes(pick, accept),
+                       "pose_iou": pick["pose_iou"], "lower_iou": pick["lower_iou"],
+                       "motion_ratio": pick.get("motion_ratio"), "facing_ok": pick.get("facing_ok"),
+                       "inconsistency": pick.get("inconsistency"),
+                       "shift": pick["shift"],
+                       "color_distance": pick.get("color_distance")})
+    return base, chosen
+
+
+def run_job(spec, motion, direction, summary, hp, dry, n_cand):
+    P = paths(spec, motion, direction)
+    size = build_canvas(spec, motion, direction, summary, P, hp)
+    n = summary["frames"]
+    cards = {}
+    seeds = [spec["seed"] + k for k in range(n_cand)]
+    last = "%s_%s_p%d_" % (motion["motion"], direction, len(spec["passes"]))
+    if os.path.isdir(P["raw"]):          # candidates finished by an earlier, larger run still count
+        for name in sorted(os.listdir(P["raw"])):
+            if name.startswith(last) and name.endswith(".png"):
+                extra = int(name[len(last):-4])
+                if extra not in seeds:
+                    seeds.append(extra)
+    for seed in seeds:
+        raw = generate(spec, motion, direction, P, size, seed, dry)
+        if raw is None:
+            continue
+        cand = os.path.join(P["work"], "cand_%d" % seed)
+        files = cut_cells(spec, n, raw, cand, hp)
+        cards[seed] = score(spec, motion, direction, P, cand, files)
+        s = cards[seed]["summary"]
+        log("  %s:%s seed %d  pose %.2f  legs %.2f (min %.2f)  motion %.2f (min %.2f)  wrong facing %s  colour %s"
+            % (motion["motion"], direction, seed, s["pose_iou"], s["lower_iou"], s["min_lower_iou"],
+               s["motion_ratio"], s["min_motion_ratio"], s.get("wrong_facing"), s["color_distance"]))
+    if not cards:
+        return None
+    base, chosen = select(spec, cards)
+    os.makedirs(P["frames"], exist_ok=True)
+    for c in chosen:
+        src = os.path.join(P["work"], "cand_%d" % c["seed"], "f_%02d.png" % c["frame"])
+        im = Image.open(src).convert("RGBA")
+        dx, dy = c["shift"]
+        if dx or dy:                         # put the figure where its guide is
+            moved = Image.new("RGBA", im.size, (0, 0, 0, 0))
+            moved.paste(im, (dx, dy))
+            im = moved
+        im.save(os.path.join(P["frames"], "f_%02d.png" % c["frame"]))
+    result = {"motion": motion["motion"], "direction": direction, "base_seed": base, "frames": chosen,
+              "failed": [c["frame"] for c in chosen if not c["ok"]],
+              "replaced": [c["frame"] for c in chosen if c["replaced"]],
+              "candidates": {str(s): cards[s]["summary"] for s in cards}}
+    with open(P["selection"], "w") as f:
+        json.dump(result, f, indent=1)
+    return result
+
+
+# ---------------------------------------------------------------- assemble
+
+def assemble(spec, results, summaries, hp):
+    """Scale all frames together, keep them registered to the guides, mirror, pack, write the atlas."""
+    c, margin = spec["cell"], spec["margin"]
+    scale_of = {m: spec["output"]["height"] / float(summaries[m]["figure_px"]) for m in summaries}
+    pad = spec["output"]["pad"]
+    # one crop window for the whole sheet, symmetric about the guide's centre line
+    left = right = top = 0
+    loaded = []
+    for (motion, direction), res in results.items():
+        P = paths(spec, {"motion": motion}, direction)
+        for fr in res["frames"]:
+            im = hp_despeckle(Image.open(os.path.join(P["frames"], "f_%02d.png" % fr["frame"])).convert("RGBA"), hp)
+            box = hp.content_box(im, 16)
+            k = scale_of[motion]
+            if box:                       # extents in output pixels, about the guide's centre and baseline
+                left = max(left, (c / 2.0 - box[0]) * k)
+                right = max(right, (box[2] - c / 2.0) * k)
+                top = max(top, ((c - margin) - box[1]) * k)
+            loaded.append((motion, direction, fr["frame"], im))
+    half = int(math.ceil(max(left, right)))
+    cell_w = 2 * half + 2 * pad
+    cell_h = int(math.ceil(top)) + 2 * pad
+    cell_w += cell_w % 2
+    cell_h += cell_h % 2
+    frames_dir = os.path.join(spec["out"], "work", "frames")
+    os.makedirs(frames_dir, exist_ok=True)
+    for f in os.listdir(frames_dir):
+        os.remove(os.path.join(frames_dir, f))
+    order = [d for d in ["s", "se", "e", "ne", "n", "nw", "w", "sw"]
+             if d in spec["anchors"] or d in spec["mirror"]]
+    by = {}
+    for motion, direction, i, im in loaded:
+        k = scale_of[motion]
+        small = hp.resize_rgba(im, (max(1, round(c * k)), max(1, round(c * k))))
+        cell = Image.new("RGBA", (cell_w, cell_h), (0, 0, 0, 0))
+        # the guide's centre line goes to the cell centre, its ground line to the cell baseline
+        cell.paste(small, (round(cell_w / 2.0 - c * k / 2.0), round(cell_h - pad - (c - margin) * k)))
+        by[(motion, direction, i)] = cell
+    tags, index = [], 0
+    atlas_extra = {}
+    for m in spec["motions"]:
+        name = m["motion"]
+        n = summaries[name]["frames"]
+        for d in order:
+            src = d if d in spec["anchors"] else spec["mirror"][d]
+            if (name, src, 0) not in by:
+                continue
+            for i in range(n):
+                im = by[(name, src, i)]
+                if src != d:
+                    im = ImageOps.mirror(im)
+                im.save(os.path.join(frames_dir, "%04d_%s_%s_%d.png" % (index + i, name, d, i)))
+            fps = m.get("fps") or summaries[name].get("fps", 10)
+            tag = "%s_%s:%d-%d:%s" % (name, d, index, index + n - 1, fps)
+            tags += ["--tag", tag + ("" if m.get("loop", True) else ":once")]
+            stride = summaries[name].get("stride_px", 0) * scale_of[name]
+            atlas_extra["%s_%s" % (name, d)] = {
+                "stride_px": round(stride, 1), "mirrored_from": None if src == d else src,
+                "speed_px_per_s": round(stride * fps / float(n), 1) if stride else None}
+            index += n
+    final = os.path.join(spec["out"], "final")
+    sheet = os.path.join(final, spec["name"] + ".png")
+    cols = max(summaries[m["motion"]]["frames"] for m in spec["motions"])
+    tool("hi-post", "pack", frames_dir, "-o", sheet, "--cols", cols, "--padding", 2, "--force", *tags)
+    atlas_path = os.path.join(final, spec["name"] + ".json")
+    with open(atlas_path) as f:
+        atlas = json.load(f)
+    for name, extra in atlas_extra.items():
+        atlas["animations"][name].update(extra)
+    atlas["baseline_y"] = cell_h - pad
+    atlas["standing_height"] = spec["output"]["height"]
+    with open(atlas_path, "w") as f:
+        json.dump(atlas, f, indent=2)
+    return sheet, atlas_path, (cell_w, cell_h), frames_dir
+
+
+def hp_despeckle(im, hp, keep=0.03):
+    """Drop detached specks smaller than 3% of the main figure (stray marks near the anchors)."""
+    small, _f = hp.reduced(hp.solid(im.getchannel("A"), 16))
+    labels, comps = hp.components(small)
+    if len(comps) < 2:
+        return im
+    big = max(c["area"] for c in comps)
+    good = {c["label"] for c in comps if c["area"] >= keep * big}
+    if len(good) == len(comps):
+        return im
+    from PIL import ImageChops, ImageFilter
+    m = Image.frombytes("L", small.size, bytes(255 if v in good else 0 for v in labels))
+    m = m.filter(ImageFilter.MaxFilter(3)).resize(im.size, Image.Resampling.NEAREST)
+    out = im.copy()
+    out.putalpha(ImageChops.multiply(im.getchannel("A"), m))
+    return out
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_guides(spec, args, hp):
+    for m in spec["motions"]:
+        summary = render_guides(spec, m)
+        for d in spec["anchors"]:
+            build_canvas(spec, m, d, summary, paths(spec, m, d), hp)
+            print(paths(spec, m, d)["canvas"])
+
+
+def cmd_run(spec, args, hp):
+    todo = jobs(spec, args.only)
+    summaries = {}
+    for m in spec["motions"]:
+        if any(j[0] is m for j in todo):
+            summaries[m["motion"]] = render_guides(spec, m)
+    n_cand = args.candidates or spec["candidates"]
+    results = {}
+    for m, d in todo:
+        log("%s:%s" % (m["motion"], d))
+        res = run_job(spec, m, d, summaries[m["motion"]], hp, args.dry_run, n_cand)
+        if res:
+            results[(m["motion"], d)] = res
+    if args.dry_run or not results:
+        return 0
+    failed = sum(len(r["failed"]) for r in results.values())
+    total = sum(len(r["frames"]) for r in results.values())
+    for (motion, d), r in sorted(results.items()):
+        legs = [f["lower_iou"] for f in r["frames"]]
+        print("%-8s %-3s seed %s  legs mean %.2f min %.2f  replaced %s  failed %s"
+              % (motion, d, r["base_seed"], sum(legs) / len(legs), min(legs), r["replaced"] or "-",
+                 r["failed"] or "-"))
+    if not args.no_pack and not args.only:
+        sheet, atlas, cell, frames_dir = assemble(spec, results, summaries, hp)
+        print("sheet:  %s\natlas:  %s\ncell:   %dx%d\nframes: %s" % (sheet, atlas, cell[0], cell[1], frames_dir))
+    print("accepted %d of %d frames%s" % (total - failed, total,
+                                          "" if not failed else "  (%d below the acceptance values)" % failed))
+    return 1 if failed else 0
+
+
+def cmd_report(spec, args, hp):
+    for m in spec["motions"]:
+        for d in spec["anchors"]:
+            sel = paths(spec, m, d)["selection"]
+            if not os.path.isfile(sel):
+                print("%s:%s  not run" % (m["motion"], d))
+                continue
+            with open(sel) as f:
+                r = json.load(f)
+            for fr in r["frames"]:
+                print("%s:%s f%02d seed %s%s  pose %.2f legs %.2f motion %s facing %s  %s" % (
+                    m["motion"], d, fr["frame"], fr["seed"], "*" if fr["replaced"] else " ",
+                    fr["pose_iou"], fr["lower_iou"], fr["motion_ratio"],
+                    {True: "ok", False: "WRONG", None: "-"}[fr.get("facing_ok")],
+                    "ok" if fr["ok"] else "FAILED"))
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="hi-anim", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for name in ("run", "guides", "report"):
+        s = sub.add_parser(name)
+        s.add_argument("spec")
+        if name == "run":
+            s.add_argument("--only", help="motion:direction pairs, e.g. run:e,run:s (no packing)")
+            s.add_argument("--candidates", type=int)
+            s.add_argument("--dry-run", action="store_true", dest="dry_run")
+            s.add_argument("--no-pack", action="store_true", dest="no_pack")
+    args = p.parse_args(argv)
+    try:
+        spec = load_spec(args.spec)
+        hp = load_tool("hi-post")
+        return {"run": cmd_run, "guides": cmd_guides, "report": cmd_report}[args.cmd](spec, args, hp) or 0
+    except Fail as e:
+        log("hi-anim: " + str(e))
+        return e.code
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

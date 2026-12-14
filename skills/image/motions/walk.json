@@ -1,0 +1,20 @@
+{
+  "name": "walk",
+  "about": "Walk cycle. Phase 0 = right heel strikes ahead of the body. One foot is always down.",
+  "cycle": true,
+  "symmetric_half": true,
+  "default_frames": 8,
+  "fps": 10,
+  "key_poses": ["contact R", "down", "passing", "up", "contact L", "down", "passing", "up"],
+  "limb": {
+    "hip":    [[0, 25], [0.125, 15], [0.25, 0], [0.375, -15], [0.5, -22], [0.625, -12], [0.75, 10], [0.875, 24]],
+    "knee":   [[0, 5], [0.125, 14], [0.25, 6], [0.375, 4], [0.5, 28], [0.625, 58], [0.75, 48], [0.875, 18]],
+    "foot":   [[0, -18], [0.125, 0], [0.25, 0], [0.375, 12], [0.5, 35], [0.625, 20], [0.75, 5], [0.875, -10]],
+    "sh":     [[0, -20], [0.5, 20]],
+    "el":     [[0, 25], [0.5, 35]],
+    "sh_abd": [[0, 7]]
+  },
+  "root": {"lean": [[0, 4]], "twist": [[0, -6], [0.5, 6]], "flight": [[0, 0.0]]},
+  "props": {"sword_pitch": [[0, 55]]},
+  "stance": [0.0, 0.6]
+}

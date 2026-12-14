@@ -1,0 +1,37 @@
+{
+  "name": "hero",
+  "out": "assets/gen/sprites/hero",
+  "description": "PASTE THE DESCRIPTION BLOCK FROM CHARACTER.md",
+  "style": "PASTE THE STYLE CLAUSE FROM STYLE.md",
+  "items": "In every frame the sword is in the right hand and the shield is on the left arm.",
+  "anchors": {
+    "s": "assets/gen/characters/hero/final/stand_s.png",
+    "se": "assets/gen/characters/hero/final/stand_se.png",
+    "e": "assets/gen/characters/hero/final/stand_e.png",
+    "ne": "assets/gen/characters/hero/final/stand_ne.png",
+    "n": "assets/gen/characters/hero/final/stand_n.png"
+  },
+  "mirror": {"w": "e", "sw": "se", "nw": "ne"},
+  "body": {
+    "heads": 5.3,
+    "bulk": 1.05,
+    "palette": {"cape": "#9c2f1e", "torso": "#e6d5ae", "leg_r_u": "#a98953", "leg_l_u": "#a98953",
+                "leg_r_l": "#a98953", "leg_l_l": "#a98953", "boot": "#5b3a25", "face": "#d9a273",
+                "head": "#3a2a22", "hair": "#3a2a22"}
+  },
+  "camera": {"pitch": 0},
+  "cell": 512,
+  "figure": 400,
+  "frames_per_row": 4,
+  "passes": [0.6, 0.7],
+  "candidates": 3,
+  "seed": 82,
+  "accept": {"pose_iou": 0.5, "lower_iou": 0.4, "motion_ratio": 0.55, "inconsistency": 0.14},
+  "motions": [
+    {"motion": "run", "frames": 8, "fps": 12, "loop": true, "words": "four frames of a run cycle"},
+    {"motion": "idle", "frames": 4, "fps": 4, "loop": true, "words": "four frames of standing and breathing"},
+    {"motion": "slash", "frames": 6, "fps": 12, "loop": false, "figure": 300,
+     "words": "frames of one overhead sword cut: wind-up, cut, follow-through"}
+  ],
+  "output": {"height": 150, "pad": 4}
+}
