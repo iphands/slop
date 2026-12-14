@@ -14,6 +14,7 @@
   anim      FRAMES -o OUT.gif            animated preview for a human (gif / apng / webp)
   tile      IN                           hard-seam check, 2x2 preview, offset + seam mask for repair
   mask      IN -o MASK.png               inpaint mask from boxes, ellipses or sliced frames
+  score     FRAMES --guides DIR          pose, leg and motion match against hi-pose guides
   check     FRAMES                       numbers for QA: height drift, baseline, colour, residue
 
 FRAMES / FILES are image files or a directory (its *.png, natural order).
@@ -1048,6 +1049,169 @@ def cmd_mask(args):
     print(args.output)
 
 
+# ---------------------------------------------------------------- score (against pose guides)
+
+def count(mask):
+    return mask.histogram()[255]
+
+
+def iou(a, b):
+    union = count(ImageChops.lighter(a, b))
+    return count(ImageChops.darker(a, b)) / float(union) if union else 1.0
+
+
+def best_fit(gen, guide, search, step=4):
+    """Best overlap of two binary masks over small shifts of the generated one.
+    -> (iou, dx, dy). Shifts absorb a few pixels of drift; they do not excuse a wrong pose."""
+    best = (iou(gen, guide), 0, 0)
+    if search <= 0:
+        return best
+    for dy in range(-search, search + 1, step):
+        for dx in range(-search, search + 1, step):
+            if dx == 0 and dy == 0:
+                continue
+            v = iou(ImageChops.offset(gen, dx, dy), guide)
+            if v > best[0]:
+                best = (v, dx, dy)
+    return best
+
+
+def region_of(mask_rgb, colors):
+    """Binary mask of the pixels of a part mask that show any of the given flat colours."""
+    out = Image.new("L", mask_rgb.size, 0)
+    for c in colors:
+        r, g, b = ImageChops.difference(mask_rgb, Image.new("RGB", mask_rgb.size, tuple(c))).split()
+        same = ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v == 0 else 0)
+        out = ImageChops.lighter(out, same)
+    return out
+
+
+def below(mask, y):
+    out = mask.copy()
+    ImageDraw.Draw(out).rectangle([0, 0, out.size[0], max(0, int(y))], fill=0)
+    return out
+
+
+def load_guides(directory, motion=None):
+    metas = []
+    for name in sorted(os.listdir(directory), key=natural_key):
+        if not name.endswith(".json") or name in ("guides.json", "slices.json", "frames.json"):
+            continue
+        with open(os.path.join(directory, name)) as f:
+            meta = json.load(f)
+        if "joints" not in meta or (motion and meta.get("motion") != motion):
+            continue
+        meta["_mask"] = os.path.join(directory, name[:-5] + ".mask.png")
+        metas.append(meta)
+    if not metas:
+        raise Fail(2, "no guide frames (hi-pose .json + .mask.png) in %s" % directory)
+    return sorted(metas, key=lambda m: m["frame"])
+
+
+def cmd_score(args):
+    """Compare generated frames with the pose guides they were made from."""
+    files = expand(args.frames)
+    guides = load_guides(args.guides, args.motion)
+    if len(files) != len(guides):
+        raise Fail(2, "%d frame(s) but %d guide(s): they must correspond one to one"
+                   % (len(files), len(guides)))
+    anchor_sig = color_signature(load(args.anchor)) if args.anchor else None
+    rows, gens, sils, overlays = [], [], [], []
+    for path, meta in zip(files, guides):
+        gen = load(path)
+        cell = tuple(meta["cell"])
+        if gen.size != cell:
+            raise Fail(2, "%s is %dx%d but its guide cell is %dx%d: score frames before trimming "
+                          "or resizing them" % (path, gen.size[0], gen.size[1], cell[0], cell[1]))
+        part_mask = Image.open(meta["_mask"]).convert("RGB")
+        sil = part_mask.convert("L").point(lambda v: 255 if v else 0)
+        # everything any part colour covers (a dark part colour must still count)
+        sil = ImageChops.lighter(sil, region_of(part_mask, meta["parts"].values()))
+        ga = solid(gen.getchannel("A"), args.thr)
+        full, dx, dy = best_fit(ga, sil, args.search)
+        ga_fit = ImageChops.offset(ga, dx, dy) if (dx or dy) else ga
+        hip_y = meta["root"][1]
+        lower = iou(below(ga_fit, hip_y), below(sil, hip_y))
+        row = {"file": os.path.basename(path), "frame": meta["frame"], "pose_iou": round(full, 3),
+               "lower_iou": round(lower, 3), "shift": [dx, dy],
+               "coverage": round(count(ga) / float(count(sil) or 1), 2)}
+        # near leg should be the lighter one when the guide shaded the far leg
+        near, far = meta.get("near_side"), meta.get("far_side")
+        if near and far:
+            lum = ImageChops.offset(gen.convert("L"), dx, dy)
+            vals = {}
+            for tag, side in (("near", near), ("far", far)):
+                reg = ImageChops.darker(region_of(part_mask, [meta["parts"]["leg_%s_u" % side],
+                                                              meta["parts"]["leg_%s_l" % side]]), ga_fit)
+                vals[tag] = ImageStat.Stat(lum, reg).mean[0] if count(reg) > 40 else None
+            if vals["near"] is not None and vals["far"] is not None:
+                row["near_minus_far_lum"] = round(vals["near"] - vals["far"], 1)
+        if anchor_sig:
+            row["color_distance"] = signature_distance(color_signature(gen), anchor_sig)
+        rows.append(row)
+        gens.append(ga)
+        sils.append(sil)
+        if args.overlay:
+            edge = sil.filter(ImageFilter.FIND_EDGES).filter(ImageFilter.MaxFilter(3))
+            view = flatten(gen, "#ececec").convert("RGB")
+            view.paste((255, 0, 200), (0, 0), edge)
+            overlays.append(view)
+    # motion: how much each frame differs from the next, relative to how much the guides differ
+    n = len(rows)
+    pairs = range(n) if args.cycle else range(n - 1)
+    for i in pairs:
+        j = (i + 1) % n
+        g_gen, g_guide = 1.0 - iou(gens[i], gens[j]), 1.0 - iou(sils[i], sils[j])
+        rows[i]["motion"] = round(g_gen, 3)
+        rows[i]["motion_ratio"] = round(g_gen / g_guide, 2) if g_guide > 0.02 else None
+    mean = lambda key: round(sum(r[key] for r in rows if r.get(key) is not None)
+                             / float(max(1, sum(1 for r in rows if r.get(key) is not None))), 3)
+    summary = {"frames": n, "pose_iou": mean("pose_iou"), "lower_iou": mean("lower_iou"),
+               "min_lower_iou": min(r["lower_iou"] for r in rows), "motion_ratio": mean("motion_ratio"),
+               "min_motion_ratio": min([r["motion_ratio"] for r in rows if r.get("motion_ratio") is not None] or [0]),
+               "color_distance": mean("color_distance") if anchor_sig else None}
+    flags = []
+    for r in rows:
+        if args.min_lower is not None and r["lower_iou"] < args.min_lower:
+            flags.append("%s: legs do not match the guide (lower_iou %.2f < %.2f)" % (r["file"], r["lower_iou"], args.min_lower))
+        if args.min_pose is not None and r["pose_iou"] < args.min_pose:
+            flags.append("%s: pose does not match the guide (pose_iou %.2f < %.2f)" % (r["file"], r["pose_iou"], args.min_pose))
+        if args.min_motion is not None and r.get("motion_ratio") is not None and r["motion_ratio"] < args.min_motion:
+            flags.append("%s: barely differs from the next frame (motion_ratio %.2f < %.2f)" % (r["file"], r["motion_ratio"], args.min_motion))
+        if args.max_color is not None and r.get("color_distance") is not None and r["color_distance"] > args.max_color:
+            flags.append("%s: colours differ from the anchor (%.2f > %.2f)" % (r["file"], r["color_distance"], args.max_color))
+    result = {"summary": summary, "frames": rows, "flags": flags}
+    if args.json_out:
+        write_text(json.dumps(result, indent=1) + "\n", args.json_out, True)
+    if args.overlay:
+        w, h = overlays[0].size
+        k = min(1.0, 1800.0 / (w * n))
+        sheet = Image.new("RGB", (int(w * k) * n, int(h * k)), (40, 40, 40))
+        for i, v in enumerate(overlays):
+            sheet.paste(v.resize((int(w * k), int(h * k)), LANCZOS), (i * int(w * k), 0))
+        save(sheet, args.overlay, True)
+    if args.json:
+        print(json.dumps(result, indent=1))
+    else:
+        print("%-24s %8s %9s %8s %7s %12s %8s %6s" % ("frame", "pose_iou", "lower_iou", "coverage", "motion",
+                                                     "motion_ratio", "near-far", "colour"))
+        for r in rows:
+            f = lambda k, fmt: (fmt % r[k]) if r.get(k) is not None else "-"
+            print("%-24s %8.3f %9.3f %8.2f %7s %12s %8s %6s" % (
+                r["file"][:24], r["pose_iou"], r["lower_iou"], r["coverage"], f("motion", "%.3f"),
+                f("motion_ratio", "%.2f"), f("near_minus_far_lum", "%+.0f"), f("color_distance", "%.2f")))
+        print("mean: pose_iou %.3f  lower_iou %.3f (min %.3f)  motion_ratio %.2f (min %.2f)%s" % (
+            summary["pose_iou"], summary["lower_iou"], summary["min_lower_iou"], summary["motion_ratio"],
+            summary["min_motion_ratio"],
+            "  colour %.2f" % summary["color_distance"] if anchor_sig else ""))
+        if flags:
+            print("flags: %d" % len(flags))
+            for fl in flags:
+                print("  - " + fl)
+    if args.strict and flags:
+        raise Fail(1, "%d flag(s)" % len(flags))
+
+
 # ---------------------------------------------------------------- check
 
 def color_signature(im, thr=127):
@@ -1288,6 +1452,23 @@ def build_parser():
     s.add_argument("--grow", type=int, default=0, help="enlarge every shape by N px")
     s.add_argument("--feather", type=float, default=0, help="soften the mask edge by N px")
     s.add_argument("--invert", action="store_true", help="repaint everything except the shapes")
+
+    s = add("score", cmd_score, "compare frames with the pose guides they were generated from")
+    s.add_argument("frames", nargs="+", help="generated frames, one per guide, uncropped cells")
+    s.add_argument("--guides", required=True, help="a hi-pose direction directory")
+    s.add_argument("--motion", help="only guides of this motion")
+    s.add_argument("--anchor", help="approved character image for the colour comparison")
+    s.add_argument("--search", type=int, default=16, help="px of drift to forgive when fitting")
+    s.add_argument("--thr", type=int, default=64)
+    s.add_argument("--no-cycle", dest="cycle", action="store_false", help="do not compare last to first")
+    s.add_argument("--min-pose", type=float, dest="min_pose")
+    s.add_argument("--min-lower", type=float, dest="min_lower")
+    s.add_argument("--min-motion", type=float, dest="min_motion")
+    s.add_argument("--max-color", type=float, dest="max_color")
+    s.add_argument("--overlay", help="write a sheet of the frames with the guide outline on top")
+    s.add_argument("--json-out", dest="json_out", help="write the scorecard here")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--strict", action="store_true", help="exit 1 when anything is flagged")
 
     s = add("check", cmd_check, "QA numbers for a set of frames")
     s.add_argument("frames", nargs="+")

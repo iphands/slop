@@ -89,6 +89,34 @@ the numbers as single observations, not benchmarks.
 | F22 | Rows that nearly touch vertically (a raised sword under the feet above) merge at any merge gap above 0; `slice --merge-gap 0 --min-area 0.15` separated every sheet of this layout | 8 sheets |
 | F23 | Run cycles drawn this way have little pose variation between frames (the back view least); the four frames are closer to one pose than to a cycle | courier, all directions, stills only |
 
+## Animation harness — pose guides and scoring (2026-12-13, Turbo weights)
+
+Setup: `hi-pose` run cycle, side view, 8 frames, 400 px figure in 512 px cells; canvas of two rows,
+each a kept standing courier followed by four guide cells (the F20 layout, 2560×1024); masked
+image-to-image over the guide cells, seed 82; scored with `hi-post score` against the guides.
+One seed, one direction: single observations.
+
+| Run | Pose overlap | Leg overlap (min) | Motion vs guide (min) | Colour distance from anchor | Seen |
+|---|---|---|---|---|---|
+| dressed guide, strength 0.60 | 0.78 | 0.66 (0.54) | 1.04 (0.92) | 0.31 | pose exact; still looks like the mannequin |
+| dressed, 0.65 and 0.70 | 0.68 | 0.58 (0.48) | 1.06 (0.84) | 0.30 | **identical to each other** |
+| dressed, 0.75 | 0.60 | 0.46 (0.40) | 0.80 (0.43) | 0.18 | the courier; poses follow loosely, two near-copy frames |
+| dressed, 0.90 | 0.26 | 0.21 (0.04) | — | 0.08 | guides ignored, 6–7 figures per row |
+| grey mannequin guide, 0.75 | 0.60 | 0.45 (0.40) | 0.83 (0.50) | 0.21 | like dressed 0.75; at 0.60 it stays washed out |
+| **two passes: 0.60, then 0.70 over that result** | 0.68 | 0.56 (0.43) | 1.07 (0.90) | 0.20 | the courier, tracking the guide outline; legs alternate |
+| two passes: 0.60, then 0.60 | 0.73 | 0.61 (0.49) | 1.08 (0.90) | 0.24 | pose tighter, look slightly less finished, cape oversized |
+| three passes of 0.60 | 0.70 | 0.59 (0.48) | 1.11 (0.91) | 0.21 | darker, more saturated; no gain |
+
+| # | Finding |
+|---|---|
+| F24 | **Spike 0.2 is a go.** Image-to-image over a rendered pose guide makes the model draw the guide's pose in the character's look. This needs no reference editing |
+| F25 | One pass trades pose against look; **two gentle passes get both** (0.60, then 0.70 starting from the first result) |
+| F26 | On the 8-step Turbo weights strength has only about eight distinct levels: 0.65 and 0.70 gave byte-for-byte the same scores. Sweep in steps of 0.125 |
+| F27 | Above ~0.85 the guides are ignored and the row layout breaks |
+| F28 | The guide's shapes leak into the result: an oversized cape blob gave an oversized cape, a large head ball a large head. Guides must match the character's proportions |
+| F29 | Frame-to-frame silhouette change alone does not separate real motion from alignment jitter: the old side-view run scored 0.33, the old back-view run (visibly near-copies) 0.10, the new guided run 0.44. Use the guide-relative numbers |
+| F30 | The pure-Pillow guide renderer covered all eight directions and any camera pitch, so the Blender renderer in the plan was **not built** (spike 0.1 not run beyond confirming Blender starts headless) |
+
 ## Not measured
 
 Reference editing and everything built on it (anchor → poses, turnaround from an anchor) ·

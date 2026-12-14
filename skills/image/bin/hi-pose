@@ -1,0 +1,569 @@
+#!/usr/bin/env python3
+"""hi-pose — pose guides with ground truth, for animation frames. Python 3 + Pillow.
+
+A keyframed humanoid (motions/*.json) is posed, turned to any of eight facing directions,
+projected through an orthographic camera at any pitch, and drawn as a mannequin. Because the
+harness draws the guide, it also knows where every joint and body part is: each frame comes
+with a part mask and a JSON of joint positions, contacts and bounds for scoring results against.
+
+  hi-pose list                                   motions available
+  hi-pose render --motion run --dirs e,s,n --out DIR [--frames 8] [--pitch 0] [--figure 400]
+                 [--cell 512x512] [--heads 5] [--bulk 1.0] [--style dressed|mannequin|coded]
+                 [--palette FILE.json] [--no-props]
+  hi-pose sheet DIR -o SHEET.png [--style dressed]      contact sheet of rendered guides
+
+Directions: e se s sw w nw n ne. E faces screen-right, S faces the camera, N faces away.
+Pitch: 0 = camera level with the character (side-on); 30-45 = looking down (3/4 top-down).
+
+Exit: 0 ok · 2 usage · 6 would overwrite
+"""
+import argparse
+import json
+import math
+import os
+import sys
+
+try:
+    from PIL import Image, ImageChops, ImageDraw
+except ImportError:
+    sys.stderr.write("hi-pose needs Pillow (python3 -m pip install Pillow)\n")
+    sys.exit(2)
+
+SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MOTION_DIR = os.path.join(SKILL_DIR, "motions")
+DIRS = ["e", "se", "s", "sw", "w", "nw", "n", "ne"]
+# yaw of the character's forward vector in the world (x = screen right, y = away from camera)
+YAW = {"e": 0.0, "se": -45.0, "s": -90.0, "sw": -135.0, "w": 180.0, "nw": 135.0, "n": 90.0, "ne": 45.0}
+
+# Flat colours of the part mask. Scoring reads these; never anti-aliased.
+PART_IDS = {
+    "head": (255, 0, 0), "face": (255, 128, 0), "hair": (128, 0, 0), "torso": (0, 255, 0),
+    "cape": (0, 128, 0), "pelvis": (128, 255, 0),
+    "arm_r_u": (0, 0, 255), "arm_r_l": (0, 128, 255), "arm_l_u": (128, 0, 255), "arm_l_l": (255, 0, 255),
+    "leg_r_u": (255, 255, 0), "leg_r_l": (255, 200, 0), "foot_r": (200, 160, 0),
+    "leg_l_u": (0, 255, 255), "leg_l_l": (0, 200, 200), "foot_l": (0, 140, 140),
+    "sword": (160, 160, 160), "shield": (96, 64, 32),
+}
+LOWER_PARTS = ["leg_r_u", "leg_r_l", "foot_r", "leg_l_u", "leg_l_l", "foot_l"]
+
+# "dressed" default: an adventurer. Replace per character with --palette (part -> #rrggbb).
+DRESSED = {
+    "head": "#3a2a22", "hair": "#3a2a22", "face": "#d9a273", "torso": "#e6d5ae", "pelvis": "#e6d5ae",
+    "cape": "#9c2f1e", "arm_r_u": "#e6d5ae", "arm_r_l": "#5a3a26", "arm_l_u": "#e6d5ae",
+    "arm_l_l": "#5a3a26", "leg_r_u": "#a98953", "leg_r_l": "#a98953", "foot_r": "#5b3a25",
+    "leg_l_u": "#a98953", "leg_l_l": "#a98953", "foot_l": "#5b3a25", "sword": "#b9bcc4",
+    "shield": "#6b452a", "boot": "#5b3a25",
+}
+CODED = {
+    "head": "#b9a48f", "hair": "#6e5a48", "face": "#e8c9a8", "torso": "#9a9aa2", "pelvis": "#86868e",
+    "cape": "#77777f", "arm_r_u": "#f0a020", "arm_r_l": "#f0a020", "arm_l_u": "#28b4aa",
+    "arm_l_l": "#28b4aa", "leg_r_u": "#dc4638", "leg_r_l": "#dc4638", "foot_r": "#a02c22",
+    "leg_l_u": "#3c6edc", "leg_l_l": "#3c6edc", "foot_l": "#244aa0", "sword": "#d0d0d0",
+    "shield": "#6a6a72", "boot": None,
+}
+OUTLINE = (34, 30, 34)
+
+
+class Fail(Exception):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------- vectors
+
+def add(a, b): return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+def sub(a, b): return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+def mul(a, k): return (a[0] * k, a[1] * k, a[2] * k)
+def dot(a, b): return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+def cross(a, b): return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def norm(a):
+    n = math.sqrt(dot(a, a)) or 1.0
+    return (a[0] / n, a[1] / n, a[2] / n)
+
+
+def rot_y(v, deg):
+    """Pitch about the left-right axis: +deg tips an up vector forward (+x)."""
+    a = math.radians(deg)
+    return (v[0] * math.cos(a) + v[2] * math.sin(a), v[1], -v[0] * math.sin(a) + v[2] * math.cos(a))
+
+
+def rot_x(v, deg):
+    a = math.radians(deg)
+    return (v[0], v[1] * math.cos(a) - v[2] * math.sin(a), v[1] * math.sin(a) + v[2] * math.cos(a))
+
+
+def rot_z(v, deg):
+    a = math.radians(deg)
+    return (v[0] * math.cos(a) - v[1] * math.sin(a), v[0] * math.sin(a) + v[1] * math.cos(a), v[2])
+
+
+def swing(deg):
+    """A limb hanging straight down, swung forward by deg."""
+    return rot_y((0.0, 0.0, -1.0), -deg)
+
+
+# ---------------------------------------------------------------- motion
+
+def curve(points, phase):
+    """Piecewise-linear cyclic curve through [[phase, value], ...] with period 1."""
+    pts = sorted((float(p) % 1.0, float(v)) for p, v in points)
+    if len(pts) == 1:
+        return pts[0][1]
+    t = phase % 1.0
+    for i in range(len(pts)):
+        p0, v0 = pts[i]
+        p1, v1 = pts[(i + 1) % len(pts)]
+        span = (p1 - p0) % 1.0 or 1.0
+        into = (t - p0) % 1.0
+        if into < span:
+            return v0 + (v1 - v0) * (into / span)
+    return pts[0][1]
+
+
+def load_motion(name):
+    path = name if os.path.isfile(name) else os.path.join(MOTION_DIR, name + ".json")
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError) as e:
+        raise Fail(2, "cannot read motion %s: %s" % (name, e))
+
+
+def pose_at(motion, phase):
+    """Channel values at a phase. Symmetric motions give the left side the right side's curve
+    half a cycle later."""
+    pose = {}
+    sym = motion.get("symmetric_half", False)
+    for ch, pts in (motion.get("limb") or {}).items():
+        if sym:
+            pose[ch + "_r"] = curve(pts, phase)
+            pose[ch + "_l"] = curve(pts, phase + 0.5)
+        else:
+            pose[ch] = curve(pts, phase)
+    for group in ("root", "props"):
+        for ch, pts in (motion.get(group) or {}).items():
+            pose[ch] = curve(pts, phase)
+    return pose
+
+
+def in_stance(motion, phase, side):
+    st = motion.get("stance")
+    if not st:
+        return True
+    start, end = st
+    t = (phase + (0.5 if side == "l" and motion.get("symmetric_half") else 0.0)) % 1.0
+    return start <= t <= end
+
+
+# ---------------------------------------------------------------- body
+
+def proportions(heads=5.0, bulk=1.0):
+    """Body measures for a figure of height 1.0 with `heads` head-heights (3 = chibi, 7 = adult)."""
+    head_h = 1.0 / heads
+    t = max(0.0, min(1.0, (heads - 3.0) / 4.0))
+    hip_z = 0.36 + (0.52 - 0.36) * t
+    foot_h = 0.035
+    neck = 0.02 + 0.015 * t
+    torso = 1.0 - head_h - neck - hip_z
+    return {
+        "head_h": head_h, "head_r": head_h * 0.5, "hip_z": hip_z, "foot_h": foot_h, "neck": neck,
+        "torso": torso, "upper_leg": (hip_z - foot_h) * 0.5, "lower_leg": (hip_z - foot_h) * 0.5,
+        "foot_len": 0.12 + 0.03 * (1 - t), "shoulder_w": (0.25 + 0.05 * (1 - t)) * bulk,
+        "hip_w": 0.15 * bulk, "upper_arm": torso * 0.62, "forearm": torso * 0.56,
+        "r_thigh": 0.058 * bulk, "r_shin": 0.046 * bulk, "r_foot": 0.034 * bulk,
+        "r_upper_arm": 0.042 * bulk, "r_forearm": 0.036 * bulk, "r_torso": 0.105 * bulk,
+        "r_pelvis": 0.085 * bulk, "sword_len": 0.42, "shield_r": 0.15,
+    }
+
+
+def figure(motion, phase, heads=5.0, bulk=1.0, props=True):
+    """Forward kinematics in the character's own frame (x forward, y left, z up).
+    -> (parts, joints, contacts). Each part: {name, kind: capsule|sphere|disc, a, b, r, side}."""
+    P = proportions(heads, bulk)
+    q = pose_at(motion, phase)
+    g = lambda k, d=0.0: q.get(k, d)
+    lean, twist = g("lean"), g("twist")
+    up = (0.0, 0.0, 1.0)
+    spine = rot_y(up, lean)
+    hip_c = (0.0, 0.0, P["hip_z"])
+    chest = add(hip_c, mul(spine, P["torso"]))
+    torso_frame = lambda v: rot_y(rot_z(v, twist), lean)          # follows the upper body
+    pelvis_frame = lambda v: rot_z(v, -twist * 0.4)               # hips counter-rotate a little
+
+    joints = {"hip_c": hip_c, "chest": chest}
+    parts = []
+    for side, sy in (("r", -1.0), ("l", 1.0)):
+        hip = add(hip_c, pelvis_frame((0.0, sy * P["hip_w"] / 2, 0.0)))
+        abd = g("abd_" + side, 4.0)
+        thigh = pelvis_frame(rot_x(swing(g("hip_" + side)), -sy * abd))
+        shin = pelvis_frame(rot_x(swing(g("hip_" + side) - g("knee_" + side)), -sy * abd))
+        knee = add(hip, mul(thigh, P["upper_leg"]))
+        ankle = add(knee, mul(shin, P["lower_leg"]))
+        toe = add(ankle, mul(pelvis_frame(rot_y((1.0, 0.0, 0.0), g("foot_" + side))), P["foot_len"]))
+        heel = add(ankle, mul(pelvis_frame(rot_y((1.0, 0.0, 0.0), g("foot_" + side))), -P["foot_len"] * 0.25))
+        joints.update({"hip_" + side: hip, "knee_" + side: knee, "ankle_" + side: ankle,
+                       "toe_" + side: toe, "heel_" + side: heel})
+        parts += [
+            {"name": "leg_%s_u" % side, "kind": "capsule", "a": hip, "b": knee, "r": P["r_thigh"], "side": side},
+            {"name": "leg_%s_l" % side, "kind": "capsule", "a": knee, "b": ankle, "r": P["r_shin"], "side": side},
+            {"name": "foot_%s" % side, "kind": "capsule", "a": heel, "b": toe, "r": P["r_foot"], "side": side},
+        ]
+        sh = add(chest, torso_frame((0.0, sy * P["shoulder_w"] / 2, -0.01)))
+        sh_abd = g("sh_abd_" + side, 8.0)
+        upper = torso_frame(rot_x(swing(g("sh_" + side)), -sy * sh_abd))
+        fore = torso_frame(rot_x(swing(g("sh_" + side) + g("el_" + side)), -sy * sh_abd))
+        elbow = add(sh, mul(upper, P["upper_arm"]))
+        hand = add(elbow, mul(fore, P["forearm"]))
+        joints.update({"shoulder_" + side: sh, "elbow_" + side: elbow, "hand_" + side: hand})
+        parts += [
+            {"name": "arm_%s_u" % side, "kind": "capsule", "a": sh, "b": elbow, "r": P["r_upper_arm"], "side": side},
+            {"name": "arm_%s_l" % side, "kind": "capsule", "a": elbow, "b": hand, "r": P["r_forearm"], "side": side},
+        ]
+        if props and side == "r":
+            # held at a steady angle to the ground, following the arm swing only a little
+            blade = torso_frame(swing(g("sword_pitch", 60.0) + 0.3 * g("sh_r")))
+            tip = add(hand, mul(blade, P["sword_len"]))
+            joints["sword_tip"] = tip
+            parts.append({"name": "sword", "kind": "capsule", "a": hand, "b": tip, "r": 0.014, "side": "r"})
+        if props and side == "l":
+            centre = add(elbow, mul(fore, P["forearm"] * 0.6))
+            normal = torso_frame((0.0, 1.0, 0.0))
+            parts.append({"name": "shield", "kind": "disc", "a": add(centre, mul(normal, 0.05)),
+                          "b": normal, "r": P["shield_r"], "side": "l"})
+            joints["shield"] = centre
+
+    neck_top = add(chest, mul(spine, P["neck"]))
+    head_c = add(neck_top, mul(spine, P["head_r"]))
+    fwd = torso_frame((1.0, 0.0, 0.0))
+    joints.update({"head": head_c, "head_top": add(head_c, mul(spine, P["head_r"]))})
+    parts += [
+        {"name": "pelvis", "kind": "capsule", "a": joints["hip_r"], "b": joints["hip_l"], "r": P["r_pelvis"], "side": "c"},
+        {"name": "torso", "kind": "capsule", "a": add(hip_c, mul(spine, 0.03)), "b": add(chest, mul(spine, -0.05)),
+         "r": P["r_torso"], "side": "c"},
+        {"name": "cape", "kind": "capsule", "a": add(chest, mul(fwd, -0.07)),
+         "b": add(add(hip_c, mul(spine, P["torso"] * 0.25)), mul(fwd, -0.13)), "r": P["r_torso"] * 0.95, "side": "c"},
+        {"name": "head", "kind": "sphere", "a": head_c, "b": head_c, "r": P["head_r"], "side": "c"},
+        {"name": "face", "kind": "sphere", "a": add(head_c, mul(fwd, P["head_r"] * 0.55)),
+         "b": None, "r": P["head_r"] * 0.62, "side": "c"},
+        {"name": "hair", "kind": "sphere", "a": add(joints["head_top"], mul(fwd, -P["head_r"] * 0.5)),
+         "b": None, "r": P["head_r"] * 0.34, "side": "c"},
+    ]
+
+    # ground the figure: the lowest foot point sits at the flight height for this phase
+    lowest = min(joints[k][2] for k in ("toe_r", "heel_r", "toe_l", "heel_l")) - P["r_foot"]
+    lift = g("flight") - lowest
+    shift = lambda v: (v[0], v[1], v[2] + lift)
+    for p in parts:
+        p["a"] = shift(p["a"])
+        if p["kind"] == "capsule":
+            p["b"] = shift(p["b"])
+    joints = {k: shift(v) for k, v in joints.items()}
+    contacts = {s: bool(in_stance(motion, phase, s) and
+                        min(joints["toe_" + s][2], joints["heel_" + s][2]) - P["r_foot"] < 0.02)
+                for s in ("r", "l")}
+    return parts, joints, contacts
+
+
+def stride_length(motion, heads, bulk, samples=96):
+    """Ground covered per cycle, in body heights: how far planted feet travel backward under the
+    body, with flight time assumed to keep the same speed."""
+    travelled, stance_time = 0.0, 0
+    prev = None
+    for i in range(samples + 1):
+        ph = i / float(samples)
+        _parts, joints, contacts = figure(motion, ph, heads, bulk, props=False)
+        cur = {s: (joints["ankle_" + s][0], contacts[s]) for s in ("r", "l")}
+        if prev:
+            moved = [prev[s][0] - cur[s][0] for s in ("r", "l") if prev[s][1] and cur[s][1]]
+            if moved:
+                travelled += max(moved)
+                stance_time += 1
+        prev = cur
+    if not stance_time:
+        return 0.0
+    return travelled * samples / float(stance_time)
+
+
+# ---------------------------------------------------------------- camera
+
+class Camera:
+    """Orthographic. World: x = screen right, y = away from the camera, z = up."""
+
+    def __init__(self, direction, pitch, scale, cell, margin):
+        self.yaw, self.pitch = YAW[direction], pitch
+        self.scale, self.cell = scale, cell
+        self.cx = cell[0] / 2.0
+        self.base = cell[1] - margin          # screen y of the ground point under the root
+
+    def world(self, v):
+        return rot_z(v, self.yaw)
+
+    def depth(self, v):
+        w = self.world(v)
+        p = math.radians(self.pitch)
+        return w[1] * math.cos(p) - w[2] * math.sin(p)
+
+    def project(self, v):
+        w = self.world(v)
+        p = math.radians(self.pitch)
+        up = w[2] * math.cos(p) + w[1] * math.sin(p)
+        return (self.cx + w[0] * self.scale, self.base - up * self.scale)
+
+
+# ---------------------------------------------------------------- drawing
+
+def hexrgb(text):
+    t = text.lstrip("#")
+    return tuple(int(t[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def shade(rgb, k):
+    return tuple(max(0, min(255, int(c * k))) for c in rgb)
+
+
+def far_sides(joints, cam):
+    """Which body side is farther from the camera (drawn darker, behind)."""
+    dr, dl = cam.depth(joints["hip_r"]), cam.depth(joints["hip_l"])
+    if abs(dr - dl) < 1e-6:
+        return None
+    return "r" if dr > dl else "l"
+
+
+def part_color(part, style, palette, far):
+    name = part["name"]
+    if style == "mannequin":
+        base = (205, 205, 212) if name not in ("sword", "shield") else (170, 170, 178)
+        if name == "face":
+            base = (232, 226, 222)
+    else:
+        table = palette if style == "dressed" else CODED
+        base = hexrgb(table.get(name) or DRESSED[name])
+    if far and part["side"] == far and style != "coded":
+        base = shade(base, 0.70)
+    return base
+
+
+def draw_part(draw, part, cam, fill, ss, outline=None, grow=0.0):
+    r = (part["r"] * cam.scale + grow) * ss
+    if part["kind"] == "disc":
+        n = norm(part["b"])
+        ref = (0.0, 0.0, 1.0) if abs(n[2]) < 0.9 else (1.0, 0.0, 0.0)
+        u = norm(cross(n, ref))
+        w = cross(n, u)
+        pts = []
+        for i in range(28):
+            t = 2 * math.pi * i / 28.0
+            p3 = add(part["a"], add(mul(u, (part["r"] + grow / cam.scale) * math.cos(t)),
+                                    mul(w, (part["r"] + grow / cam.scale) * math.sin(t))))
+            x, y = cam.project(p3)
+            pts.append((x * ss, y * ss))
+        draw.polygon(pts, fill=fill)
+        if grow == 0.0 and outline is None:
+            pass
+        return
+    ax, ay = cam.project(part["a"])
+    ax, ay = ax * ss, ay * ss
+    if part["kind"] == "sphere":
+        draw.ellipse([ax - r, ay - r, ax + r, ay + r], fill=fill)
+        return
+    bx, by = cam.project(part["b"])
+    bx, by = bx * ss, by * ss
+    draw.line([ax, ay, bx, by], fill=fill, width=max(1, int(round(2 * r))))
+    for x, y in ((ax, ay), (bx, by)):
+        draw.ellipse([x - r, y - r, x + r, y + r], fill=fill)
+
+
+def render(parts, joints, cam, style="dressed", palette=None, ss=3):
+    """-> (RGBA guide image, RGB part-mask image). Far parts are drawn first."""
+    palette = palette or DRESSED
+    order = sorted(parts, key=lambda p: -cam.depth(p["a"] if p["kind"] != "capsule"
+                                                   else mul(add(p["a"], p["b"]), 0.5)))
+    far = far_sides(joints, cam)
+    w, h = cam.cell
+    big = Image.new("RGBA", (w * ss, h * ss), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(big)
+    mask = Image.new("RGB", (w, h), (0, 0, 0))
+    mdraw = ImageDraw.Draw(mask)
+    line = max(1.0, cam.scale * 0.006)
+    for part in order:
+        fill = part_color(part, style, palette, far)
+        draw_part(draw, part, cam, OUTLINE + (255,), ss, grow=line)        # outline under each part
+        draw_part(draw, part, cam, fill + (255,), ss)
+        if style == "dressed" and part["name"] in ("leg_r_l", "leg_l_l") and (palette.get("boot")):
+            # boots: the lower half of each shin
+            boot = dict(part, a=mul(add(part["a"], part["b"]), 0.5))
+            col = hexrgb(palette["boot"])
+            if far and part["side"] == far:
+                col = shade(col, 0.70)
+            draw_part(draw, boot, cam, col + (255,), ss, grow=cam.scale * 0.004)
+        draw_part(mdraw, part, cam, PART_IDS[part["name"]], 1)
+    return big.resize((w, h), Image.Resampling.LANCZOS), mask
+
+
+def part_region(mask, names):
+    """L image, 255 where the part mask shows any of the named parts (as visible, after occlusion)."""
+    out = Image.new("L", mask.size, 0)
+    for name in names:
+        diff = ImageChops.difference(mask, Image.new("RGB", mask.size, PART_IDS[name]))
+        r, g, b = diff.split()
+        same = ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v == 0 else 0)
+        out = ImageChops.lighter(out, same)
+    return out
+
+
+# ---------------------------------------------------------------- commands
+
+def parse_wh(text):
+    try:
+        w, h = (int(x) for x in text.lower().split("x"))
+        return w, h
+    except ValueError:
+        raise Fail(2, "size wants WxH, got %r" % text)
+
+
+def frame_meta(motion, phase, index, direction, cam, parts, joints, contacts, mask):
+    box = mask.convert("L").point(lambda v: 255 if v else 0).getbbox()
+    lower = part_region(mask, LOWER_PARTS)
+    far = far_sides(joints, cam)
+    return {
+        "motion": motion["name"], "frame": index, "phase": round(phase, 4), "direction": direction,
+        "pitch": cam.pitch, "scale_px_per_height": cam.scale, "cell": list(cam.cell),
+        "baseline_y": cam.base, "center_x": cam.cx, "bbox": list(box) if box else None,
+        "lower_bbox": list(lower.getbbox()) if lower.getbbox() else None,
+        "root": [round(v, 2) for v in cam.project(joints["hip_c"])],
+        "joints": {k: [round(c, 2) for c in cam.project(v)] for k, v in joints.items()},
+        "contacts": contacts, "far_side": far, "near_side": {"r": "l", "l": "r"}.get(far),
+        "parts": {n: list(c) for n, c in PART_IDS.items()}, "lower_parts": LOWER_PARTS,
+    }
+
+
+def cmd_list(_args):
+    for name in sorted(f[:-5] for f in os.listdir(MOTION_DIR) if f.endswith(".json")):
+        m = load_motion(name)
+        print("%-8s %d frames @ %s fps  %s" % (name, m.get("default_frames", 8), m.get("fps", 10),
+                                              m.get("about", "")))
+
+
+def cmd_render(args):
+    motion = load_motion(args.motion)
+    cell = parse_wh(args.cell)
+    n = args.frames or motion.get("default_frames", 8)
+    palette = dict(DRESSED)
+    if args.palette:
+        try:
+            with open(args.palette) as f:
+                palette.update(json.load(f))
+        except (OSError, ValueError) as e:
+            raise Fail(2, "cannot read palette %s: %s" % (args.palette, e))
+    dirs = [d.strip() for d in args.dirs.split(",") if d.strip()]
+    for d in dirs:
+        if d not in YAW:
+            raise Fail(2, "unknown direction %r (use %s)" % (d, " ".join(DIRS)))
+    stride = stride_length(motion, args.heads, args.bulk) if motion.get("cycle") else 0.0
+    summary = {"motion": motion["name"], "frames": n, "fps": motion.get("fps", 10), "cell": list(cell),
+               "figure_px": args.figure, "pitch": args.pitch, "heads": args.heads, "bulk": args.bulk,
+               "styles": args.style.split(","), "stride_heights": round(stride, 4),
+               "stride_px": round(stride * args.figure, 1), "directions": {}}
+    for d in dirs:
+        out = os.path.join(args.out, d)
+        os.makedirs(out, exist_ok=True)
+        cam = Camera(d, args.pitch, args.figure, cell, args.margin)
+        names = []
+        for i in range(n):
+            phase = i / float(n) if motion.get("cycle") else (i / float(max(1, n - 1)))
+            parts, joints, contacts = figure(motion, phase, args.heads, args.bulk, props=not args.no_props)
+            stem = "%s_%s_%02d" % (motion["name"], d, i)
+            mask = None
+            for style in summary["styles"]:
+                guide, mask = render(parts, joints, cam, style, palette)
+                path = os.path.join(out, "%s.%s.png" % (stem, style))
+                if os.path.exists(path) and not args.force:
+                    raise Fail(6, "refusing to overwrite %s (use --force)" % path)
+                guide.save(path)
+            mask.save(os.path.join(out, stem + ".mask.png"))
+            with open(os.path.join(out, stem + ".json"), "w") as f:
+                json.dump(frame_meta(motion, phase, i, d, cam, parts, joints, contacts, mask), f, indent=1)
+            names.append(stem)
+        summary["directions"][d] = names
+        print(out)
+    with open(os.path.join(args.out, "guides.json"), "w") as f:
+        json.dump(summary, f, indent=1)
+    log("hi-pose: %s, %d frame(s) x %d direction(s), figure %dpx in %dx%d cells, stride %.0fpx per cycle"
+        % (motion["name"], n, len(dirs), args.figure, cell[0], cell[1], summary["stride_px"]))
+
+
+def cmd_sheet(args):
+    try:
+        with open(os.path.join(args.dir, "guides.json")) as f:
+            summary = json.load(f)
+    except (OSError, ValueError) as e:
+        raise Fail(2, "no guides.json in %s: %s" % (args.dir, e))
+    style = args.style or summary["styles"][0]
+    cw, ch = summary["cell"]
+    dirs = list(summary["directions"])
+    n = summary["frames"]
+    k = args.scale
+    sheet = Image.new("RGB", (int(cw * k) * n, int(ch * k) * len(dirs)), (238, 238, 238))
+    for r, d in enumerate(dirs):
+        for c, stem in enumerate(summary["directions"][d]):
+            suffix = "mask" if style == "mask" else style
+            im = Image.open(os.path.join(args.dir, d, "%s.%s.png" % (stem, suffix))).convert("RGBA")
+            im = im.resize((int(cw * k), int(ch * k)), Image.Resampling.LANCZOS)
+            sheet.paste(im, (c * int(cw * k), r * int(ch * k)), im if style != "mask" else None)
+    if os.path.exists(args.output) and not args.force:
+        raise Fail(6, "refusing to overwrite %s (use --force)" % args.output)
+    sheet.save(args.output)
+    print(args.output)
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="hi-pose", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("list", help="list motions")
+    s.set_defaults(fn=cmd_list)
+    s = sub.add_parser("render", help="render guide frames, part masks and joint data")
+    s.add_argument("--motion", required=True, help="name in motions/ or a path to a motion .json")
+    s.add_argument("--dirs", default="e", help="comma list of: " + " ".join(DIRS))
+    s.add_argument("--out", required=True)
+    s.add_argument("--frames", type=int, help="frames per cycle (default from the motion)")
+    s.add_argument("--pitch", type=float, default=0.0, help="camera pitch in degrees, 0 = side-on")
+    s.add_argument("--figure", type=int, default=400, help="standing height of the figure in px")
+    s.add_argument("--cell", default="512x512")
+    s.add_argument("--margin", type=int, default=24, help="px between the ground line and the cell bottom")
+    s.add_argument("--heads", type=float, default=5.0, help="height in head units: 3 chibi .. 7 adult")
+    s.add_argument("--bulk", type=float, default=1.0, help="limb and torso thickness multiplier")
+    s.add_argument("--style", default="dressed", help="comma list of: dressed, mannequin, coded")
+    s.add_argument("--palette", help="JSON of part -> #rrggbb for the dressed style")
+    s.add_argument("--no-props", action="store_true", help="no sword and shield")
+    s.add_argument("--force", action="store_true")
+    s.set_defaults(fn=cmd_render)
+    s = sub.add_parser("sheet", help="contact sheet of rendered guides")
+    s.add_argument("dir")
+    s.add_argument("-o", "--output", required=True)
+    s.add_argument("--style", help="dressed, mannequin, coded or mask")
+    s.add_argument("--scale", type=float, default=0.5)
+    s.add_argument("--force", action="store_true")
+    s.set_defaults(fn=cmd_sheet)
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    try:
+        args.fn(args)
+    except Fail as e:
+        log("hi-pose: " + str(e))
+        return e.code
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,24 @@
+{
+  "name": "run",
+  "about": "Run cycle. Phase 0 = right foot strikes the ground ahead of the body. Angles in degrees.",
+  "cycle": true,
+  "symmetric_half": true,
+  "default_frames": 8,
+  "fps": 12,
+  "key_poses": ["contact R", "down R", "passing", "up / flight", "contact L", "down L", "passing", "up / flight"],
+  "limb": {
+    "hip":    [[0, 32], [0.125, 18], [0.25, -2], [0.375, -26], [0.5, -30], [0.625, -8], [0.75, 30], [0.875, 42]],
+    "knee":   [[0, 12], [0.125, 38], [0.25, 22], [0.375, 10], [0.5, 62], [0.625, 105], [0.75, 92], [0.875, 42]],
+    "foot":   [[0, -12], [0.125, 0], [0.25, 5], [0.375, 40], [0.5, 55], [0.625, 35], [0.75, 10], [0.875, -5]],
+    "sh":     [[0, -38], [0.25, 0], [0.5, 42], [0.75, 0]],
+    "el":     [[0, 75], [0.5, 95]],
+    "sh_abd": [[0, 8]]
+  },
+  "root": {
+    "lean":  [[0, 14]],
+    "twist": [[0, -10], [0.5, 10]],
+    "flight": [[0, 0.0], [0.3, 0.0], [0.4, 0.04], [0.5, 0.0], [0.8, 0.0], [0.9, 0.04]]
+  },
+  "props": {"sword_pitch": [[0, 62]]},
+  "stance": [0.0, 0.3]
+}
