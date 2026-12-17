@@ -467,7 +467,9 @@ hfov_deg` exactly as glassd assumes them (4:3 capture aspect). **Cosmetic only:*
 torso, the 20° lid recline, the base, desk and bezels. With no fresh face the dummy freezes (`no
 face` / `stale`); with the mouse or `--eye` it sits at the render eye, facing the screen. The PiP
 inset is a scaled copy of the full view, rendered at the inset's own size; the real-only layout
-renders straight to the surface as before. Per-layout frame cost is not measured yet (Plan 07 T8).
+renders straight to the surface as before. Cost on the M2 (fullscreen, MSAA 4, AC; Plan 07 T8): CPU
+frame p50 ≈ 0.09 ms real (unchanged), ≈ 0.13 ms world, ≈ 0.14–0.16 ms pip; 60 Hz held in every layout
+(present p99 ≤ 17.5 ms).
 
 Live tracking (Plan 04):
 
