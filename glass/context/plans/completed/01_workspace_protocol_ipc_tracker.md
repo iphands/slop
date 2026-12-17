@@ -4,7 +4,7 @@
 
 - Status: 100% complete (9/9 tasks)
 - Start date: 2026-12-16
-- Plan: `context/plans/01_workspace_protocol_ipc.md`
+- Plan: `context/plans/completed/01_workspace_protocol_ipc.md`
 - Evidence: `glass-cat --stats` and `cargo test --test ipc -- --nocapture` output; raw text in `captures/` (gitignored). Dev box: M2 Air, Asahi, aarch64.
 
 ## Resume Instructions
@@ -50,3 +50,5 @@ the last three always carry a reason in the row's Notes cell.
 
 | Follow-up | Why | Lands in |
 |-----------|-----|----------|
+| Build and run the gate (steps 1–5) on x86_64 | GOALS: both architectures build and pass; only aarch64 verified so far | a later plan / the x86 + NVIDIA box |
+

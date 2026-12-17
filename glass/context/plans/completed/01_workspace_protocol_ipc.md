@@ -1,6 +1,6 @@
 # Plan 01 — Workspace, packet protocol and Unix-socket IPC
 
-> **Status**: in-progress
+> **Status**: done
 > **Created**: 2026-12-16
 > **Depends on**: N/A
 > **Goal**: A Cargo workspace where `glassd --fake` streams v1 pose packets over a `SOCK_SEQPACKET` socket, and Rust (`glass-cat`, `glass-client`) and C (`include/glass.h` + `clients/c/`) consumers read them. The project gate runs green for the first time.
@@ -354,19 +354,24 @@ grep -n '(planned)' README.md   # → only sections still unbuilt (capture, trac
 
 ## Open Questions / Risks
 
-1. **Is the effect above noise?** Here the numbers are baselines (publish→recv µs), not deltas;
-   record spread over 3 runs so later plans have something to compare against.
-2. **Does it survive a restart?** Socket cleanup on SIGTERM, stale-socket recovery after SIGKILL —
-   T3 unit test + T5 verify cover both.
+1. ~~**Is the effect above noise?** Here the numbers are baselines (publish→recv µs), not deltas;
+   record spread over 3 runs so later plans have something to compare against.~~ RESOLVED (T6, T7):
+   3-run baselines with spread are in the tracker Evidence and `context/distilled.md`.
+2. ~~**Does it survive a restart?** Socket cleanup on SIGTERM, stale-socket recovery after SIGKILL —
+   T3 unit test + T5 verify cover both.~~ RESOLVED (T3, T5): `clears_stale_socket` simulates the
+   SIGKILL leftover; T5 showed the socket removed after SIGTERM (exit 0).
 3. **Risk: packet layout regret after v1 ships.** *Mitigation*: v1 is not "shipped" until Plan 03 and
    the tracking plan have consumed it; layout changes before then are free but still go through a
    plan revision (RULES plan-gate row 1). README already reserves a later packet type for raw
-   camera-frame values.
+   camera-frame values. **deferred — v1 is consumed first by Plan 03 and the tracking plan; layout
+   regret can only be judged then.**
 4. **Risk: SIGPIPE kills glassd when a client dies.** *Mitigation*: `MSG_NOSIGNAL` on every send; T6
-   disconnect test.
+   disconnect test. RESOLVED (T6): `disconnected_client_is_removed_without_sigpipe` passes.
 5. **Question: who may connect?** Socket dir `0700` under `$XDG_RUNTIME_DIR` limits to the user.
    *How we'll settle it*: enough for MVP; multi-user/`SO_PEERCRED` checks — deferred — no use case yet.
-6. **Risk: an empty-member workspace may not build in T1.** *Mitigation*: land T1 with T2 if needed and note the merge in the tracker.
+6. ~~**Risk: an empty-member workspace may not build in T1.** *Mitigation*: land T1 with T2 if needed and note the merge in the tracker.~~
+   RESOLVED (T1): it happened — globs matching nothing are a cargo error; T1+T2 landed together
+   (`4f8e84d`), members are an explicit list.
 
 ---
 
@@ -382,5 +387,5 @@ grep -n '(planned)' README.md   # → only sections still unbuilt (capture, trac
 - [x] T8: C example compiles with `-Werror` and prints 60 packets from the daemon
 - [x] T9: README protocol/build sections match the code; distilled.md entries present (re-read)
 - [x] All: the project gate (Rule A) steps 1–5 pass on the final commit
-- [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
-- [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
+- [x] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
+- [x] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

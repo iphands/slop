@@ -59,4 +59,4 @@ target/release/glassd --fake & GP=$!; sleep 0.5; …; kill $GP`. Keep `$!` and k
 pid (never `pkill` broadly). Gate step 5 commands in RULES follow this shape.
 
 ## Sources
-- glass: `context/plans/01_workspace_protocol_ipc.md` (T7 Verify), Plan 01 T8 live check
+- glass: `context/plans/completed/01_workspace_protocol_ipc.md` (T7 Verify), Plan 01 T8 live check

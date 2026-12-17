@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 01** — Workspace, packet protocol and Unix-socket IPC: all 9 tasks done; closing.
+None in progress — next up: Plan 02 (`/hands-plan resume 02`), then Plan 03 (independent of 02).
 
 ## Plans <!-- hp:plans -->
 
@@ -28,7 +28,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 
 | Plan | Title | Depends on | Status | Notes |
 |------|-------|-----------|--------|-------|
-| 01 | Workspace, packet protocol and Unix-socket IPC | — | in-progress | Packet v1, glassd --fake, glass-cat, Rust + C clients; first green gate. |
+| 01 | Workspace, packet protocol and Unix-socket IPC | — | done | Done 2026-12-16: packet v1, glassd --fake, glass-cat, Rust + C clients; gate 1–5 green; 278-pkt stall buffer, p50 ~30 µs. |
 | 02 | V4L2 webcam capture (fastest mode, drain-to-newest) | 01 | pending | Own MMAP ring on v4l; glass-probe; glassd camera mode; built-in cam is 30 fps max. |
 | 03 | Demo client: a window into a lit 3D box room | 01 | pending | wgpu+winit, Kooima off-axis, shadowed PBR-lite scene, socket/mouse eye source. |
 
