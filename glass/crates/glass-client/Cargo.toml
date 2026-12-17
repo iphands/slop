@@ -1,0 +1,14 @@
+[package]
+name = "glass-client"
+description = "Rust subscriber for glass pose packets (non-blocking latest-pose reads)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+glass-proto.workspace = true
+rustix.workspace = true
+
+[lints]
+workspace = true

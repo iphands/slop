@@ -39,6 +39,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "glass-client"
+version = "0.1.0"
+dependencies = [
+ "glass-proto",
+ "rustix",
+]
+
+[[package]]
 name = "glass-proto"
 version = "0.1.0"
 dependencies = [

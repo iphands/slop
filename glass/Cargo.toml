@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/glass-proto",
     "crates/glassd",
+    "crates/glass-client",
 ]
 
 [workspace.package]
@@ -14,6 +15,7 @@ repository = "https://github.com/iphands/slop"
 
 [workspace.dependencies]
 glass-proto = { path = "crates/glass-proto" }
+glass-client = { path = "crates/glass-client" }
 bytemuck = { version = "1.25", features = ["derive"] }
 rustix = { version = "1.1", features = ["net", "time", "fs", "process", "thread", "event", "stdio"] }
 clap = { version = "4.6", features = ["derive"] }
