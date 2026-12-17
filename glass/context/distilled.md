@@ -187,6 +187,25 @@ section**, which always stays last. Keep it dense.
 - `libc` 0.2.191's `sched_attr` is the 48-byte VER0 layout, without `sched_util_min/max`. Use a
   56-byte VER1 `#[repr(C)]` struct (`crates/glass-track/src/sched.rs`). rustix 1.1 has no `sched_setattr`.
 
+## Replay (`glassd --replay`) matches live at p50; both show an intermittent 12.4 ms landmark mode [LIVE 2026-12-17][REPO]
+
+- `.glassrec` v1 = 64-byte header (`GLASSREC`, v1, NV12, w, h, fps×1000, frame_bytes, frames; LE) +
+  packed NV12 frames (`crates/glass-capture/src/rec.rs`). 90 s at 640×480 ≈ 1.24 GB; glassd loads
+  it fully into RAM (RSS ≈ clip + ~50 MB), so the timed loop never reads the disk.
+- Replay ticks on absolute `CLOCK_MONOTONIC` deadlines, plays ping-pong (no seam jump), sets
+  `t_capture_ns` = the due time, and drains to the newest due frame on overrun. Its `dqbuf` stage
+  is the wake-up lag: p50 53–73 µs (unpinned, uclamp 1024).
+- Parity (Plan 08 T5, still clip, uclamp 1024, unpinned, `balanced`, AC): capture→publish p50
+  6.05 ms live (1 × 1000) vs 6.11–6.20 ms replay at 29.29 fps (3 × 1000); landmarks 5.69 vs
+  5.69–5.80 ms in normal windows. Replay leaves out sensor readout, ISP, driver delivery and camera
+  jitter.
+- **Intermittent slow mode [TODO cause]:** whole 5 s windows run the landmark model at ~12.4 ms
+  (≈ 2.2×) on the same input, in 1/7 live windows and 6/21 replay windows, at start-up and mid-run.
+  It sets p90/p99 (13–16 ms). Suspects: tracking threads on the E-cores for seconds, or a P-cluster
+  clock drop. Plan 05 T4 samples placement and frequency on replay.
+- The moves clip passes the axis-sign check (`tools/replay_signs.py`): left −129, right +179 mm (x),
+  up +109, down −94 mm (y), near −352, far +362 mm (z), relative to the neighbouring centre segments.
+
 ## Packet `head_pos` is the canonical-face origin, not the head's centre [REPO][LIVE 2026-12-17]
 
 - Real tracker: `head_pos` = EPnP `pose.t` mapped to screen (`glass-track/src/pipeline.rs:171`) = the

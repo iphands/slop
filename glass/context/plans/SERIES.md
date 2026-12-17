@@ -21,7 +21,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
 - **Plan 05** — Inference performance on the M2 (meet G2): in progress, 3/10 tasks done; T4 **blocked on Plan 08** (replay source). Wave 2's T5 and T7 do not need it.
-- **Plan 08** — Recorded-frame replay source: in progress, 5/6 tasks done; next T6 (replay-based gate step 6 + docs).
+- **Plan 08** — Recorded-frame replay source: all 6 tasks done; next `/hands-plan close 08`.
 
 ## Plans <!-- hp:plans -->
 

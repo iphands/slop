@@ -229,3 +229,23 @@ on AC). Tell a human who is at the machine before a long bench, since they may p
 ## Sources
 - glass: Plan 07 T8 (`captures/p7_bench_2026-12-17_mixedpower/` discarded, `_ac/` used)
 
+---
+
+# Prompts for a person must not depend on a backgrounded command's output
+
+## Problem
+[OBSERVED 2026-12-17] The Plan 08 recording session ran as a background command in the agent
+session, so its stdout (the "move LEFT" cues) was invisible to the person at the camera until it
+finished. Relaying cues by polling the output would put them seconds behind the frame indices the
+recorder writes to `.cues`. A first attempt also had a spoken announcement the person could not
+make out ("3/3 LIVE run, ~40 s …" read aloud by `spd-say`). They had to ask in chat what it meant.
+
+## How to avoid
+Drive a person directly from the script: `notify-send` for the full text plus `spd-say` for **one
+or two plain words** ("left", "stay still"). Never have symbols, `~`, `/` or numbers read out. Put
+a `grep --line-buffered` relay between the tool's stderr and the notifier. Before starting, tell
+the person in chat what each step asks of them, in plain words, so the speech is only a trigger.
+
+## Sources
+- glass: Plan 08 T4 (`captures/p08_t4_2026-12-17/session.sh`)
+

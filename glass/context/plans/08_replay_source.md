@@ -269,7 +269,7 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 - [x] T3: replay at 30/60/120 fps: rate within 1 %, `check: ok`, 0 seq gaps, `FE--` packets
 - [x] T4: both clips recorded with 0 gaps/drained; sha256 + frame counts in Evidence
 - [x] T5: replay vs live landmark and capture→publish p50s recorded (3 replay runs, spread)
-- [ ] T6: gate step 6 runs end to end with no human; README + distilled updated and re-read
+- [x] T6: gate step 6 runs end to end with no human; README + distilled updated and re-read
 - [ ] All: the project gate (Rule A) passes on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
 - [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

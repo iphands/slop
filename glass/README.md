@@ -508,6 +508,16 @@ path as the camera. `t_capture_ns` is each frame's due time, so `glass-cat --sta
 publish, and the `dqbuf` stage in the log is the wake-up lag. On an overrun it skips to the newest
 due frame (`drained`), like the camera. Replay leaves out sensor readout, the ISP, driver delivery
 and the camera's timing jitter. Clips are of a real face: they stay in the gitignored `captures/`.
+Measured against live (Plan 08 T5): replay capture→publish p50 6.11–6.20 ms vs 6.05 ms live.
+
+Axis-sign check without a person (gate step 6): replay the moves clip for one full ping-pong cycle
+and compare each cue segment with the centre segments around it:
+
+```bash
+GLASS_SOCKET=/tmp/p.sock target/release/glassd --replay captures/rec_<date>_moves_60s.glassrec --replay-fps 120 &
+GLASS_SOCKET=/tmp/p.sock target/release/glass-cat --count 3700 > out.txt; kill %1
+python3 -I tools/replay_signs.py out.txt captures/rec_<date>_moves_60s.glassrec.cues 1800   # → signs: ok
+```
 
 The first build of `glass-track` downloads a prebuilt ONNX Runtime (CPU, statically linked) into
 `~/.cache/ort.pyke.io`, so it needs network once.

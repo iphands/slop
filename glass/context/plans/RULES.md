@@ -139,13 +139,24 @@ no `glassd`), that step is `N/A — <reason>` in the tracker, never silently ski
    kill $GP; wait $GP                                              # stop only the daemon you started
    ```
    `glassd`'s first log line / `glassd --version` must show the current SHA (see *Build actually loaded*).
-6. **Capture / tracking** (`glass-capture`, `glass-track`, the hot loop): live `glassd` on the real
-   camera + `glass-cat --stats --count 1000` with a face in view → record p50/p99 capture→publish,
-   delivered fps and dropped-frame count in the tracker Evidence table (Rule P1: ≥ 3 runs).
-   Move the head left/right/up/down/near/far and record that each `viewpoint` axis moves with the
-   sign the README *Coordinate frames* section promises. glassd's log must show
-   `hot path clock floor set uclamp_min=1024 effective=1024` (the default; Plan 05 T2). Without it,
-   the landmark stage runs at the idle clock and the numbers are not comparable.
+6. **Capture / tracking** (`glass-capture`, `glass-track`, the hot loop). **No human needed**: it
+   runs on the recorded clips (Plan 08; `captures/rec_2026-12-17_{still_90s,moves_60s}.glassrec`,
+   sha256s in Plan 08's tracker Evidence). **Ask the user before the latency runs**
+   (they are a benchmark), and check `tuned-adm active` = `balanced` (the reference; the user
+   switches it, never the session).
+   - **Latency:** `glassd --replay <still clip> --replay-fps 29.29` (the live camera rate) +
+     `glass-cat --stats --count 1000`, ≥ 3 runs (Rule P1) → p50/p99 capture→publish, rate, seq gaps
+     and the stage windows from glassd's log in the tracker Evidence. glassd's log must show
+     `hot path clock floor set uclamp_min=1024 effective=1024` (the default; Plan 05 T2). Without
+     it, the landmark stage runs at the idle clock and the numbers are not comparable.
+   - **Axis signs:** `glassd --replay <moves clip> --replay-fps 120` + `glass-cat --count 3700 >
+     out.txt` (one full ping-pong cycle), then
+     `python3 -I tools/replay_signs.py out.txt <moves clip>.cues 1800` → `signs: ok`, exit 0
+     (each of left/right/up/down/near/far moves the README *Coordinate frames* axis the promised
+     way by ≥ 20 mm).
+   - **Live camera** only when `glass-capture` or the camera path changes: `glassd` on the real
+     camera + `glass-cat --check --count 300` (no face needed) → `check: ok`, ~29 Hz, 0 gaps.
+     Replay cannot see sensor/driver timing; re-record the clips if the camera setup changes.
 7. **Look at it** (`examples/window`, any HUD or human-read output): run it and look — a human or a
    screenshot confirms the parallax / output. A passing build says nothing about what is on screen.
    For `examples/window`, with `glassd --fake` running, capture and LOOK at every layout:
