@@ -176,6 +176,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "glass-client",
  "glass-proto",
  "rustix",
  "signal-hook",

@@ -165,11 +165,20 @@ impl Server {
         self.clients.iter().map(|c| c.dropped)
     }
 
-    /// Send `pkt` to every client. Never blocks.
-    pub fn publish(&mut self, pkt: &Packet) -> PublishStats {
+    /// Adopt clients the accept thread has queued; returns the client count. [`publish`]
+    /// does this itself — call it directly only to see new clients without sending.
+    ///
+    /// [`publish`]: Self::publish
+    pub fn accept_pending(&mut self) -> usize {
         while let Ok(fd) = self.incoming.try_recv() {
             self.clients.push(Client { fd, dropped: 0 });
         }
+        self.clients.len()
+    }
+
+    /// Send `pkt` to every client. Never blocks.
+    pub fn publish(&mut self, pkt: &Packet) -> PublishStats {
+        self.accept_pending();
 
         let bytes = pkt.as_bytes();
         let mut st = PublishStats::default();

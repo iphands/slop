@@ -22,5 +22,8 @@ clap.workspace = true
 anyhow.workspace = true
 signal-hook.workspace = true
 
+[dev-dependencies]
+glass-client.workspace = true
+
 [lints]
 workspace = true

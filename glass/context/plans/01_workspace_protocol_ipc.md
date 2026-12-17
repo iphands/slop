@@ -91,7 +91,7 @@ packet, `MSG_DONTWAIT` sends that fail fast with `EAGAIN` when a client's buffer
 | `core::mem::offset_of!` is stable | usable in `const` asserts | stable since Rust 1.77; toolchain 1.99 |
 | `$XDG_RUNTIME_DIR` | `/run/user/1000` on the dev box | `echo $XDG_RUNTIME_DIR` 2026-12-16 |
 | C compilers | `/usr/bin/cc`, `gcc`, `clang` present | `command -v` 2026-12-16 |
-| Default `SO_SNDBUF` for AF_UNIX SEQPACKET holds many 128-B packets before `EAGAIN` | unconfirmed how many | T6's stalled-client test measures it and records the count |
+| Default `SO_SNDBUF` for AF_UNIX SEQPACKET holds many 128-B packets before `EAGAIN` | **278** packets (RESOLVED T6, 3/3 runs) | `cargo test -p glassd --test ipc stalled -- --nocapture` 2026-12-16 |
 | Git dir of this sub-project is the slop repo's (`../.git`) | build script must use `git rev-parse`, not a hard-coded `.git` path | hp-scan `ROOT git=/home/iphands/prog/slop` 2026-12-16 |
 
 ---
@@ -377,7 +377,7 @@ grep -n '(planned)' README.md   # → only sections still unbuilt (capture, trac
 - [x] T3: server unit tests pass (stale cleanup, non-socket refusal, double-bind refusal)
 - [x] T4: `glass-client` tests pass; `latest()` returns newest of several queued packets
 - [x] T5: `glassd --fake` creates the socket, logs a SHA equal to `git rev-parse --short HEAD`, removes the socket on SIGTERM
-- [ ] T6: `--test ipc` 3 passed; max publish < 1 ms with a stalled client; absorbed-packet count recorded
+- [x] T6: `--test ipc` 3 passed; max publish < 1 ms with a stalled client; absorbed-packet count recorded
 - [ ] T7: `glass-cat --count 120 --check --stats` exit 0, rate ≈ 120 Hz, p50/p99 printed
 - [ ] T8: C example compiles with `-Werror` and prints 60 packets from the daemon
 - [ ] T9: README protocol/build sections match the code; distilled.md entries present (re-read)
