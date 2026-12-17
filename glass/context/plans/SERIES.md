@@ -31,7 +31,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | Plan | Title | Depends on | Status | Notes |
 |------|-------|-----------|--------|-------|
 | 01 | Workspace, packet protocol and Unix-socket IPC | — | done | Done 2026-12-16: packet v1, glassd --fake, glass-cat, Rust + C clients; gate 1–5 green; 278-pkt stall buffer, p50 ~30 µs. |
-| 02 | V4L2 webcam capture (fastest mode, drain-to-newest) | 01 | blocked | Own MMAP ring on v4l; glass-probe; glassd camera mode; built-in cam is 30 fps max. |
+| 02 | V4L2 webcam capture (fastest mode, drain-to-newest) | 01 | in-progress | Own MMAP ring on v4l; glass-probe; glassd camera mode; built-in cam is 30 fps max. |
 | 03 | Demo client: a window into a lit 3D box room | 01 | in-progress | wgpu+winit, Kooima off-axis, shadowed PBR-lite scene, socket/mouse eye source. |
 | 04 | Face, eye and 6DoF head tracking in glassd | 01, 02 | in-progress | ort CPU EP (no prebuilt XNNPACK); Qualcomm BlazeFace + PINTO FaceMeshV2 478-pt ONNX; EPnP+LM; One Euro. |
 
