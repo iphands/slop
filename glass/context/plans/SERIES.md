@@ -22,7 +22,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
 
 - **Plan 04** — Face, eye and 6DoF head tracking: in progress, 7/10 tasks done; T8 coded, waiting on the user's live sign check (left/right fix in 821bf08). ⚠ landmarks 5.6 ms on real input > G2 p50 5 ms (OQ1).
 - **Plan 03** — Demo client (glass-window): 6/8 done; T6 (ruler check) + T7 (bench runs) blocked on a human at an unlocked screen — code for both is committed. Closes after those two.
-- **Plan 02** — V4L2 webcam capture: in progress, 6/7 — T5 measured (29.29 fps lit: G1 fails by 2.4 %; P-cores cut DQBUF p99 to ~75 µs); next T7 (docs + harvest).
+- **Plan 02** — V4L2 webcam capture: all 7 tasks done — ready for `/hands-plan close 02`.
 
 ## Plans <!-- hp:plans -->
 

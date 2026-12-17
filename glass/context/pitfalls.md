@@ -103,3 +103,25 @@ should have been in it; if some are missing, fix with a new commit that says so 
 ## Sources
 - glass: Plan 04 T4 (`c1f85c0`, corrected by the commit after it).
 
+# Camera orientation read from "raise your right hand" stills was wrong — the feed is mirrored
+
+## Problem
+[OBSERVED 2026-12-17] Plan 04 T2 settled mirroring from two instructed stills: the user's "raised
+right hand" was on the image left and "move to your left" put the face on image right — both what
+an unmirrored camera shows, so glassd negated image x. With live tracking the user saw glass-window's
+scene with left and right swapped. The renderer was checked with fixed-eye captures and was right,
+so the published X was inverted: the apple-isp feed is mirrored, and the stills must have been made
+with the other hand / direction. Two "independent" checks from one instructed session shared the
+same failure mode (left/right confusion), so they agreed and were both wrong.
+
+## How to avoid
+Settle orientation with a live, continuous check, not stills: stream `glass-cat` and have the user
+step to their right and say which way viewpoint x moved, or watch the renderer follow. Prefer an
+observation that does not depend on the person following a left/right instruction (e.g. readable
+text held to the camera: mirrored text gives it away). Keep orientation a setting (`[camera]
+mirrored`, `glassd --mirrored`), defaulted per driver, so a wrong guess is a flag flip, not code.
+
+## Sources
+- glass: `crates/glass-track/src/frames.rs` (`unmirror_pose`), `crates/glassd/src/main.rs` (`mirrored_by_default`)
+- glass: `context/plans/04_face_tracking_tracker.md` (T2, T8 notes)
+

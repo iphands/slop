@@ -324,7 +324,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 - [x] T4: `glass-probe` exit 0 at ~30 fps; PGM snapshot looked at and recognisable — **as written INVALID (2026-12-17)**: exit 1 at 29.30 fps (G1 −2.3 %, the camera at this light level, measured in T5); the PGM part holds (recognisable room + face)
 - [x] T5: ≥ 6 capture files; Evidence rows with mean + spread per variant — 2026-12-17: 10 probe files; lit 29.29–29.31 fps (G1 refuted on this camera, recorded), P-core DQBUF p99 70–80 µs
 - [x] T6: `glassd --device` → `glass-cat --check --stats` exit 0 at ~30 Hz; publish−capture p50/p99 recorded (3 runs)
-- [ ] T7: `[TODO]`s in `v4l2.md` resolved or listed in Follow-ups; README commands run as written
+- [x] T7: `[TODO]`s in `v4l2.md` resolved or listed in Follow-ups; README commands run as written
 - [ ] All: the project gate (Rule A) passes on the final commit (steps 1–6)
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
 - [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

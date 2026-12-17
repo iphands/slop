@@ -124,6 +124,23 @@ section**, which always stays last. Keep it dense.
   camera is `(−x, −y, z)` (180° about z). Head-local right-handed with nose forward must be
   +X right ear, +Y up, **+Z out of the back** (OpenGL camera); canonical face → head-local = 180° about y.
 
+## v4l 0.14 `mmap::Stream` cannot drain to the newest frame — glass-capture owns its MMAP ring [SOURCE][REPO]
+
+- `Stream::next()` re-queues the previous buffer, then blocks on one `DQBUF`
+  (`v4l-0.14.0/src/io/mmap/stream.rs:190–202`): no non-blocking poll, no "skip to newest".
+- Its buffer arena cannot be reused from outside: `pub(crate) mod arena` (`src/io/mmap/mod.rs:1`).
+- So `glass-capture/src/ring.rs` does REQBUFS/mmap/QBUF/DQBUF itself (via `v4l::v4l_sys` +
+  `v4l::v4l2::vidioc`) and drains with non-blocking DQBUF until EAGAIN, keeping the newest.
+
+## apple-isp (M2 FaceTime camera on Asahi): 29.29 fps lit, 15 dark, mirrored, no controls [LIVE 2026-12-17]
+
+- Modes: NV12 only, 1/30 only at every size; `G_PARM` returns the interval as 256/7680 (normalise
+  before comparing). Buffer timestamps: MONOTONIC, EOF. No V4L2 controls at all (ENOTTY).
+- Delivered rate depends on light: dark room (luma ~16) 15 fps after ~11 frames; lit room (luma ~99)
+  29.29–29.31 fps, 34.14 ms frames, std ~0.13 ms, 0 gaps (Plan 02 T5, 7 runs) — G1 (±2 %) fails.
+- DQBUF − buffer timestamp: p50 66–98 µs; p99 0.45–0.61 ms floating vs 70–80 µs on P-cores.
+- Frames are **mirrored** (Plan 04 T8: established live; T2's stills had suggested otherwise).
+
 ## Open Questions
 
 <!-- Things we believe but have not confirmed. Check here before trusting a related assumption;

@@ -19,6 +19,9 @@ fixed in space rather than following them.
 - Lock exposure where the driver allows it, so the frame rate does not drop in low light.
 - **Measure:** `glass-probe` reports the delivered fps and the inter-frame jitter.
 - **Target:** delivered fps is within 2% of the selected mode's nominal rate.
+- **Measured 2026-12-17 (Plan 02 T5), built-in `apple-isp` camera: fails.** 29.29–29.31 fps in a
+  lit room (−2.4 %, steady 34.14 ms frames), 15 fps in a dark one; the driver exposes no exposure
+  control, so the only lever is light. Not yet measured on a UVC webcam.
 
 ### G2 — Low-latency face, head and eye tracking
 - Face detection runs only on loss of track; otherwise the ROI is taken from the previous frame.

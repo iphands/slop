@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 86% complete (6/7 tasks)
+- Status: 100% complete (7/7 tasks)
 - Start date: 2026-12-16
 - Plan: `context/plans/02_v4l2_capture.md`
 - Evidence: `glass-probe` / `glass-cat --stats` output in `captures/probe_<date>_<variant>_<run>.txt` (gitignored). Camera: built-in `apple-isp` `/dev/video1` (NV12, 30 fps max). No ≥ 60 fps webcam available.
@@ -31,7 +31,7 @@
 | 4 | T4: `glass-probe` | `tools/glass-probe` | done | Code + gate green (fmt, clippy 0, 108 tests). Lit room 2026-12-17 ~07:07 local: `--list` → NV12 640x480@30 selected; `--controls` → 0 controls, exit 0 (T3's finding re-run through the tool); 300 frames → actual NV12 640x480@30, 29.304 fps, interval mean 34.125 / std 0.208 / p99 34.193 ms, 0 gaps, 0 drained, DQBUF p50 88 µs / p99 1.27 ms; snapshot LOOKED AT: clear grayscale room + face (luma mean 98.6). Exit 1 = the G1 ±2 % check firing on a real 2.3 % shortfall (34.1 ms frames, AE at this light level), not a tool fault — T5 measures it properly. Earlier blocker (dark room) gone. |
 | 5 | T5: Measure built-in camera | tracker Evidence, `context/v4l2.md` | done | Environment: AC online, load 0.47, no other camera user. Normal light, auto exposure (no lock possible): 3 × 900 frames → 29.291–29.307 fps, interval 34.12–34.14 ms (std 0.13–0.17), 0 gaps, 0 drained, DQBUF p50 92–98 µs, p99 451–606 µs. Same pinned to P-cores (`taskset -c 4-7`): 29.291 fps ×3, DQBUF p50 66–73 / **p99 70–80 µs**. Dim variant = the 3 dark-room runs (15.26 fps). **Expected observation REFUTED:** < 29.4 fps in normal light → G1 fails on this camera by 2.4 % (recorded, pass condition not tuned). Locked variant skipped: no controls (T3). |
 | 6 | T6: `glassd` camera mode | `crates/glassd/src/camera.rs` | done | glassd --device auto|path, --mode, --exposure, --buffers, --cpu (pin logged). 3 runs (dark room, 15 Hz): glass-cat check ok, 0 gaps, flags 0, publish−capture p99 0.83/0.80/0.11 ms (< 3 ms: CONFIRMS); spread 0.7 ms > 0.5 ms noise band (driver→DQBUF wakeup tail). Banner a88278a-dirty. ENODEV path not live-tested (built-in camera). |
-| 7 | T7: Docs + harvest | `README.md`, `context/` | pending | |
+| 7 | T7: Docs + harvest | `README.md`, `context/` | done | README *Platforms*: measured camera line (29.29 lit / 15 dark, mirrored, no controls) + the P-core pinning numbers; *Building and running* already had the real commands (Plan 03 T8). GOALS G1 annotated: fails on the built-in camera (−2.4 %). v4l2.md: T5 TODO resolved; the colorspace TODO stays, named in Follow-ups. distilled.md: v4l 0.14 Stream limitation [SOURCE stream.rs:190–202, mmap/mod.rs:1] + apple-isp facts. pitfalls.md: the mirroring mistake (stills vs live). Gate 1–3 pass (108 tests). |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
 the last three always carry a reason in the row's Notes cell.
@@ -64,4 +64,6 @@ the last three always carry a reason in the row's Notes cell.
 | Follow-up | Why | Lands in |
 |-----------|-----|----------|
 | Verify ≥ 60 fps mode selection and drain behaviour on a real fast UVC webcam | built-in camera max is 30 fps; no fast webcam available (2026-12-16) | later plan / x86 box |
-| Counting allocator to assert zero allocations in the hot loop | GOALS engineering goal; inspection only in this plan | tracking plan |
+| Counting allocator to assert zero allocations in the hot loop | GOALS engineering goal; inspection only in this plan | done in Plan 04 T8 (`examples/alloc_check`: glassd's loop allocates nothing; ort's `run` does, 8 per model run) |
+| Confirm apple-isp's colorspace field (BT.601 limited assumed; luma 17–237 observed) — the one `[TODO]` left in `v4l2.md` | not read from `VIDIOC_G_FMT`'s `colorspace`/`quantization` yet | a later capture/calibration plan |
+| Does brighter light reach the nominal 30.00 fps? | lit room gave 29.29 fps; no exposure control | next time the camera is used in daylight |

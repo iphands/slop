@@ -358,13 +358,15 @@ must match a ruler held to the screen.
 | | x86_64 | arm64 |
 |---|---|---|
 | OS | Linux | Linux (dev machine: Apple M2 under Asahi) |
-| Capture | V4L2 (UVC webcams) | V4L2 (`apple-isp` built-in camera: raw NV12; or UVC) |
+| Capture | V4L2 (UVC webcams) | V4L2 (`apple-isp` built-in camera: raw NV12, 30 fps nominal — **measured 29.29 fps in a lit room, 15 fps in a dark one**, mirrored frames, no controls; 2026-12-17; or UVC) |
 | Inference default | ONNX Runtime CPU (MLAS, AVX2/AVX-512) | ONNX Runtime + XNNPACK (NEON) |
 | Inference optional | `--features cuda`, `--features tensorrt` (NVIDIA, first-class); `openvino`, `rocm` (later) | — |
 | Client GPU | Vulkan (wgpu) | Vulkan (wgpu on Mesa Honeykrisp) |
 
 Other latency knobs the daemon will expose:
-- pin the hot thread to a performance core (`--cpu N`)
+- pin the hot thread to a performance core (`--cpu N`, implemented). On the M2, a reader left to
+  the scheduler wakes on an efficiency core: DQBUF p99 ~0.5 ms vs 70–80 µs with `taskset -c 4-7`
+  (Plan 02 T5), and inference runs several times slower (Plan 04 T8)
 - `SCHED_FIFO` when permitted (`--rt`)
 - V4L2 buffer count (default 3: one with the driver filling, one in flight, one spare)
 - exposure lock and, on UVC cameras, `exposure_dynamic_framerate=0` so the camera cannot lower
