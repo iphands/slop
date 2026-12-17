@@ -319,7 +319,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 ## Verification Checklist
 
 - [x] T1: `select_mode` tests pass: apple-isp table → NV12 640x480@30; UVC table → YUYV 320x240@60 (MJPEG excluded)
-- [ ] T2: smoke example: ~33.3 ms deltas, no gaps idle, timestamp flag recorded
+- [x] T2: smoke example: ~33.3 ms deltas, no gaps idle, timestamp flag recorded
 - [ ] T3: `apple-isp` control table recorded verbatim in `context/v4l2.md` (even if no exposure control)
 - [ ] T4: `glass-probe` exit 0 at ~30 fps; PGM snapshot looked at and recognisable
 - [ ] T5: ≥ 6 capture files; Evidence rows with mean + spread per variant

@@ -32,6 +32,19 @@ impl Mode {
         }
     }
 
+    /// The same mode with its interval fraction in lowest terms (drivers may report 1/30 as
+    /// 256/7680 — observed on apple-isp 2026-12-16).
+    pub fn reduced(mut self) -> Self {
+        fn gcd(a: u32, b: u32) -> u32 {
+            if b == 0 { a } else { gcd(b, a % b) }
+        }
+        let g = gcd(self.interval.0, self.interval.1);
+        if g > 1 {
+            self.interval = (self.interval.0 / g, self.interval.1 / g);
+        }
+        self
+    }
+
     pub fn fourcc_str(&self) -> String {
         String::from_utf8_lossy(&self.fourcc).into_owned()
     }
@@ -286,6 +299,16 @@ mod tests {
         );
         assert!(parse_mode("640x480").is_err());
         assert!(parse_mode("640x480@0").is_err());
+    }
+
+    #[test]
+    fn reduced_interval() {
+        let x = Mode {
+            interval: (256, 7680),
+            ..m(b"NV12", 640, 480, 30)
+        };
+        assert_eq!(x.reduced(), m(b"NV12", 640, 480, 30));
+        assert_eq!(m(b"NV12", 1, 1, 30).reduced().interval, (1, 30));
     }
 
     #[test]

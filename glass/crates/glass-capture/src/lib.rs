@@ -7,11 +7,15 @@
 //! (`ring`), because `v4l::io::mmap::Stream` cannot drain to the newest frame
 //! (Plan 02, *Why our own MMAP ring*).
 
+pub mod frame;
 pub mod mode;
+pub mod ring;
 
 use std::path::{Path, PathBuf};
 
+pub use frame::{Frame, PlaneLayout, plane_layout};
 pub use mode::{Mode, Prefs, enumerate_modes, parse_mode, select_mode};
+pub use ring::{Capture, Negotiated, TimestampSource};
 
 /// Whether a `/dev/video*` node can be used by glass.
 #[derive(Clone, Debug, PartialEq, Eq)]

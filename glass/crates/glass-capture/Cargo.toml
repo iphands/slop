@@ -11,5 +11,8 @@ v4l.workspace = true
 rustix.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+v4l.workspace = true
+
 [lints]
 workspace = true
