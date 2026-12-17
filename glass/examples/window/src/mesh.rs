@@ -155,6 +155,17 @@ pub fn cylinder(segments: u32) -> MeshData {
     m
 }
 
+/// Unit quad `[-1, 1]²` in the z = 0 plane, facing +Z (the world view's laptop screen; its
+/// shader derives UVs from the position).
+pub fn quad() -> MeshData {
+    let mut m = MeshData::default();
+    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        m.push(Vec3::new(x, y, 0.0), Vec3::Z);
+    }
+    m.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]); // CCW seen from +Z
+    m
+}
+
 /// The room behind the glass: floor, ceiling, back wall and side walls of a `w × h` opening at
 /// z = 0 receding to z = −`depth`. Faces point inward. Subdivided so per-vertex fog/lighting
 /// varies smoothly.
@@ -221,6 +232,7 @@ mod tests {
             ("knot", torus_knot(2.0, 3.0, 1.0, 0.3, 256, 24)),
             ("cylinder", cylinder(32)),
             ("room", room(0.3, 0.19, 0.5, 8)),
+            ("quad", quad()),
         ]
     }
 
