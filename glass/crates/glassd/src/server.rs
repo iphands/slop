@@ -121,6 +121,10 @@ impl Server {
         let accept_thread = std::thread::Builder::new()
             .name("glass-accept".into())
             .spawn(move || {
+                // Drop any clock floor inherited from the hot thread (glassd sets `uclamp.min`
+                // before binding): this thread sleeps in accept() and must not boost the cluster
+                // when it wakes. Off Linux this is an error and is ignored.
+                let _ = glass_track::sched::set_uclamp_min(0);
                 loop {
                     match accept_with(l.as_fd(), SocketFlags::CLOEXEC) {
                         Ok(fd) => {

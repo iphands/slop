@@ -62,6 +62,12 @@ struct Args {
     /// Intra-op threads per model session.
     #[arg(long, default_value_t = 4)]
     threads: usize,
+    /// Clock floor for the tracking threads: `uclamp.min`, 0..=1024 (0 = none). At 1024 the
+    /// landmark model runs at full clock under schedutil instead of starting each 30 fps frame at
+    /// the idle clock (Plan 05 T1: 9.2 → 5.7 ms; 768 gives 7.0). Unprivileged. Ignored with --fake
+    /// and --no-track.
+    #[arg(long, default_value_t = 1024, value_parser = clap::value_parser!(u32).range(0..=1024))]
+    uclamp_min: u32,
     /// The camera delivers mirrored frames: true | false (overrides `[camera] mirrored`; default
     /// false).
     #[arg(long)]
@@ -83,6 +89,20 @@ fn sleep_until(t_ns: u64) {
         tv_nsec: (t_ns % 1_000_000_000) as _,
     };
     let _ = rustix::thread::clock_nanosleep_absolute(ClockId::Monotonic, &ts);
+}
+
+/// Sets `uclamp.min` on the calling thread and logs what the kernel reports back (a cgroup clamp
+/// can lower the effective value). Failure is logged, not fatal: tracking still works, slower.
+fn set_clock_floor(value: u32) {
+    match glass_track::sched::set_uclamp_min(value).and_then(|()| glass_track::sched::uclamp_min())
+    {
+        Ok((req, eff)) => tracing::info!(
+            uclamp_min = req,
+            effective = eff,
+            "hot path clock floor set"
+        ),
+        Err(e) => tracing::warn!(uclamp_min = value, "could not set the clock floor: {e}"),
+    }
 }
 
 fn run_fake(server: &mut Server, rate: f64, stop: &AtomicBool) {
@@ -188,6 +208,8 @@ fn main() -> Result<()> {
                 filter = ?cfg.filter,
                 "tracking config"
             );
+            // Before the sessions load: ORT's intra-op pool threads inherit this thread's clamp.
+            set_clock_floor(args.uclamp_min);
             let opts = OrtOptions {
                 intra_threads: args.threads.max(1),
                 spinning: true,

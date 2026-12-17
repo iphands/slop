@@ -371,6 +371,12 @@ Other latency knobs the daemon will expose:
   the scheduler wakes on an efficiency core: DQBUF p99 ~0.5 ms vs 70–80 µs with `taskset -c 4-7`
   (Plan 02 T5), and tracked capture→publish doubles: p50 17.4 ms vs 9.3 ms pinned (Plan 04 T9).
   Until glassd pins itself, run it as `taskset -c 4-7 target/release/glassd`
+- a clock floor for the tracking threads (`--uclamp-min N`, implemented, **default 1024**, `0` =
+  none): `sched_setattr` sets `uclamp.min` before the model sessions load, so ORT's pool threads
+  inherit it. No root needed. Under schedutil, the P-cluster otherwise drops to ~1.7 GHz between
+  30 fps frames, and the landmark model starts each frame at that clock: 9.2 ms instead of 5.7 ms
+  (Plan 05 T1). 768 gives 7.0 ms; 512 gives nothing. The accept thread resets its own clamp to 0.
+  The cost is power: the P-cluster stays near 3.2 GHz through most idle gaps.
 - `SCHED_FIFO` when permitted (`--rt`)
 - V4L2 buffer count (default 3: one with the driver filling, one in flight, one spare)
 - exposure lock and, on UVC cameras, `exposure_dynamic_framerate=0` so the camera cannot lower
@@ -477,6 +483,7 @@ Live tracking (Plan 04):
 tools/fetch_models.sh                         # once: detector, 478-point landmarks, canonical face → models/
 taskset -c 4-7 target/release/glassd          # camera + tracking; pin to the P-cores (M2: cpu4-7)
 target/release/glassd --threads 2             # intra-op threads per model (default 4)
+target/release/glassd --uclamp-min 0          # no clock floor (default 1024: full clock at 30 fps)
 target/release/glassd --models /path/to/dir   # models elsewhere (default ./models)
 target/release/glassd --mirrored true         # only for a camera that mirrors its frames (default false)
 target/release/glassd --no-track              # camera without tracking: capture-timestamped packets only

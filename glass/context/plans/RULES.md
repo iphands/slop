@@ -143,7 +143,9 @@ no `glassd`), that step is `N/A — <reason>` in the tracker, never silently ski
    camera + `glass-cat --stats --count 1000` with a face in view → record p50/p99 capture→publish,
    delivered fps and dropped-frame count in the tracker Evidence table (Rule P1: ≥ 3 runs).
    Move the head left/right/up/down/near/far and record that each `viewpoint` axis moves with the
-   sign the README *Coordinate frames* section promises.
+   sign the README *Coordinate frames* section promises. glassd's log must show
+   `hot path clock floor set uclamp_min=1024 effective=1024` (the default; Plan 05 T2). Without it,
+   the landmark stage runs at the idle clock and the numbers are not comparable.
 7. **Look at it** (`examples/window`, any HUD or human-read output): run it and look — a human or a
    screenshot confirms the parallax / output. A passing build says nothing about what is on screen.
    For `examples/window`, with `glassd --fake` running, capture and LOOK at every layout:
