@@ -239,6 +239,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "glass-probe"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "glass-capture",
+ "rustix 1.1.6",
+ "tracing-subscriber",
+ "v4l",
+]
+
+[[package]]
 name = "glass-proto"
 version = "0.1.0"
 dependencies = [

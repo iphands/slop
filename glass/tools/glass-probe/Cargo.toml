@@ -1,0 +1,18 @@
+[package]
+name = "glass-probe"
+description = "List cameras and modes, dump controls, and measure delivered fps, jitter, gaps and latency"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+glass-capture.workspace = true
+v4l.workspace = true
+rustix.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

@@ -28,7 +28,7 @@
 | 1 | T1: Device discovery + mode selection | `crates/glass-capture/src/mode.rs` | done | 7 unit tests: apple-isp table → NV12 640x480@30 (landscape over portrait); UVC table → YUYV 320x240@60, MJPG 640x480@120 only with allow_mjpeg; GREY>NV12>YUYV at equal fps; exact fraction compare (29.97 < 30); empty → None; parse_mode. |
 | 2 | T2: MMAP ring, drain-to-newest | `crates/glass-capture/src/{ring,frame}.rs` | done | Ring works on apple-isp: seq +1 every frame, drained 0, DQBUF lag 0.05–0.10 ms, TIMESTAMP_MONOTONIC + EOF. Expected ~33.3 ms deltas REFUTED in this light: AE drops to 15 fps (66.6 ms) after ~11 frames (y-mean 15, dark room) → T3/T5. 3 plane-layout tests + reduced() test. |
 | 3 | T3: Exposure control | `crates/glass-capture/src/controls.rs` | done | apple-isp: QUERYCTRL + QUERY_EXT_CTRL → ENOTTY, 0 controls; apply_exposure(Locked) → Unsupported, exit 0. Recorded verbatim in v4l2.md. 5 plan_exposure unit tests (UVC clamp to period, lock keeps current, empty → Err). |
-| 4 | T4: `glass-probe` | `tools/glass-probe` | pending | |
+| 4 | T4: `glass-probe` | `tools/glass-probe` | blocked | Code + gate green; --list/--controls OK; G1 check fires correctly (exit 1). BLOCKED on light: scene is black (Y 12–21, ffmpeg independent capture also black) → 15.26 fps, PGM is noise. Needs a lit room to finish Verify + gate step 7 look. |
 | 5 | T5: Measure built-in camera | tracker Evidence, `context/v4l2.md` | pending | |
 | 6 | T6: `glassd` camera mode | `crates/glassd/src/camera.rs` | pending | |
 | 7 | T7: Docs + harvest | `README.md`, `context/` | pending | |
@@ -42,12 +42,15 @@ the last three always carry a reason in the row's Notes cell.
 |------|------------------------------------|--------|------|----------------|
 | 2026-12-16 | VIDIOC_ENUM_FRAMEINTERVALS probe (scratch python, `/dev/video1`, NV12) | 30 fps only, all sizes | 1 | enumeration is deterministic |
 | 2026-12-16 ~23:55 local, room dark | `target/release/examples/smoke /dev/video1 150` (NV12 640x480 req 1/30, 3 bufs, auto exposure) | frames 1–11: Δt 31.1–34.2 ms; frame 11 onward: Δt 66.6 ms (15 fps) for 139/150; seq +1 always; drained 0; DQBUF lag 0.05–0.10 ms; y-mean 15/255 | 3 (2× 90 frames, 1× 150) | same switch every run; dim-light AE behaviour, not a ring bug |
+| 2026-12-17 ~00:00 local, room dark | `glass-probe /dev/video1 --frames 300` (+ --snapshot on run 1) → captures/probe_2026-12-17_apple-isp_640x480_{1,2,3}.txt | 15.264 fps (all 3); interval mean 65.512 ms std 5.99 ms p99 66.69 ms; 0 gaps; 0 drained; DQBUF lat p50 85–101 µs, p99 113–856 µs; exit 1 (G1 FAIL) | 3 | fps identical across runs; DQBUF p99 varies 113–856 µs (scheduling noise) |
+| 2026-12-17 ~00:00 local | snapshot PGM (luma min 12 max 21 mean 15.7) vs `ffmpeg -f v4l2 -input_format nv12 -video_size 640x480` frame 60 | both black: no scene structure; ffmpeg gray mean 0.2/255 (full-range, i.e. Y≈16) | 1 each | camera sees no light — environment, not a frame-path bug |
 
 ## Notes / Deviations
 - **T2 Expected observation refuted as written (Rule E):** the plan expected ~33.3 ms deltas. In a dark room (y-mean 15/255) apple-isp delivers 30 fps for ~11 frames, then 15 fps — auto exposure lengthening past the 33 ms frame period, the hazard `context/v4l2.md` predicted. The ring itself is correct (no gaps, no drains, monotonic timestamps). Whether exposure can be locked is T3; daylight vs dim numbers are T5.
 - T2: apple-isp reports the negotiated interval as **256/7680** (= 1/30); comparing `(n, d)` tuples flagged a bogus "driver adjusted the mode". `Mode::reduced()` normalises before comparing.
 - **T3 Verify deviation:** the Verify names `glass-probe --controls`, which T4 builds; T3 was verified with `examples/controls.rs` (same `list_controls` + `apply_exposure` calls). T4 re-runs it through glass-probe.
 - **T3 finding:** apple-isp exposes **no** V4L2 controls (ENOTTY), so the dim-light 30→15 fps drop seen in T2 cannot be fixed by locking exposure on this camera. The code path is still right for UVC cameras (unit-tested, not live-tested — no UVC camera here).
+- **T4 blocked (environment):** at ~midnight the room is dark enough that the camera returns video black (Y≈16) — confirmed by an independent ffmpeg capture — so AE runs at 15 fps and the snapshot has nothing to look at. Unblock: light the room (or daylight), rerun the T4 Verify, LOOK at the PGM. T5 needs the same.
 
 ## Follow-ups
 
