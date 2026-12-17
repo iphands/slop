@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 30% complete (3/10 tasks)
+- Status: 27% complete (3/11 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/05_inference_perf_m2.md`
 - Evidence: `captures/p05_*` (gitignored) + the Evidence table below. M2 Air, Asahi aarch64,
@@ -19,8 +19,9 @@
    measurement (the user's normal is `balanced`, do not change it). Use a private `GLASS_SOCKET`
    in the session scratchpad — the user may be running glassd on the default socket. Sample CPU
    frequency with the sampler pinned to cpu0.
-3. Ordering: Wave 1 (T1 → T2 → T3 (may skip on T1's evidence) → T4), then Wave 2 (T5 first — it
-   decides T8; T6 and T7 are independent; T9 after T6–T8; T10 last). T4 and T9 run on Plan 08's
+3. Ordering: Wave 1 (T1 → T2 → T3 (may skip on T1's evidence) → T4), then Wave 2 (**T11 first**:
+   the clip harness every later timing uses; then T5 — it decides T8; T6 and T7 are independent;
+   T9 after T6–T8; T10 last). Ask the user before every measurement set; `balanced` first. T4 and T9 run on Plan 08's
    replay (no human; revised 2026-12-17). T6 and T8 need the human; ask at the start of each.
 4. Restore the system state after the session: no lingering glassd/lm_timing you started (stop by
    pid), no changed tuned profile or sysfs knobs.
@@ -48,6 +49,7 @@
 | 8 | T8: model-level options (conditional on T5) | `tools/` | pending | human: python venv |
 | 9 | T9: adopt the winner, measure on replay, G2 verdict | backend default, GOALS | pending | replay (Plan 08) |
 | 10 | T10: docs and harvest | README, GOALS, `context/` | pending | |
+| 11 | T11: `lm_timing --clip` (runs before T5) | `examples/lm_timing.rs`, `tracker.rs` | pending | Added by revision 2026-12-17 (user request) |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
 the last three always carry a reason in the row's Notes cell.

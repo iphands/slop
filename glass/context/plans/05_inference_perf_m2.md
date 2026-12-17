@@ -3,6 +3,7 @@
 > **Status**: in-progress
 > **Created**: 2026-12-17
 > **Revised**: 2026-12-17 — T4 and T9 run on `glassd --replay` of a recorded clip (Plan 08) instead of a person at the webcam (user request after T4 was stopped); Plan 05 now depends on Plan 08.
+> **Revised**: 2026-12-17 — added T11, `lm_timing --clip` (user request): Wave 2 timings and parity run over every frame of the recorded still clip with tracker-derived ROIs, with the single-frame number kept alongside for continuity.
 > **Depends on**: Plan 04, Plan 08
 > **Goal**: Bring glassd's live capture→publish latency on the M2 to G2 (p50 < 5 ms, p99 < 8 ms) under the user's normal tuned `balanced` profile.
 > **Agent**: implementation agent
@@ -276,6 +277,50 @@ replay-vs-live parity.
 
 Wave 2 exits when T9 picks the backend/model and records live numbers.
 
+**Input for every Wave 2 timing (revised 2026-12-17):** `lm_timing --clip <Plan 08 still clip>`
+(T11) gives the primary number. The single-frame `$F` number is reported alongside it for
+continuity with T1 and Plan 04. Parity checks (T6–T8) compare landmarks over every 30th clip frame
+(max px difference), not one crop. **Ask the user before each measurement set**, and check
+`tuned-adm active` = `balanced` first.
+
+### T11: `lm_timing --clip`: time the landmark model over a recorded clip (before T5)
+
+*Numbered T11 because tasks are never renumbered; it runs first in Wave 2.*
+
+**File**: `crates/glass-track/examples/lm_timing.rs`, `crates/glass-track/src/tracker.rs`
+
+**What to do**:
+- `Tracker::roi(&self) -> Option<Roi>`: a read-only getter for the ROI the next frame will use.
+- `lm_timing --clip <file.glassrec> [--runs N]`. `input` (the single frame) becomes optional; give
+  exactly one of the two.
+  1. **Pre-pass** (untimed): load the clip (`glass_capture::Clip::load`), run a `Tracker`
+     (detector + landmarks, the same models) forward over every frame, and record the ROI each
+     frame's landmark run used: the tracker's ROI before the step, or, for a re-detection frame, the
+     ROI after it. Print `clip: <n> frames, tracked <t>, re-detections <r>`.
+  2. **Timed loop**: for run `i` (default `N` = frames, so each frame once), warp frame `i mod n`
+     with its ROI into the input buffer (**outside** the timed region), honour `--gap-ms`, then time
+     `run()` only. Report the p50/p99 line as `clip (<n> frames)`. `--uclamp-min` applies as today.
+- Without `--clip`, the output is unchanged (T1's matrix stays reproducible).
+
+**Verify**:
+```bash
+lm_timing --clip captures/rec_2026-12-17_still_90s.glassrec --threads 4 --uclamp-min 1024 --runs 300 --gap-ms 0
+# → "clip: 2700 frames, tracked 2700 (or 2699), re-detections 0–1"; a p50 line; no panic
+# project gate 1–4
+```
+Then, **after asking the user** (`balanced`, AC): 3 runs each of `--clip` and the single frame `$F`
+at `--uclamp-min 1024`, `--gap-ms 0` and `--gap-ms 25`, pinned `taskset -c 4-7` (the T1 conditions).
+
+**Expected observation** (written 2026-12-17, before running):
+- **Confirms (the single frame is representative)**: clip p50 within 5 % of the single-frame p50
+  at the same settings.
+- **Refutes**: > 5 % apart. The clip number then becomes the reference for T5–T9, and Notes record
+  that T1's single-frame numbers are biased.
+- **Watch**: whether the clip shows the intermittent ~12.4 ms windows (Plan 08 T5) inside
+  `lm_timing`, which has no camera and runs no detector in its timed loop.
+
+**Commit**: `[glass][P5][T11][track] add lm_timing --clip; compare clip vs single-frame landmark timing`
+
 ### T5: per-op profile of the landmark model
 
 **File**: `crates/glass-track/examples/lm_timing.rs`, `tools/ort_profile_summary.py` (*new*, stdlib only)
@@ -415,7 +460,8 @@ asked, not written silently.
 |------|--------|----------|
 | `crates/glass-track/src/sched.rs` (*new*) | uclamp + P-core detection | P0 |
 | `crates/glassd/src/main.rs` | `--uclamp-min`, default placement | P0 |
-| `crates/glass-track/examples/lm_timing.rs` | `--uclamp-min`, `--profile`, `--ep`, `--backend` | P0 |
+| `crates/glass-track/examples/lm_timing.rs` | `--uclamp-min`, `--clip`, `--profile`, `--ep`, `--backend` | P0 |
+| `crates/glass-track/src/tracker.rs` | `Tracker::roi()` getter (T11) | P1 |
 | `crates/glass-track/src/backend.rs` | XNNPACK EP option (feature), tract backend (feature) | P1 |
 | `crates/glass-track/Cargo.toml`, `Cargo.toml` | features `xnnpack`, `tract`; `libc` if needed | P1 |
 | `tools/build_ort_xnnpack.sh` (*new*) | reproducible ORT source build | P1 |
@@ -460,6 +506,7 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 - [x] T2: every ORT worker and the hot thread show `uclamp.min N` in `/proc/<pid>/task/*/sched`; `--uclamp-min 0` shows 0
 - [x] T3: all tracking threads on cpus 4–7 by default — or skipped with T1's placement evidence
 - [ ] T4: replay 3 × 1000 + 10 000 packets with new defaults; p50/p99, stage timings and thread placement in Evidence
+- [ ] T11: `lm_timing --clip` times all clip frames with tracker ROIs; clip vs single-frame p50 recorded (3 runs each, both gaps)
 - [ ] T5: per-op profile summary recorded; total within 10 % of `lm_timing`
 - [ ] T6: XNNPACK build reproducible from `tools/build_ort_xnnpack.sh`; p50 and parity recorded (or `blocked` with reason)
 - [ ] T7: tract p50 and parity recorded; default build unaffected
