@@ -106,8 +106,10 @@ section**, which always stays last. Keep it dense.
 
 - With positions in m and speeds ~0.1–1 m/s, `beta = 0.02` barely moves the cutoff: a 5 cm step at
   60 Hz lags ≥ 2 frames. glass defaults: `min_cutoff 0.5 Hz, beta 50 /(m/s), d_cutoff 1 Hz` → step
-  half-way in 1 frame, 2 mm RMS white jitter → 0.6 mm (`glass-track/src/filter.rs` tests). MediaPipe's
-  landmark smoother uses beta 80 in normalised image units — same order once rescaled.
+  half-way in 1 frame, 2 mm RMS white jitter → 0.6 mm (`glass-track/src/filter.rs` tests). For
+  comparison, MediaPipe's face landmark smoother: `min_cutoff 0.05, beta 80, derivate_cutoff 1.0`
+  (`tasks/cc/vision/face_landmarker/face_landmarks_detector_graph.cc`, fetched 2026-12-17) — on its
+  landmark coordinates, not metres (its value scaling was not checked).
 - The paper's reference code differentiates against the *filtered* previous value; on a ramp that
   biases the derivative by lag·rate. Differentiate against the *raw* previous sample and the filtered
   derivative is an unbiased velocity (ramp within 2 %) — usable as `viewpoint_vel`.
