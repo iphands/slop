@@ -315,7 +315,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 ## Verification Checklist
 
 - [x] T1: adapter log names the Asahi GPU; present mode logged; fullscreen clear colour seen
-- [ ] T2: `offaxis` tests 5 passed, incl. screen-plane invariance across 3 eye positions
+- [x] T2: `offaxis` tests 5 passed, incl. screen-plane invariance across 3 eye positions
 - [ ] T3: mesh tests pass (unit normals, room edges == screen rect)
 - [ ] T4: screenshot shows lit room with shadows + wall grid; inspected (file in `captures/`)
 - [ ] T5: with `glassd --fake`, screen-plane objects stay fixed while depth layers parallax in opposite directions; mouse fallback works without glassd
