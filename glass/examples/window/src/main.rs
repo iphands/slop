@@ -176,6 +176,7 @@ impl App {
                 eye: Vec3::from_slice(e),
                 source: input::Source::Mouse,
                 pose_age_ns: None,
+                pose: glass_window::world::DummyPose::facing_screen(Vec3::from_slice(e)),
             },
             None => self.eye_src.sample(size, present_delay_ns),
         };
@@ -235,6 +236,15 @@ impl App {
             } else {
                 sample.source.label()
             };
+            let d = &sample.pose;
+            tracing::debug!(
+                tracked = d.tracked,
+                head = %d.head_pos,
+                quat = %d.head_quat,
+                eye_l = %d.eye_l,
+                eye_r = %d.eye_r,
+                "dummy pose"
+            );
             gpu.window.set_title(&format!(
                 "glass-window | {fps:.0} fps | {cpu_ms:.1} ms | pose {pose} | {source} | {}",
                 self.layout.label()

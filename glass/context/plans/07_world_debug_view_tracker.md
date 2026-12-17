@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 11% complete (1/9 tasks)
+- Status: 22% complete (2/9 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/07_world_debug_view.md`
 - Evidence: `captures/window_<date>_p7*.{ppm,txt}` (gitignored); M2 Air, Asahi, labwc/Wayland, fullscreen 2559x1599, `glassd --fake` unless a row says live camera
@@ -29,7 +29,7 @@
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
 | 1 | T1: View layouts, keys and `--view` | `examples/window/src/view.rs`, `main.rs` | done | 5 `view_` tests pass (key sequences, parse, inset rect at 2559x1599/1280x800, tiny windows); `--view world`/`pip-swapped` log `view=…` at start; bad value rejected. Live key presses → T7 human check (no key injector here) |
-| 2 | T2: Dummy pose source | `examples/window/src/world.rs`, `input.rs` | pending | |
+| 2 | T2: Dummy pose source | `examples/window/src/world.rs`, `input.rs` | done | 4 `world_pose` tests (verbatim copy, derived eyes + bad quat, hold-freeze, mouse). Live: `--fake` → `tracked=true`, raw fields moving; no glassd → `tracked=false`, eyes at (±0.0315, 0, 0.6). Pose logged at debug until T6 reads it |
 | 3 | T3: Read `[camera]` geometry in glass-window | `examples/window/src/config.rs` | pending | |
 | 4 | T4: World geometry and the fixed observer camera | `examples/window/src/world.rs` | pending | |
 | 5 | T5: Offscreen real view + compose pass | `render.rs`, `compose.rs`, `shaders/compose.wgsl` | pending | baseline bench first |
@@ -49,6 +49,8 @@ the last three always carry a reason in the row's Notes cell.
 ## Notes / Deviations
 
 - **T1:** live 1/2/P/Tab presses not exercised by the agent: no `wtype`/`ydotool` on the box (`which` 2026-12-17), never install tools unasked. The key → `Layout::on_key` wiring is four match arms; the transitions are unit-tested; the human presses the keys in T7 (already in T7's Verify).
+- **T2 (plan premise corrected):** the plan put the untracked dummy's head "9 cm behind the render eye" (fake's convention). The real tracker's `head_pos` is the canonical-face origin, 3.5 cm behind / 2.6 cm below the eyes (`models/canonical_face_model.obj`, now in `distilled.md`). `EYE_MID_IN_HEAD = (0, 0.026, −0.035)` is used for both derived cases; T4 anchors the drawn head on the eyes, not on `head_pos`.
+- **T2:** `EyeSample.pose` has no reader until T6; it is logged at `debug` with the title HUD update (`RUST_LOG=glass_window=debug`) so clippy's dead-field lint passes and the pose is observable.
 - **T1:** the 16 px margin is measured to the inset's **border** (outer edge), not its content: content x = W − 16 − 2 − w. At 2559x1599 the content is 640x400 at (1901, 18).
 
 ## Follow-ups

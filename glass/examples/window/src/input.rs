@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use glam::Vec3;
 use glass_client::{Packet, Subscriber, flags, now_monotonic_ns};
 use glass_window::eye::{self, Recenter};
+use glass_window::world::{DummyPose, PoseInput, TrackedHead, dummy_pose};
 
 const RECONNECT_EVERY: Duration = Duration::from_secs(2);
 
@@ -48,6 +49,7 @@ pub struct EyeSource {
     pub predict: bool,
     recenter: Recenter,
     last_raw: Vec3,
+    last_pose: Option<DummyPose>,
 }
 
 /// One frame's answer.
@@ -57,6 +59,9 @@ pub struct EyeSample {
     pub source: Source,
     /// now − t_capture of the pose used, if any.
     pub pose_age_ns: Option<u64>,
+    /// Where the tracker believes the user is (world view): raw packet pose, frozen on
+    /// no-face/stale, or a dummy facing the screen at the render eye.
+    pub pose: DummyPose,
 }
 
 impl EyeSource {
@@ -71,6 +76,7 @@ impl EyeSource {
             predict,
             recenter: Recenter::default(),
             last_raw: Vec3::new(0.0, 0.0, eye::Z_DEFAULT),
+            last_pose: None,
         };
         s.try_connect();
         s
@@ -104,6 +110,7 @@ impl EyeSource {
     pub fn sample(&mut self, window_size: (u32, u32), present_delay_ns: u64) -> EyeSample {
         let now = now_monotonic_ns();
         let mut out = None;
+        let mut pose_in = None;
         if self.mode == Mode::Auto {
             if self.sub.is_none() && self.last_try.is_none_or(|t| t.elapsed() >= RECONNECT_EVERY) {
                 self.try_connect();
@@ -123,6 +130,16 @@ impl EyeSource {
                 && let Some(p) = &self.last_packet
             {
                 let age = now.saturating_sub(p.t_capture_ns);
+                let fresh = p.has(flags::FACE) && !eye::is_stale(now, p.t_capture_ns);
+                pose_in = Some(if fresh {
+                    PoseInput::Tracked(TrackedHead {
+                        head_pos: p.head_pos,
+                        head_quat: p.head_quat,
+                        eyes: p.has(flags::EYES).then_some((p.eye_l, p.eye_r)),
+                    })
+                } else {
+                    PoseInput::Hold
+                });
                 let (raw, source) = if !p.has(flags::FACE) {
                     (self.last_raw, Source::GlassNoFace)
                 } else if eye::is_stale(now, p.t_capture_ns) {
@@ -151,10 +168,14 @@ impl EyeSource {
             )
         });
         self.last_raw = raw;
+        let eye = self.recenter.apply(raw);
+        let pose = dummy_pose(pose_in.unwrap_or(PoseInput::Eye(eye)), self.last_pose);
+        self.last_pose = Some(pose);
         EyeSample {
-            eye: self.recenter.apply(raw),
+            eye,
             source,
             pose_age_ns,
+            pose,
         }
     }
 }

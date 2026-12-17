@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 07** — Debug world view + PiP in glass-window: in progress, 1/9 tasks done; next T2 (dummy pose source).
+- **Plan 07** — Debug world view + PiP in glass-window: in progress, 2/9 tasks done; next T3 (`[camera]` geometry in glass-window).
 
 Plan 05 is pending (not started).
 

@@ -167,6 +167,18 @@ section**, which always stays last. Keep it dense.
   that is not pinned to an E-core keeps the cluster busy and hides the effect.
 - Rest jitter: frame-to-frame 0.02–0.13 mm (RMS/√2); 10 s SD 0.1–3.7 mm, dominated by body sway.
 
+## Packet `head_pos` is the canonical-face origin, not the head's centre [REPO][LIVE 2026-12-17]
+
+- Real tracker: `head_pos` = EPnP `pose.t` mapped to screen (`glass-track/src/pipeline.rs:171`) = the
+  MediaPipe canonical face's origin. Its eye centres (mean of corner vertices 33/133 and 263/362,
+  `models/canonical_face_model.obj`) sit at (±3.15, +2.62, +3.47) cm canonical → **eye midpoint =
+  head_pos + q·(0, +0.026, −0.035) m** head-local (−Z = toward the nose). The origin is ~3.5 cm
+  behind the eyes, ~2.6 cm below them — inside the face, not the skull's centre (~9–10 cm back).
+- `glassd --fake` uses a different convention: `head_pos` = eye midpoint + 9 cm z, same height
+  (`glassd/src/fake.rs:36`; live log, Plan 07 T2).
+- Clients that draw a head (glass-window world view) anchor it on `eye_l`/`eye_r` + `head_quat`, not
+  on `head_pos`, so both conventions render alike.
+
 ## Open Questions
 
 <!-- Things we believe but have not confirmed. Check here before trusting a related assumption;

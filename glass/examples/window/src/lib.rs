@@ -9,3 +9,4 @@ pub mod platform;
 pub mod scene;
 pub mod stats;
 pub mod view;
+pub mod world;
