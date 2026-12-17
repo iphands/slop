@@ -10,6 +10,7 @@ use glam::Vec3;
 use glass_window::config;
 use glass_window::eye::{self as eyemath, Ema};
 use glass_window::scene::Scene;
+use glass_window::stats::Samples;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -64,6 +65,10 @@ struct Args {
     /// Overlay a 1 cm grid on the glass plane (hold a ruler to the screen to check the size).
     #[arg(long)]
     debug_grid: bool,
+    /// Benchmark: run fullscreen for this many seconds, then print frame-time stats and exit
+    /// (start `glassd --fake` first so the eye path is exercised).
+    #[arg(long, value_name = "SECONDS")]
+    bench: Option<f64>,
 }
 
 #[derive(Debug)]
@@ -80,6 +85,10 @@ struct App {
     cpu_ema: Ema,
     title_at: Instant,
     last_source: Option<input::Source>,
+    /// CPU frame time (acquire → present returned) and present-to-present interval, ms.
+    cpu_ms: Samples,
+    present_ms: Samples,
+    last_present: Option<Instant>,
     started: Instant,
     error: Option<anyhow::Error>,
     captured: bool,
@@ -186,7 +195,13 @@ impl App {
         gpu.queue.submit([enc.finish()]);
         gpu.window.pre_present_notify();
         gpu.queue.present(frame); // wgpu 31: presentation moved to Queue
-        let cpu_ms = self.cpu_ema.update(t_start.elapsed().as_secs_f64() * 1e3);
+        let now = Instant::now();
+        let cpu = (now - t_start).as_secs_f64() * 1e3;
+        self.cpu_ms.push(cpu as f32);
+        if let Some(prev) = self.last_present.replace(now) {
+            self.present_ms.push((now - prev).as_secs_f32() * 1e3);
+        }
+        let cpu_ms = self.cpu_ema.update(cpu);
         if self.title_at.elapsed() >= Duration::from_millis(250) {
             self.title_at = Instant::now();
             let fps = self.frame_ema.get().map_or(0.0, |dt| 1.0 / dt);
@@ -321,8 +336,13 @@ fn main() -> Result<()> {
                 tracing_subscriber::EnvFilter::new("info,wgpu_core=warn,wgpu_hal=warn")
             }),
         )
+        .with_writer(std::io::stderr) // stdout carries the --bench stats
         .init();
-    let args = Args::parse();
+    let mut args = Args::parse();
+    if let Some(secs) = args.bench {
+        args.exit_after = Some(secs);
+        args.windowed = false;
+    }
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let cli_mm = args.screen_mm.as_ref().map(|v| (v[0], v[1]));
@@ -360,11 +380,38 @@ fn main() -> Result<()> {
         cpu_ema: Ema::new(0.1),
         title_at: Instant::now(),
         last_source: None,
+        cpu_ms: Samples::with_capacity(1 << 16),
+        present_ms: Samples::with_capacity(1 << 16),
+        last_present: None,
         started: Instant::now(),
         error: None,
         captured: false,
     };
     event_loop.run_app(&mut app)?;
+    let fmt = |name: &str, s: &mut Samples| match s.summary() {
+        Some(x) => println!(
+            "{name:<18} n {:>6}  p50 {:>7.3} ms  p99 {:>7.3} ms  max {:>7.3} ms  (dropped {})",
+            x.n,
+            x.p50,
+            x.p99,
+            x.max,
+            s.dropped()
+        ),
+        None => println!("{name:<18} no samples"),
+    };
+    if let Some(g) = &app.gpu {
+        println!(
+            "adapter {} | {:?} | {}x{} | msaa {} | shadows {}",
+            g.adapter_info.name,
+            g.config.present_mode,
+            g.config.width,
+            g.config.height,
+            app.args.msaa,
+            !app.args.no_shadows
+        );
+    }
+    fmt("cpu frame", &mut app.cpu_ms);
+    fmt("present interval", &mut app.present_ms);
     match app.error {
         Some(e) => Err(e),
         None => {
