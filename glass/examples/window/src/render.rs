@@ -42,7 +42,8 @@ struct InstGpu {
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct TonemapGpu {
     exposure: f32,
-    _pad: [f32; 3],
+    grid: f32,
+    px_per_cm: [f32; 2],
 }
 
 /// Render options that change pipelines (fixed for a run; T7 compares them).
@@ -50,6 +51,8 @@ struct TonemapGpu {
 pub struct Options {
     pub msaa: u32,
     pub shadows: bool,
+    /// Overlay a 1 cm grid on the glass plane (`--debug-grid`, for the ruler check).
+    pub debug_grid: bool,
 }
 
 #[derive(Debug)]
@@ -83,6 +86,7 @@ pub struct Renderer {
     tonemap_bgl: wgpu::BindGroupLayout,
     tonemap_buf: wgpu::Buffer,
     targets: Targets,
+    size_px: (u32, u32),
     light_view_proj: Mat4,
     light_dir: Vec3,
 }
@@ -377,7 +381,8 @@ impl Renderer {
             label: Some("tonemap"),
             contents: bytemuck::bytes_of(&TonemapGpu {
                 exposure: 1.0,
-                _pad: [0.0; 3],
+                grid: 0.0,
+                px_per_cm: [1.0, 1.0],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -426,6 +431,7 @@ impl Renderer {
             tonemap_bgl,
             tonemap_buf,
             targets,
+            size_px: (width.max(1), height.max(1)),
             light_view_proj,
             light_dir,
         }
@@ -505,6 +511,7 @@ impl Renderer {
             height,
             self.opts.msaa,
         );
+        self.size_px = (width.max(1), height.max(1));
     }
 
     /// Upload this frame's camera + instances and record all passes into `enc`, ending in
@@ -549,6 +556,15 @@ impl Renderer {
             };
         }
         queue.write_buffer(&self.inst_buf, 0, bytemuck::cast_slice(&self.inst_cpu));
+        let tm = TonemapGpu {
+            exposure: 1.0,
+            grid: self.opts.debug_grid as u32 as f32,
+            px_per_cm: [
+                self.size_px.0 as f32 / (scene.screen.w_m * 100.0),
+                self.size_px.1 as f32 / (scene.screen.h_m * 100.0),
+            ],
+        };
+        queue.write_buffer(&self.tonemap_buf, 0, bytemuck::bytes_of(&tm));
 
         if self.opts.shadows {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {

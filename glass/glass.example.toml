@@ -1,0 +1,13 @@
+# glass configuration — copy to ./glass.toml or $XDG_CONFIG_HOME/glass/glass.toml.
+
+# Visible (lit) area of the display the window client renders on, in millimetres. The window
+# effect depends on this being right: too small and the world "swims" against the head; too large
+# and it lags behind. Check it with `glass-window --debug-grid` and a ruler held to the screen:
+# 10 grid cells must measure 10.0 cm.
+#
+# M2 MacBook Air 13.6" (eDP-1, 2560x1600): the values below come from the panel spec
+# (2560x1600 px at 224 ppi). They have NOT yet been ruler-measured; replace with the measured
+# visible area and note the date here.
+[screen]
+width_mm = 290.3
+height_mm = 181.4

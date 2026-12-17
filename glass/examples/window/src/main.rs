@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use clap::Parser;
 use glam::Vec3;
+use glass_window::config;
 use glass_window::eye::{self as eyemath, Ema};
-use glass_window::offaxis::Screen;
 use glass_window::scene::Scene;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
@@ -20,13 +20,6 @@ mod capture;
 mod gpu;
 mod input;
 mod render;
-
-/// Uncalibrated default until `[screen]` config lands (T6): the M2 Air 13.6" panel from its
-/// spec, 2560x1600 px at 224 ppi = 290.3 x 181.4 mm. The panel's EDID is empty.
-const DEFAULT_SCREEN: Screen = Screen {
-    w_m: 0.2903,
-    h_m: 0.1814,
-};
 
 #[derive(Debug, Parser)]
 #[command(version, about)]
@@ -61,6 +54,16 @@ struct Args {
     /// Disable the shadow pass.
     #[arg(long)]
     no_shadows: bool,
+    /// Config file with a `[screen]` section (default: ./glass.toml, then
+    /// $XDG_CONFIG_HOME/glass/glass.toml).
+    #[arg(long)]
+    config: Option<std::path::PathBuf>,
+    /// Visible panel size in millimetres (overrides the config file).
+    #[arg(long, num_args = 2, value_names = ["W", "H"])]
+    screen_mm: Option<Vec<f32>>,
+    /// Overlay a 1 cm grid on the glass plane (hold a ruler to the screen to check the size).
+    #[arg(long)]
+    debug_grid: bool,
 }
 
 #[derive(Debug)]
@@ -69,6 +72,8 @@ struct App {
     gpu: Option<gpu::Gpu>,
     renderer: Option<render::Renderer>,
     scene: Scene,
+    /// Physical size of the whole panel (mm) from CLI / config / default.
+    panel_mm: (f32, f32),
     eye_src: input::EyeSource,
     last_frame: Option<Instant>,
     frame_ema: Ema,
@@ -81,6 +86,47 @@ struct App {
 }
 
 impl App {
+    /// (Re)build the scene and renderer for the window's current physical size, or just resize
+    /// the render targets when the physical size did not change.
+    fn fit_to_window(&mut self) {
+        let Some(g) = self.gpu.as_ref() else { return };
+        let px = (g.config.width, g.config.height);
+        let monitor_px = g
+            .window
+            .current_monitor()
+            .map(|m| (m.size().width, m.size().height))
+            .unwrap_or(px);
+        let screen = config::window_screen(self.panel_mm, monitor_px, px);
+        let same = (screen.w_m - self.scene.screen.w_m).abs() < 5e-5
+            && (screen.h_m - self.scene.screen.h_m).abs() < 5e-5;
+        match self.renderer.as_mut() {
+            Some(r) if same => r.resize(&g.device, px.0, px.1),
+            _ => {
+                self.scene = Scene::new(screen);
+                let opts = render::Options {
+                    msaa: self.args.msaa,
+                    shadows: !self.args.no_shadows,
+                    debug_grid: self.args.debug_grid,
+                };
+                tracing::info!(
+                    ?opts,
+                    window_px = ?px,
+                    ?monitor_px,
+                    glass_mm = format_args!("{:.1} x {:.1}", screen.w_m * 1e3, screen.h_m * 1e3),
+                    "renderer"
+                );
+                self.renderer = Some(render::Renderer::new(
+                    &g.device,
+                    g.config.format,
+                    px.0,
+                    px.1,
+                    &self.scene,
+                    opts,
+                ));
+            }
+        }
+    }
+
     fn render(&mut self) {
         let (Some(gpu), Some(renderer)) = (self.gpu.as_mut(), self.renderer.as_mut()) else {
             return;
@@ -190,21 +236,9 @@ impl ApplicationHandler for App {
             Ok(g) => {
                 g.window
                     .set_title(&format!("glass-window | {}", g.adapter_info.name));
-                let opts = render::Options {
-                    msaa: self.args.msaa,
-                    shadows: !self.args.no_shadows,
-                };
-                tracing::info!(?opts, screen = ?self.scene.screen, "renderer");
-                self.renderer = Some(render::Renderer::new(
-                    &g.device,
-                    g.config.format,
-                    g.config.width,
-                    g.config.height,
-                    &self.scene,
-                    opts,
-                ));
                 g.window.request_redraw();
                 self.gpu = Some(g);
+                self.fit_to_window();
             }
             Err(e) => {
                 self.error = Some(e);
@@ -219,10 +253,8 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(g) = self.gpu.as_mut() {
                     g.resize(size.width, size.height);
-                    if let Some(r) = self.renderer.as_mut() {
-                        r.resize(&g.device, g.config.width, g.config.height);
-                    }
                 }
+                self.fit_to_window();
             }
             WindowEvent::KeyboardInput {
                 event:
@@ -293,6 +325,18 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
+    let cli_mm = args.screen_mm.as_ref().map(|v| (v[0], v[1]));
+    let (panel_mm, origin) =
+        config::resolve_mm(cli_mm, args.config.as_deref()).map_err(anyhow::Error::msg)?;
+    match &origin {
+        config::Origin::Uncalibrated => tracing::warn!(
+            "screen size UNCALIBRATED: using {:.1} x {:.1} mm (M2 Air spec); set [screen] in \
+             glass.toml or pass --screen-mm, then check with --debug-grid and a ruler",
+            panel_mm.0,
+            panel_mm.1
+        ),
+        o => tracing::info!(?o, "screen {:.1} x {:.1} mm", panel_mm.0, panel_mm.1),
+    }
     let eye_src = input::EyeSource::new(
         if args.mouse {
             input::Mode::Mouse
@@ -305,7 +349,11 @@ fn main() -> Result<()> {
         args,
         gpu: None,
         renderer: None,
-        scene: Scene::new(DEFAULT_SCREEN),
+        scene: Scene::new(glass_window::offaxis::Screen {
+            w_m: panel_mm.0 * 1e-3,
+            h_m: panel_mm.1 * 1e-3,
+        }),
+        panel_mm,
         eye_src,
         last_frame: None,
         frame_ema: Ema::new(0.1),

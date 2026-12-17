@@ -31,7 +31,7 @@
 | 3 | T3: Procedural meshes + scene | `examples/window/src/{mesh,scene}.rs` | done | 6 mesh/scene tests: unit normals + valid indices (5 generators); per-triangle winding == vertex normals (caught 4 orientation bugs, see pitfalls.md); room front edges == screen rect, depth 0.5; rounded box within half extents; scene objects inside room or ≤ +0.12 m in front, some pop out, some deep; animation moves ≥3 instances, normal matrices finite. |
 | 4 | T4: Lighting pipeline | `examples/window/src/render.rs`, `shaders/` | done | Renders on Apple M2 / Honeykrisp: lit room, PCF shadows under/behind objects, 5 cm wall/floor grid, pop-outs in front. LOOKed at --capture readback (captures/window_2026-12-17_lit.png + 1:1 crop): no acne, no peter-panning, smooth MSAA edges. v1 gold read olive → added env reflection, knot 0.034→0.027 (v2). --no-shadows / --msaa 1 variants render correctly. On-display LOOK pending human (locked). |
 | 5 | T5: Eye source, prediction, mouse, HUD | `examples/window/src/input.rs` | done | Socket path: with glassd --fake → 'connected', source=glass, eye (0.103,0.059,0.638) m on the Lissajous path; without glassd → mouse at (0,0,0.6); --mouse forces mouse. Window invariant LOOKed via --eye ±0.12 captures: front edges pinned to the frame border, back wall/deep objects follow the eye, pop-outs move opposite. 4 eye tests (mouse map/clamp, scroll, stale/recenter, EMA). Continuous sway, live mouse, M/R keys: pending human (locked → 1 frame). |
-| 6 | T6: Screen config + cm grid check | `examples/window/src/config.rs`, `glass.example.toml` | pending | |
+| 6 | T6: Screen config + cm grid check | `examples/window/src/config.rs`, `glass.example.toml` | blocked | Code complete + gate green: [screen] from --screen-mm > --config > ./glass.toml > XDG; uncalibrated → WARN; bad --config → error. --debug-grid geometry verified on the capture: red 10 cm lines exactly 881.5 px apart (= 10.00 cm at 290.3 mm), centred. 3 config tests. BLOCKED on a human: ruler check (±2 mm / 10 cm) and the measured panel size for glass.example.toml (currently spec-derived 290.3 x 181.4, labelled unmeasured). |
 | 7 | T7: Frame-time measurements | tracker Evidence | pending | |
 | 8 | T8: Docs + harvest | `README.md`, `context/` | pending | |
 
@@ -42,6 +42,7 @@ the last three always carry a reason in the row's Notes cell.
 
 | Date | What ran (command / build / input) | Result | Runs | Spread / notes |
 |------|------------------------------------|--------|------|----------------|
+| 2026-12-17 ~00:27 local | `glass-window --config glass.example.toml --debug-grid --capture` → captures/window_2026-12-17_debuggrid.ppm; red-line pixel scan | 10 cm lines at x = 397.5 / 1279.0 / 2160.5 px (spacing 881.5, expected 881.50); y = 799.0 (centre 799.5) | 1 | geometry only — not a ruler measurement |
 
 ## Notes / Deviations
 - **Scope drift (no re-scope):** T1 said `members += examples/*`; the workspace uses an explicit list since Plan 01 (a glob matching nothing is a hard error), so `"examples/window"` was added explicitly.
@@ -49,6 +50,7 @@ the last three always carry a reason in the row's Notes cell.
 - T1: wgpu 31 API drift vs older examples — `queue.present(frame)` (not `frame.present()`), `RequestAdapterOptions.apply_limit_buckets`, `get_mapped_range` returns Result, no `TextureFormat::is_srgb` (use `remove_srgb_suffix() != f`), `PipelineLayoutDescriptor.bind_group_layouts: &[Option<&BGL>]` + `immediate_size`, `multiview_mask`. Fullscreen surface on labwc is **2559x1599** (panel 2560x1600) — matters for T6 px→mm.
 - **Key Fact correction (T4):** glam 0.34 *does* ship an off-axis frustum — `glam::camera::rh::proj::directx::frustum` (z ∈ [0,1], Y up = wgpu). The 2026-12-16 grep only looked for `Mat4::frustum_rh` (removed in 0.34; camera fns moved to `glam::camera::{rh,lh}::{proj::{opengl,vulkan,directx},view}`). Kept our hand-written matrix; new test `frustum_matches_glam_directx` proves they are equal.
 - T4 design notes: the room shell is excluded from the shadow pass (it encloses the light; its ceiling would shade everything); shadow bind group is a separate group so the map is never bound while it is the depth attachment; wgpu 31 `TextureDescriptor` needs `texture_binding_view_dimension` (None = infer).
+- T6: winit reports the monitor as **2559x1599** (same as the fullscreen surface) while DRM lists 2560x1600; px→mm uses winit's size, error ≤ 0.04 % (~0.1 mm across the panel) — negligible, recorded.
 
 ## Follow-ups
 
@@ -57,4 +59,5 @@ the last three always carry a reason in the row's Notes cell.
 | Live-tracking check of the illusion (real head, not `--fake`/mouse) | needs the tracking plan | tracking plan |
 | Human on-display checks: fullscreen shows the scene (not just --capture), Esc exits, F toggles fullscreen | session was locked for the whole autonomous run; Wayland gives a hidden surface no frame callbacks | Plan 03 close (human) |
 | Human live checks for T5: with glassd --fake the scene sways continuously (screen-plane fixed, depth layers opposite); mouse moves the eye; wheel changes depth; M toggles source; R recenters; title HUD updates | locked session renders exactly one frame (no Wayland frame callbacks), so time-varying behaviour could not be observed | Plan 03 close (human) |
+| Ruler check of --debug-grid (10 cells = 10.0 cm ± 2 mm) and the measured visible panel size into glass.example.toml (+ distilled.md) | needs a person with a ruler at the screen | Plan 03 T6 (human), then tick T6 |
 
