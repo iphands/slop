@@ -166,3 +166,23 @@ cluster (`taskset -c 0`), or the observer changes the result. Fixes belong to th
 ## Sources
 - glass: `crates/glass-track/examples/lm_timing.rs` (`--gap-ms`); Plan 04 T9 tracker Evidence
 
+# A summary pipe hides a failing `cargo test` — the commit after it lies
+
+## Problem
+[OBSERVED 2026-12-17] The gate was chained as `cargo test --workspace -q 2>&1 | grep 'test result' |
+awk '{…} END {print …}' && … && git commit`. The run printed `11 suites, passed=107, failed=1`, yet
+the chain continued and committed a message claiming "Gate 1-4 pass": a pipeline's status is its
+last command's (`awk`, exit 0), and the failing test's output had been filtered away, so the failure
+could not be identified from that run. (It did not reproduce in 53 reruns; the next gate run with
+the log kept caught it: a `max < 1 ms` bound over 20 000 debug-build calls, broken by one 3.18 ms
+preemption — assert a high percentile plus a generous ceiling instead.)
+
+## How to avoid
+Make the summary carry the verdict: `set -o pipefail` and end the awk with
+`exit (f>0 || NR<EXPECTED_SUITES)`, so a failure or a short run stops the chain. Keep the full log
+(`| tee <scratch>/gate.log`) so an intermittent failure can be diagnosed. Read the summary line
+before writing a message that cites it. A wrong commit is corrected by a new commit, never amended.
+
+## Sources
+- glass: Plan 04 T10 (b338244, corrected by the commit after it)
+

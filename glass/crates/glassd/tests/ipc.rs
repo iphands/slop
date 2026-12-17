@@ -103,13 +103,17 @@ fn stalled_client_never_blocks_publisher_or_starves_others() {
         }
     });
 
-    let mut max_publish = Duration::ZERO;
+    // Every publish's wall time. The bound is on p99.9, plus a generous ceiling on the max: a send
+    // that really blocked on the stalled client would wait until it read, i.e. forever. A bare
+    // `max < 1 ms` over 20 000 debug-build calls failed intermittently on one preemption
+    // (3.18 ms seen, 2026-12-17) while publishing was fine.
+    let mut publish_us: Vec<f64> = Vec::with_capacity(N as usize);
     let mut absorbed: Option<u64> = None;
     let t0 = Instant::now();
     for seq in 0..N {
         let t = Instant::now();
         let st = s.publish(&pkt(seq));
-        max_publish = max_publish.max(t.elapsed());
+        publish_us.push(t.elapsed().as_secs_f64() * 1e6);
         if absorbed.is_none() && st.dropped > 0 {
             absorbed = Some(seq); // packets the stalled client's buffer took before EAGAIN
         }
@@ -127,6 +131,9 @@ fn stalled_client_never_blocks_publisher_or_starves_others() {
         s.publish(&pkt(N - 1));
         std::thread::sleep(Duration::from_millis(1));
     }
+    publish_us.sort_by(f64::total_cmp);
+    let p999 = publish_us[publish_us.len() * 999 / 1000];
+    let max_publish = Duration::from_secs_f64(publish_us[publish_us.len() - 1] / 1e6);
     let elapsed = t0.elapsed();
     let live = reader.join().unwrap();
     let live_stats = live.stats();
@@ -135,7 +142,7 @@ fn stalled_client_never_blocks_publisher_or_starves_others() {
     let drops: Vec<u64> = s.client_drops().collect();
 
     println!(
-        "stalled-client run: {N} packets in {elapsed:?}; max publish {:.1} us; \
+        "stalled-client run: {N} packets in {elapsed:?}; publish p99.9 {p999:.1} us, max {:.1} us; \
          stalled client absorbed {} packets before first EAGAIN; drops per client {drops:?}; \
          live reader got {live_n} (seq gaps {})",
         max_publish.as_secs_f64() * 1e6,
@@ -143,8 +150,9 @@ fn stalled_client_never_blocks_publisher_or_starves_others() {
         live_stats.seq_gaps
     );
 
+    assert!(p999 < 1000.0, "publish p99.9 {p999:.1} us >= 1 ms");
     assert!(
-        max_publish < Duration::from_millis(1),
+        max_publish < Duration::from_millis(50),
         "publish blocked: {max_publish:?}"
     );
     assert!(
