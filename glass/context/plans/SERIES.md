@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 04** — Face, eye and 6DoF head tracking: in progress, 7/10 tasks done; T8 coded — left/right settled by the user's A/B (e10e48b, unmirrored default); up/down/near/far still to record. ⚠ landmarks 5.6 ms on real input > G2 p50 5 ms (OQ1).
+- **Plan 04** — Face, eye and 6DoF head tracking: in progress, 8/10 tasks done; next T9 (G2 latency, stage costs, rest jitter — needs the user in view). ⚠ landmarks 5.6 ms on real input > G2 p50 5 ms (OQ1).
 
 ## Plans <!-- hp:plans -->
 

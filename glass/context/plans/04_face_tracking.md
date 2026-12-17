@@ -470,7 +470,7 @@ grep -n "TODO" context/ort.md          # → no hit, or each remaining one names
 - [x] T5: 478-point overlays sit on the face in all poses; iris sides named; loss → detector re-runs
 - [x] T6: synthetic round trip within 1 % depth / 1°; axis-flip mutation fails the tests
 - [x] T7: transform, filter and velocity tests pass; README *Configuration* updated
-- [ ] T8: live — flags `FE` with a face, every `viewpoint` axis has the README sign, `glass-window` follows the head (looked at)
+- [x] T8: live — flags `FE` with a face, every `viewpoint` axis has the README sign, `glass-window` follows the head (looked at) — 2026-12-17: guided axis check, all six directions correct; loss/reacquire clean; 29.30 Hz, 0 gaps
 - [ ] T9: G2 latency and rest jitter recorded, 3 runs per setting, verdict written against the targets
 - [ ] T10: `ort.md` has no unresolved TODO; README documents fetch/run/config
 - [ ] All: the project gate (Rule A) passes on the final commit
