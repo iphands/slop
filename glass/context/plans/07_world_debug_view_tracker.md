@@ -1,0 +1,55 @@
+# Plan 07 — Debug world view: dummy user + laptop, view switching and PiP in glass-window — Tracker
+
+## Overview
+
+- Status: 0% complete (0/9 tasks)
+- Start date: — (set when T1 starts)
+- Plan: `context/plans/07_world_debug_view.md`
+- Evidence: `captures/window_<date>_p7*.{ppm,txt}` (gitignored); M2 Air, Asahi, labwc/Wayland, fullscreen 2559x1599, `glassd --fake` unless a row says live camera
+
+## Resume Instructions
+
+1. Read `../CLAUDE.md` (slop), `CLAUDE.md`, `context/plans/RULES.md` (in full), then
+   `07_world_debug_view.md`. Before T5–T7 also read `context/wgpu.md` (wgpu 31 API drift, Suboptimal
+   reconfigure) and the `context/pitfalls.md` entries *Procedural mesh winding* and
+   *`cargo build && ./daemon &`*.
+2. Environment: Wayland session unlocked for live/human checks (a locked session renders 1 frame,
+   use `--capture`); `glassd --fake` for every scripted run; the real camera + a face only for T8's
+   live check. Use the private-socket pattern from Plan 03 if another `glassd` is running.
+3. Ordering: Wave 1 (T1–T4) is pure and may go in any order, but T4 needs T2's `DummyPose` and T3's
+   `CameraGeom`. T5's **baseline bench runs before any T5 code change**. T6 needs T4 + T5; T7 needs
+   T6; T8 needs T7; T9 last.
+4. Restore the system state after the session (P2.4): stop only the `glassd` you started; no
+   governor/affinity changes in this plan.
+5. Commit per task as `[glass][P7][T<n>][<topic>] <summary>`, with **this tracker's row in the same
+   commit**. T1's commit also flips the plan + SERIES row to `in-progress` and sets Start date.
+
+## Progress
+
+| # | Task | File / Module | Status | Notes |
+|---|------|---------------|--------|-------|
+| 1 | T1: View layouts, keys and `--view` | `examples/window/src/view.rs`, `main.rs` | pending | |
+| 2 | T2: Dummy pose source | `examples/window/src/world.rs`, `input.rs` | pending | |
+| 3 | T3: Read `[camera]` geometry in glass-window | `examples/window/src/config.rs` | pending | |
+| 4 | T4: World geometry and the fixed observer camera | `examples/window/src/world.rs` | pending | |
+| 5 | T5: Offscreen real view + compose pass | `render.rs`, `compose.rs`, `shaders/compose.wgsl` | pending | baseline bench first |
+| 6 | T6: World renderer | `render_world.rs`, `shaders/lines.wgsl`, `shaders/screen_tex.wgsl` | pending | |
+| 7 | T7: PiP layouts end to end + gate step 7 | `main.rs`, `context/plans/RULES.md` | pending | human key check |
+| 8 | T8: Measure the modes and check the dummy against a real head | tracker Evidence | pending | live camera |
+| 9 | T9: Document and harvest | `README.md`, `glass.example.toml`, `context/` | pending | |
+
+**Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
+the last three always carry a reason in the row's Notes cell.
+
+## Evidence
+
+| Date | What ran (command / build / input) | Result | Runs | Spread / notes |
+|------|------------------------------------|--------|------|----------------|
+
+## Notes / Deviations
+
+## Follow-ups
+
+| Follow-up | Why | Lands in |
+|-----------|-----|----------|
+| One shared parser for `glass.toml` (`[screen]`, `[camera]`, `[filter]`) | after T3 two crates parse `[camera]` with mirrored defaults (Open Question 6) | Plan 06 (Calibration) |

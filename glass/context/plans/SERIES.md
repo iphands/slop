@@ -8,7 +8,7 @@ Plan status: `pending` | `in-progress` | `blocked` | `done` | `abandoned`.
 Plans further out are intentionally light: an untouched pending plan is a **hypothesis, not a
 contract** — re-read and revise it before starting (RULES.md Rule C).
 
-**Next free plan number: `07`.** <!-- hp:next-free -->
+**Next free plan number: `08`.** <!-- hp:next-free -->
 
 > **North star (user directive, 2026-12-16):** With an ordinary webcam, a person moving their head in front of the screen sees a 3D scene through it as if through a window — tracked in 6DoF (head + eyes), streamed over a local Unix socket with capture→publish p99 < 8 ms (M2) / < 5 ms (x86 + NVIDIA), consumed by an example wgpu scene first and other 3D programs (an N64 emulator, injected renderers) later. See `GOALS.md`. <!-- hp:north-star -->
 >
@@ -34,6 +34,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 04 | Face, eye and 6DoF head tracking in glassd | 01, 02 | done | Done 2026-12-17: live FE tracking, all axis signs verified; G2 refuted on M2 (p50 9.1–9.4 ms pinned: landmarks at schedutil clocks); jitter inconclusive. |
 | 05 | Inference performance on the M2 (meet G2) | 04 | pending | Wave 1: uclamp.min (probe: 9.1 → 5.6 ms, unprivileged) + P-core placement; Wave 2: per-op profile, XNNPACK source build, tract, model rewrites. |
 | 06 | Calibration: intrinsics, face scale, accuracy, static-target jitter | 04 | pending | FOV/intrinsics, canonical-face vs real user, depth/lateral accuracy (tape), G3 jitter with a static target. Plan 04 tracker Follow-ups. |
+| 07 | Debug world view: dummy user + laptop, view switching and PiP in glass-window | 03, 04 | pending | Third-person view of the tracker's belief (dummy head/torso, laptop, frustum, webcam cone, live view on lid); keys 1/2/P/Tab; PiP top-right 25 %. |
 
 ## Dependency Chain
 ```text
@@ -43,6 +44,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
     │           ├── 05_inference_perf_m2   (pending)
     │           └── 06_calibration         (pending)
     └── 03_window_demo_scene
+          └── 07_world_debug_view   (pending; also needs 04)
 ```
 
 ## Milestones
@@ -50,6 +52,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 - After **02**: `glassd --device auto` publishes capture-timestamped packets; capture→publish latency measured.
 - After **03** (MVP): the demo scene reads as a window, driven by `--fake` or the mouse.
 - After **04**: `glassd` publishes `FACE|EYES` packets from the real camera; `glass-window` follows a real head; G2 latency measured on the M2.
+- After **07**: `glass-window --view world|pip` shows a dummy user + laptop matching the real head's motion on every axis; keys 1/2/P/Tab switch views live.
 
 ## Execution Order
 1. Plan 01 first (everything depends on it).
