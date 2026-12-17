@@ -20,8 +20,8 @@
    in the session scratchpad — the user may be running glassd on the default socket. Sample CPU
    frequency with the sampler pinned to cpu0.
 3. Ordering: Wave 1 (T1 → T2 → T3 (may skip on T1's evidence) → T4), then Wave 2 (T5 first — it
-   decides T8; T6 and T7 are independent; T9 after T6–T8; T10 last). T4, T6, T8, T9 need the
-   human — ask at the start of each.
+   decides T8; T6 and T7 are independent; T9 after T6–T8; T10 last). T4 and T9 run on Plan 08's
+   replay (no human; revised 2026-12-17). T6 and T8 need the human; ask at the start of each.
 4. Restore the system state after the session: no lingering glassd/lm_timing you started (stop by
    pid), no changed tuned profile or sysfs knobs.
 5. Gate test step: `set -o pipefail` with the failing-safe summary (P4 pitfall) — never a bare pipe.
@@ -41,12 +41,12 @@
 | 1 | T1: scheduling helper + duty-cycle matrix | `glass-track/src/sched.rs`, `examples/lm_timing.rs` | done | 6 `sched` tests pass; `lm_timing --uclamp-min 1024` → `uclamp.min 1024 (effective 1024)`, pool threads inherit. Matrix (3 runs/cell, `balanced`, AC): 1024 → 5.67 ms p50, within 1.4 % of the 5.59 ms full-clock reference: CONFIRMS. Unpinned + 1024 = pinned: T3 to be skipped. 768 is 23 % slower (not < 5 %), so the default is **1024**. |
 | 2 | T2: glassd sets `uclamp.min` by default | `glassd/src/main.rs` | done | `--uclamp-min` (default 1024, range 0..=1024, set before `Pipeline::load`; log reads back requested + effective). Live, banner `71dfc10-dirty`: default → hot thread + 6 ORT pool threads (2 sessions × 3) at 1024/1024, `glass-accept` 0/0; `--uclamp-min 0` → all 0; 768 → 768; `--fake` sets nothing; 1025 rejected by clap. RULES gate step 6 now checks the log line. |
 | 3 | T3: P-core placement by default (conditional) | `glassd/src/main.rs` | skipped | Plan's skip condition met: T1 unpinned + 1024 p50 5.66 ms = pinned + 1024 5.67 ms (3 runs each). T2 live sample: all tracking threads on cpu4–7 unpinned. Reopens if T4's per-thread sampling catches the slow unpinned mode (T2 Notes, Follow-ups). |
-| 4 | T4: live measurement after Wave 1 | tracker Evidence | pending | human: face in view |
+| 4 | T4: measurement after Wave 1, on replay | tracker Evidence | blocked | Blocked on Plan 08 (replay source). A live attempt on 2026-12-17 was stopped by the user partway through run 1; no numbers kept. The plan is revised so this runs on replay without a human. |
 | 5 | T5: per-op profile of the landmark model | `lm_timing --profile`, `tools/ort_profile_summary.py` | pending | |
 | 6 | T6: ORT from source with XNNPACK | `tools/build_ort_xnnpack.sh`, `backend.rs` | pending | human: install build tools |
 | 7 | T7: tract spike | `glass-track` feature `tract` | pending | |
 | 8 | T8: model-level options (conditional on T5) | `tools/` | pending | human: python venv |
-| 9 | T9: adopt the winner, measure live, G2 verdict | backend default, GOALS | pending | human: face in view |
+| 9 | T9: adopt the winner, measure on replay, G2 verdict | backend default, GOALS | pending | replay (Plan 08) |
 | 10 | T10: docs and harvest | README, GOALS, `context/` | pending | |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
@@ -71,6 +71,7 @@ the last three always carry a reason in the row's Notes cell.
 - **T1, unpinned without a clamp is 22.4 ms in `lm_timing`** vs 17.4 ms for glassd in Plan 04 T9. Different harnesses (lm_timing's 25 ms sleep vs glassd's camera wait), so not comparable; recorded, not interpreted.
 - **T2, unexplained slow run:** the first unpinned live check after T2 ran at p50 12.7 ms, with landmarks sustained at 12.4 ms over 144 frames. The next three unpinned runs and one pinned run gave 5.9–6.0 ms. tuned stayed `balanced`, power stayed on AC, and the journal shows no thermal or power event. Thread placement was not sampled during the slow run, so a bimodal EAS placement (pool threads sometimes on E-cores) can't be ruled out. T4 samples per-thread CPU (`/proc/<pid>/task/*/stat` field 39) on every run, so T3's skip is decided on live data, not only on T1's `lm_timing` result.
 - **T2, accept thread:** `Server::bind` spawns `glass-accept` after the clamp is set, so it resets its own clamp to 0 (`crates/glassd/src/server.rs`). It sleeps in `accept()` and must not boost the cluster when a client connects.
+- **Revision (2026-12-17):** the user stopped T4's live run (`captures/p05_t4_2026-12-17/`, partial run1000_1 only, not used) and asked for recorded frames instead of sitting at the camera. Plan 08 adds `glassd --replay`, and T4/T9 are revised to use it (`[P5][revise]` commit).
 - **Gate note:** glassd's banner read `5fb3e64` (no `-dirty`) with unstaged edits. This is known (`distilled.md`, build.rs reruns only on HEAD/index/ref changes). T1 does not change glassd; for T2, stage before building so the banner proves the build.
 
 ## Follow-ups

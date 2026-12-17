@@ -2,7 +2,8 @@
 
 > **Status**: in-progress
 > **Created**: 2026-12-17
-> **Depends on**: Plan 04
+> **Revised**: 2026-12-17 — T4 and T9 run on `glassd --replay` of a recorded clip (Plan 08) instead of a person at the webcam (user request after T4 was stopped); Plan 05 now depends on Plan 08.
+> **Depends on**: Plan 04, Plan 08
 > **Goal**: Bring glassd's live capture→publish latency on the M2 to G2 (p50 < 5 ms, p99 < 8 ms) under the user's normal tuned `balanced` profile.
 > **Agent**: implementation agent
 
@@ -247,18 +248,21 @@ GLASS_SOCKET=$S/p5.sock target/release/glassd & sleep 3; taskset -apc $! | sort 
 
 **Commit**: `[glass][P5][T3][glassd] pin the tracking threads to the performance cores by default` — *tracker row in the same commit.*
 
-### T4: live measurement after Wave 1 (human: face in view)
+### T4: measurement after Wave 1, on replay (no human; needs Plan 08)
 
 **File**: tracker Evidence; `captures/p05_t4_<date>/`
 
-**What to do**: like P4 T9 (`captures/t9_2026-12-17/t9_measure.sh` is the template): glassd with its
-**new defaults** (no `taskset`), tracking, `balanced`, the user at the screen. 3 runs ×
-`glass-cat --count 1000 --stats`, then one 10 000-frame run (G2's own measure). Record stage
-timings from glassd's log, the tuned profile, load average, P-cluster frequency (sampler on cpu0).
-Ask the user before starting; never stop their glassd — use a private `GLASS_SOCKET`.
+**What to do**: `captures/p05_t4_2026-12-17/t4_measure.sh`, adapted to run glassd with its
+**new defaults** (no `taskset`) plus `--replay <Plan 08 still clip> --replay-fps 29.29` (the
+measured live rate), `balanced`, no human. 3 runs × `glass-cat --count 1000 --stats`, then one
+10 000-frame run (G2's own measure). Record stage timings from glassd's log, the tuned profile, load
+average, P-cluster frequency (sampler on cpu0) and per-thread CPU placement (decides whether T3's
+skip stands). Optional extra rows: `--replay-fps 60` and `120` (duty-cycle effect), 3 runs each.
+Never stop the user's glassd; use a private `GLASS_SOCKET`. Before Plan 08 lands, T4 is `blocked`.
 
 **Verify**: the Evidence rows exist, with runs and spread; `glassd` log shows the commit SHA of the
-build under test (Rule A.3).
+build under test (Rule A.3) and the replay banner (clip + fps). The verdict cites Plan 08 T5's
+replay-vs-live parity.
 
 **Expected observation**:
 - **Confirms (p99)** if p99 < 8 ms in all runs: landmarks ≈ 5.6 ms + warp 0.3 + overhead ≈ 0.4.
@@ -266,7 +270,7 @@ build under test (Rule A.3).
 - **Refutes if** p50 > 8 ms: uclamp is not reaching the threads that do the work (check T2's
   per-thread listing again under load).
 
-**Commit**: `[glass][P5][T4][measure] record live latency with uclamp defaults (3 runs + 10 000 frames)` — *tracker row in the same commit.*
+**Commit**: `[glass][P5][T4][measure] record replay latency with uclamp defaults (3 runs + 10 000 frames)` — *tracker row in the same commit.*
 
 ### Wave 2 — the model itself
 
@@ -371,16 +375,17 @@ look-at check of overlays (P4 T5 style); (b) ≤ PReLU's profile share; (c) unce
 
 **Commit**: `[glass][P5][T8][track] try model-level speedups: variants, PReLU rewrite, fp16`
 
-### T9: adopt the winner and measure live (human: face in view)
+### T9: adopt the winner and measure on replay (no human; needs Plan 08)
 
 **File**: whatever T6–T8 pick (backend default, fetch script, `glass.example.toml`); tracker Evidence
 
 **What to do**: make the fastest parity-passing combination the default where it needs no source
-build; where it does (XNNPACK), document the opt-in path and measure both. Live: same protocol as
-T4 (3 × 1000 + 10 000), glassd defaults, `balanced`. Write the G2 verdict in GOALS.
+build; where it does (XNNPACK), document the opt-in path and measure both. Same replay protocol as
+T4 (3 × 1000 + 10 000), glassd defaults, `balanced`. Write the G2 verdict in GOALS, citing Plan 08
+T5's parity for what replay leaves out.
 
 **Verify**: the glassd log shows the build SHA and the backend/EP in use (Rule A.3); Evidence rows
-with runs and spread; a live look at `glass-window` still following the head (no regression from a
+with runs and spread; a look at `glass-window` following the replayed head (no regression from a
 model change); project gate 1–5 (+ `--features tract` clippy if T7 added it to the gate).
 
 **Expected observation**:
@@ -441,8 +446,11 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 6. **Feature-gated code rots** if the gate never builds it. *Mitigation*: T7's `tract` feature is
    pure Rust — add `cargo clippy -p glass-track --features tract` to the gate if adopted (Rule A.5);
    the `xnnpack` feature can't be in the gate (needs the source build) — say so in README.
-7. **Human needed** for T4 and T9 (face in view), T6 (installing build tools), T8 (a python venv).
-   Ask at the start of each.
+7. **Human needed** for T6 (installing build tools) and T8 (a python venv); ask at the start of
+   each. *Revised 2026-12-17: T4 and T9 no longer need a face in view; they run on Plan 08's replay.*
+8. **Replay is not the camera.** Replay's `t_capture_ns` is the tick time, so it leaves out the
+   driver→DQBUF delivery and camera jitter, and the clip freezes lighting and pose. *How we'll
+   settle it*: Plan 08 T5 measures replay vs live parity; the G2 verdict (T9) cites it.
 
 ---
 
@@ -451,12 +459,12 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 - [x] T1: `lm_timing --uclamp-min 1024` reads back 1024; matrix recorded, 3 runs per cell, frequency sampled on cpu0
 - [x] T2: every ORT worker and the hot thread show `uclamp.min N` in `/proc/<pid>/task/*/sched`; `--uclamp-min 0` shows 0
 - [x] T3: all tracking threads on cpus 4–7 by default — or skipped with T1's placement evidence
-- [ ] T4: live 3 × 1000 + 10 000 packets with new defaults; p50/p99 and stage timings in Evidence
+- [ ] T4: replay 3 × 1000 + 10 000 packets with new defaults; p50/p99, stage timings and thread placement in Evidence
 - [ ] T5: per-op profile summary recorded; total within 10 % of `lm_timing`
 - [ ] T6: XNNPACK build reproducible from `tools/build_ort_xnnpack.sh`; p50 and parity recorded (or `blocked` with reason)
 - [ ] T7: tract p50 and parity recorded; default build unaffected
 - [ ] T8: every candidate has a p50 + parity row, negatives included (or parts skipped with T5's evidence)
-- [ ] T9: winner adopted; live 3 × 1000 + 10 000; G2 verdict in GOALS
+- [ ] T9: winner adopted; replay 3 × 1000 + 10 000; G2 verdict in GOALS, citing Plan 08 T5 parity
 - [ ] T10: README/GOALS/ort.md/distilled/pitfalls updated and re-read
 - [ ] All: the project gate (Rule A) passes on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
