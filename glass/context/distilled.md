@@ -84,7 +84,7 @@ section**, which always stays last. Keep it dense.
 - Ruled out: subnormals (FTZ on ORT's pool + FPCR.FZ on the caller, verified), warp gaps, the
   detector's idle pool. Suspected: a branchy PReLU kernel (69 PReLU ops).
 - Landmark indices (Face Landmarker v2 via PINTO 410): iris 468–472 = the **image-left** eye — the
-  person's right in an unmirrored image, their **left** on apple-isp's mirrored feed (Plan 04 T8) —
+  person's right in an unmirrored image such as apple-isp's (checked live 2026-12-17) —
   473–477 the image-right one; 33/263 = outer eye corners, image
   left/right (Plan 04 T5 overlays, `captures/p4_lm/`).
 
@@ -118,8 +118,8 @@ section**, which always stays last. Keep it dense.
   axes, which a quaternion slerp can share.
 - Mirrored feed: solve on the image as delivered, then (R, t) → (M·R·M_c, M·t) with M = diag(−1,1,1)
   in camera and M_c = diag(−1,1,1) in face axes (an involution; valid because the face is symmetric),
-  swap the eyes, negate gaze yaw. Keep the as-seen pose for the warm start. Check orientation live:
-  a still with "raise your right hand" is only as good as which hand was raised.
+  swap the eyes, negate gaze yaw. Keep the as-seen pose for the warm start. (`[camera] mirrored`;
+  off by default — apple-isp is unmirrored.)
 - Frames: OpenCV camera → "user's right = +X, up = +Y, toward user = +Z" for an **unmirrored**
   camera is `(−x, −y, z)` (180° about z). Head-local right-handed with nose forward must be
   +X right ear, +Y up, **+Z out of the back** (OpenGL camera); canonical face → head-local = 180° about y.
@@ -132,14 +132,15 @@ section**, which always stays last. Keep it dense.
 - So `glass-capture/src/ring.rs` does REQBUFS/mmap/QBUF/DQBUF itself (via `v4l::v4l_sys` +
   `v4l::v4l2::vidioc`) and drains with non-blocking DQBUF until EAGAIN, keeping the newest.
 
-## apple-isp (M2 FaceTime camera on Asahi): 29.29 fps lit, 15 dark, mirrored, no controls [LIVE 2026-12-17]
+## apple-isp (M2 FaceTime camera on Asahi): 29.29 fps lit, 15 dark, unmirrored, no controls [LIVE 2026-12-17]
 
 - Modes: NV12 only, 1/30 only at every size; `G_PARM` returns the interval as 256/7680 (normalise
   before comparing). Buffer timestamps: MONOTONIC, EOF. No V4L2 controls at all (ENOTTY).
 - Delivered rate depends on light: dark room (luma ~16) 15 fps after ~11 frames; lit room (luma ~99)
   29.29–29.31 fps, 34.14 ms frames, std ~0.13 ms, 0 gaps (Plan 02 T5, 7 runs) — G1 (±2 %) fails.
 - DQBUF − buffer timestamp: p50 66–98 µs; p99 0.45–0.61 ms floating vs 70–80 µs on P-cores.
-- Frames are **mirrored** (Plan 04 T8: established live; T2's stills had suggested otherwise).
+- Frames are **not mirrored** (Plan 04 T2 stills; confirmed by the user's live A/B, 2026-12-17 — an
+  interim 'mirrored' conclusion that day was wrong and is withdrawn).
 
 ## Open Questions
 

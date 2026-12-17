@@ -57,7 +57,7 @@ pub struct TrackConfig {
     /// (sets the packet's `SCREEN_CAL` flag).
     pub mount_configured: bool,
     /// `[camera] mirrored`: the camera delivers horizontally mirrored frames. `None` = not set
-    /// (glassd decides per driver).
+    /// (glassd then uses false).
     pub mirrored: Option<bool>,
     pub filter: OneEuroParams,
 }

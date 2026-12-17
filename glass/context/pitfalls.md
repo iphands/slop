@@ -103,25 +103,27 @@ should have been in it; if some are missing, fix with a new commit that says so 
 ## Sources
 - glass: Plan 04 T4 (`c1f85c0`, corrected by the commit after it).
 
-# Camera orientation read from "raise your right hand" stills was wrong — the feed is mirrored
+# One ambiguous "left/right is flipped" report overturned a correct default — A/B before you flip
+
+> Fixed in place 2026-12-17: this entry first said the apple-isp feed was mirrored. That was the
+> mistake it now describes.
 
 ## Problem
-[OBSERVED 2026-12-17] Plan 04 T2 settled mirroring from two instructed stills: the user's "raised
-right hand" was on the image left and "move to your left" put the face on image right — both what
-an unmirrored camera shows, so glassd negated image x. With live tracking the user saw glass-window's
-scene with left and right swapped. The renderer was checked with fixed-eye captures and was right,
-so the published X was inverted: the apple-isp feed is mirrored, and the stills must have been made
-with the other hand / direction. Two "independent" checks from one instructed session shared the
-same failure mode (left/right confusion), so they agreed and were both wrong.
+[OBSERVED 2026-12-17] Plan 04 T2 had settled from two instructed stills that apple-isp frames are
+unmirrored, and glassd negated image x accordingly. During T8 the user wrote "glass-window has
+left/right flipped". Fixed-eye renders showed glass-window's projection was right, so the sign of the
+published X looked inverted; the camera was declared mirrored and the default flipped (821bf08),
+with docs to match. The user then ran both settings and found `--mirrored false` — the original
+behaviour — is what gives the correct effect. The first report was never pinned down (which mode,
+which motion, which build), and nothing in the chain had actually been measured live against it.
 
 ## How to avoid
-Settle orientation with a live, continuous check, not stills: stream `glass-cat` and have the user
-step to their right and say which way viewpoint x moved, or watch the renderer follow. Prefer an
-observation that does not depend on the person following a left/right instruction (e.g. readable
-text held to the camera: mirrored text gives it away). Keep orientation a setting (`[camera]
-mirrored`, `glassd --mirrored`), defaulted per driver, so a wrong guess is a flag flip, not code.
+Treat a "it's flipped" report as a hypothesis to test, not a finding: make the setting switchable
+first, then A/B it live with the person (`glassd --mirrored true` vs `false`, same motion, say which
+is right) before changing any default or rewriting docs. Ask what exactly they saw and in which mode
+(mouse, `--fake`, live). Prefer a check that needs no left/right instruction (readable text held to
+the camera reveals mirroring at once). Keep orientation a setting so either answer is a flag, not code.
 
 ## Sources
-- glass: `crates/glass-track/src/frames.rs` (`unmirror_pose`), `crates/glassd/src/main.rs` (`mirrored_by_default`)
-- glass: `context/plans/04_face_tracking_tracker.md` (T2, T8 notes)
-
+- glass: `crates/glass-track/src/frames.rs` (`unmirror_pose`), `crates/glassd/src/main.rs` (default)
+- glass: `context/plans/04_face_tracking_tracker.md` (T8 notes); commits 821bf08 (wrong flip) and its correction

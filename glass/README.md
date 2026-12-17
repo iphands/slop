@@ -165,8 +165,8 @@ All distances are **metres**, all angles are **radians**, all frames are **right
 
 **Camera frame** (raw, as solved):
 - origin at the camera's optical centre
-- +X to the right *as seen by the user* (glassd undoes the camera's own convention: an unmirrored
-  feed has the user's right on image-left; the apple-isp feed is mirrored — `[camera] mirrored`)
+- +X to the right *as seen by the user* (image x negated: the camera delivers its own, unmirrored
+  view, so the user's right is on image-left; `[camera] mirrored = true` for a camera that mirrors)
 - +Y up
 - +Z out of the camera, **toward the user**
 
@@ -329,8 +329,8 @@ hfov_deg = 70.0          # (implemented) used until a checkerboard calibration e
 offset_mm = [0.0, 96.7, 0.0]  # (implemented) optical centre rel. screen centre, screen frame;
                          # default (0, height_mm/2 + 6, 0); setting it marks packets SCREEN_CAL
 tilt_deg = 0.0           # (implemented) about screen X; positive tips the optical axis down
-mirrored = true          # (implemented) frames are horizontally mirrored; default per driver
-                         # (apple-isp: true, others: false); glassd --mirrored overrides
+mirrored = false         # (implemented) true only for a camera that mirrors its frames;
+                         # glassd --mirrored overrides. apple-isp: false (checked live)
 
 [screen]
 width_mm = 290.3         # visible area (implemented). Check: glass-window --debug-grid + a ruler
@@ -358,7 +358,7 @@ must match a ruler held to the screen.
 | | x86_64 | arm64 |
 |---|---|---|
 | OS | Linux | Linux (dev machine: Apple M2 under Asahi) |
-| Capture | V4L2 (UVC webcams) | V4L2 (`apple-isp` built-in camera: raw NV12, 30 fps nominal — **measured 29.29 fps in a lit room, 15 fps in a dark one**, mirrored frames, no controls; 2026-12-17; or UVC) |
+| Capture | V4L2 (UVC webcams) | V4L2 (`apple-isp` built-in camera: raw NV12, 30 fps nominal — **measured 29.29 fps in a lit room, 15 fps in a dark one**, unmirrored, no controls; 2026-12-17; or UVC) |
 | Inference default | ONNX Runtime CPU (MLAS, AVX2/AVX-512) | ONNX Runtime + XNNPACK (NEON) |
 | Inference optional | `--features cuda`, `--features tensorrt` (NVIDIA, first-class); `openvino`, `rocm` (later) | — |
 | Client GPU | Vulkan (wgpu) | Vulkan (wgpu on Mesa Honeykrisp) |
