@@ -151,7 +151,9 @@ impl App {
         let same = (screen.w_m - self.scene.screen.w_m).abs() < 5e-5
             && (screen.h_m - self.scene.screen.h_m).abs() < 5e-5;
         match self.renderer.as_mut() {
-            Some(r) if same => r.resize(&g.device, px.0, px.1),
+            // Same physical size: `App::render` sizes every target to its rect each frame
+            // (window, inset or half size by layout), so a resize allocates once, not twice.
+            Some(_) if same => {}
             _ => {
                 self.scene = Scene::new(screen);
                 let opts = render::Options {

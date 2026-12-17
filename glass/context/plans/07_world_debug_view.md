@@ -460,8 +460,9 @@ Expected: README matches the behaviour T7/T8 observed. Every finding the tracker
    before flipping anything.
 3. **Risk: fixed-capacity world buffers.** Line/instance counts must not grow per frame (zero-alloc
    habit). *Mitigation*: T4's capacity test.
-4. **Question: does `--bench` force a layout?** Today it forces fullscreen only (`main.rs:390-392`).
-   *How we'll settle it*: T8 makes it honour `--view` and says so in its commit.
+4. ~~**Question: does `--bench` force a layout?** Today it forces fullscreen only (`main.rs:390-392`).
+   *How we'll settle it*: T8 makes it honour `--view` and says so in its commit.~~ RESOLVED (T7):
+   `--bench` sets only `exit_after` + fullscreen; `--view` is independent, so it is honoured as is.
 5. **Risk: the cosmetic 20° recline and the base dimensions read as "measured".** *Mitigation*:
    constants named `COSMETIC_*`, README says which elements are tracked vs drawn for context.
 6. **Question: should glass-window and glass-track share one config parser?** Now three sections

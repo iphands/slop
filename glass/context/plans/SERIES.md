@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 07** — Debug world view + PiP in glass-window: in progress, 6/9 tasks done; next T7 (PiP end to end + gate step 7). Perf runs deferred to T8 (user).
+- **Plan 07** — Debug world view + PiP in glass-window: in progress, 6/9 tasks done; T7 waits on a human key check; then T8 (perf deferred by the user) and T9. Perf runs deferred to T8 (user).
 
 Plan 05 is pending (not started).
 
