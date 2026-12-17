@@ -426,11 +426,11 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 1. **Is the effect above noise?** The p50 effect of uclamp (9.1 → 5.6 ms) is ~20× the T9
    run-to-run spread (±0.15 ms). Wave 2 effects must be checked against `lm_timing`'s own
    spread, measured in T1.
-2. **Why is p99 worse with uclamp 1024 in the probe (12.6–13.3 ms vs 10.2–12.5 ms)?** Possibly the
+2. ~~**Why is p99 worse with uclamp 1024 in the probe (12.6–13.3 ms vs 10.2–12.5 ms)?**~~ RESOLVED (T1): not reproduced. 1024's p99 was 5.86–6.20 ms over 6 runs (pinned and unpinned), vs 9.56–10.43 without a clamp; the probe's tail was noise. Possibly the
    `--gap-ms 25` sleep wake-up landing on a cluster mid-transition, or other load. *How we'll settle
    it*: T1's 3-run matrix with the frequency trace; if it holds, T4's live p99 decides whether it
    matters (G2 p99 < 8 ms).
-3. **Power.** uclamp 1024 runs the P-cluster at 3.2 GHz for ~6 ms of every 33 ms. *Mitigation*: T1
+3. **Power.** uclamp 1024 runs the P-cluster at 3.2 GHz for ~6 ms of every 33 ms. *T1 (2026-12-17): worse than that. The cluster read ≥ 2.9 GHz in 57–70 % of samples and stays up through most idle gaps, and 768 is 23 % slower, so it can't stand in. A tracker follow-up covers the battery measurement.* *Mitigation*: T1
    checks whether 768 is enough; a Notes line records the duty cycle. A battery measurement is a
    follow-up if the user wants it.
 4. **Does the clamp survive** a cgroup with `cpu.uclamp.min`/`max` set lower (e.g. a systemd unit
@@ -448,7 +448,7 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 
 ## Verification Checklist
 
-- [ ] T1: `lm_timing --uclamp-min 1024` reads back 1024; matrix recorded, 3 runs per cell, frequency sampled on cpu0
+- [x] T1: `lm_timing --uclamp-min 1024` reads back 1024; matrix recorded, 3 runs per cell, frequency sampled on cpu0
 - [ ] T2: every ORT worker and the hot thread show `uclamp.min N` in `/proc/<pid>/task/*/sched`; `--uclamp-min 0` shows 0
 - [ ] T3: all tracking threads on cpus 4–7 by default — or skipped with T1's placement evidence
 - [ ] T4: live 3 × 1000 + 10 000 packets with new defaults; p50/p99 and stage timings in Evidence

@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 05** — Inference performance on the M2 (meet G2): in progress, 0/10 tasks done; next T1 (scheduling helper + duty-cycle matrix).
+- **Plan 05** — Inference performance on the M2 (meet G2): in progress, 1/10 tasks done; next T2 (glassd sets `uclamp.min` by default).
 
 ## Plans <!-- hp:plans -->
 

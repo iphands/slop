@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 0% complete (0/10 tasks)
+- Status: 10% complete (1/10 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/05_inference_perf_m2.md`
 - Evidence: `captures/p05_*` (gitignored) + the Evidence table below. M2 Air, Asahi aarch64,
@@ -30,15 +30,15 @@
 ## Open Unknowns
 
 - ~~`sched_setattr` in rustix 1.1? (T1)~~ RESOLVED (T1): not in rustix 1.1.6 (only `sched_setaffinity`, `rustix-1.1.6/src/thread/sched.rs:127`); `libc::syscall(SYS_sched_setattr)` with our own VER1 struct.
-- EAS keeps `uclamp.min`=1024 threads on the P-cores without pinning? (T1)
-- p99 worse with uclamp 1024 in the probe — real or noise? (T1, plan Open Question 2)
+- ~~EAS keeps `uclamp.min`=1024 threads on the P-cores without pinning? (T1)~~ RESOLVED (T1): yes. Unpinned + 1024 p50 5.66 ms = pinned + 1024 5.67 ms (3 runs each).
+- ~~p99 worse with uclamp 1024 in the probe — real or noise? (T1, plan Open Question 2)~~ RESOLVED (T1): not reproduced. With 1024, p99 is 5.86–6.20 ms over 6 runs, vs 9.56–10.43 ms without a clamp; the probe's tail was noise.
 - ORT source tag for `api-31`, build prerequisites, python 3.15 acceptance (T6)
 
 ## Progress
 
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
-| 1 | T1: scheduling helper + duty-cycle matrix | `glass-track/src/sched.rs`, `examples/lm_timing.rs` | in-progress | Code done + verified: 6 `sched` tests pass (fake-sysfs parse, unprivileged round trip, thread inheritance); `lm_timing --uclamp-min 1024` → `uclamp.min 1024 (effective 1024)`; with 768, main + 3 ORT pool threads all read 768/768. Matrix not run: tuned was `throughput-performance` (governor `performance`), not `balanced` — asked the user. |
+| 1 | T1: scheduling helper + duty-cycle matrix | `glass-track/src/sched.rs`, `examples/lm_timing.rs` | done | 6 `sched` tests pass; `lm_timing --uclamp-min 1024` → `uclamp.min 1024 (effective 1024)`, pool threads inherit. Matrix (3 runs/cell, `balanced`, AC): 1024 → 5.67 ms p50, within 1.4 % of the 5.59 ms full-clock reference: CONFIRMS. Unpinned + 1024 = pinned: T3 to be skipped. 768 is 23 % slower (not < 5 %), so the default is **1024**. |
 | 2 | T2: glassd sets `uclamp.min` by default | `glassd/src/main.rs` | pending | |
 | 3 | T3: P-core placement by default (conditional) | `glassd/src/main.rs` | pending | |
 | 4 | T4: live measurement after Wave 1 | tracker Evidence | pending | human: face in view |
@@ -56,6 +56,8 @@ the last three always carry a reason in the row's Notes cell.
 
 | Date | What ran (command / build / input) | Result | Runs | Spread / notes |
 |------|------------------------------------|--------|------|----------------|
+| 2026-12-17 | T1 matrix: `[taskset -c 4-7] lm_timing $F --threads 4 --gap-ms 25 [--uclamp-min N]`, real crop, build 225a494, tuned `balanced`, AC every run, 0 `Elec Cause` events 14:49–15:04; cpufreq sampler on cpu0; `captures/p05_t1_2026-12-17/` (`t1_matrix.sh`, `summarize.py`) | p50 mean pinned / unpinned: none 9.18 / 22.40 ms; 768 6.98 / 6.99; **1024 5.67 / 5.66**. p99 mean: none 9.86 / 23.32; 768 7.06 / 7.80; 1024 5.96 / 6.02 | 3 per cell, interleaved rounds | p50 ranges: none 9.01–9.28 / 22.26–22.65; 768 6.95–7.00 / 6.85–7.11; 1024 5.67–5.68 / 5.65–5.67. P-cluster median 1704 (none, pinned) / 2568 (768) / 3204 MHz (1024); share of samples ≥ 2.9 GHz: 1024 57–70 %, 768 3–9 % |
+| 2026-12-17 | T1 references: `lm_timing $F --threads 4 --gap-ms 0`, no clamp, same build/env | pinned p50 5.59 / p99 5.63 ms; unpinned 5.94 / 6.05 ms | 1 per pinning (reference, as planned) | P-cluster ≥ 2.9 GHz in 99.6–99.7 % of samples |
 | 2026-12-17 | Pre-plan probe: `taskset -c 4-7 [uclamp_exec MIN] lm_timing $F --threads 4 --gap-ms 25`, release @ 3da494f tree, tuned `balanced`; `captures/p05_probe_2026-12-17/` | none: p50 9.06–9.14 ms; 1024: p50 5.63–5.66 ms; 512: p50 8.91–10.30 ms | 2 per setting | p99 noisy (1024: 12.6–13.3; one 512 run 44 ms) — not yet a P1-grade result; T1 repeats it |
 
 ## Notes / Deviations
@@ -63,9 +65,13 @@ the last three always carry a reason in the row's Notes cell.
 - **T1, Key Fact correction:** the plan says `libc` has no `sched_attr` struct. libc 0.2.191 does have one (`src/unix/linux_like/linux/mod.rs:970`), but it is the 48-byte VER0 layout, with no `sched_util_min/max` fields, so the plan's own 56-byte `#[repr(C)]` struct is still needed. libc supplies `SYS_sched_setattr` and the `SCHED_FLAG_*` constants.
 - **T1, Key Fact confirmed:** every cgroup level from `user.slice` down to the tmux scope under `user@1000.service/app.slice` has `cpu.uclamp.min` = 0.00 and `cpu.uclamp.max` = `max` (2026-12-17); nothing caps the clamp.
 - **T1, environment:** at 14:33 on 2026-12-17 `tuned-adm active` reported `throughput-performance` (both policies governor `performance`, P-cluster at 3204 MHz), not the user's normal `balanced`. Under that governor uclamp has nothing to fix, so the matrix waits for `balanced`. Not changed by this session.
+- **T1 result:** the default for T2 is **1024**. The plan's rule picks 768 only if 768 and 1024 are within 5 % of each other; they are 23 % apart (6.98 vs 5.67 ms).
+- **T1, power (plan Open Question 3):** with 1024, the P-cluster stays at ≥ 2.9 GHz for 57–70 % of samples, even though the model is busy only ~18 % of each cycle: it holds the clock through most idle gaps. That is more power than the plan assumed. A battery measurement remains a follow-up.
+- **T1, unpinned without a clamp is 22.4 ms in `lm_timing`** vs 17.4 ms for glassd in Plan 04 T9. Different harnesses (lm_timing's 25 ms sleep vs glassd's camera wait), so not comparable; recorded, not interpreted.
 - **Gate note:** glassd's banner read `5fb3e64` (no `-dirty`) with unstaged edits. This is known (`distilled.md`, build.rs reruns only on HEAD/index/ref changes). T1 does not change glassd; for T2, stage before building so the banner proves the build.
 
 ## Follow-ups
 
 | Follow-up | Why | Lands in |
 |-----------|-----|----------|
+| Battery cost of `uclamp.min` 1024 (P-cluster ≥ 2.9 GHz for 57–70 % of samples) | Plan Open Question 3; the clamp holds the clock through idle gaps | T4 Notes (power draw with/without, if the user wants it), else a later plan |

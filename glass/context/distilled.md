@@ -167,6 +167,26 @@ section**, which always stays last. Keep it dense.
   that is not pinned to an E-core keeps the cluster busy and hides the effect.
 - Rest jitter: frame-to-frame 0.02–0.13 mm (RMS/√2); 10 s SD 0.1–3.7 mm, dominated by body sway.
 
+## `uclamp.min` = 1024 gives the landmark model full-clock speed at 30 fps, unprivileged; 768 does not [LIVE 2026-12-17][REPO]
+
+- `lm_timing` real crop, `--threads 4 --gap-ms 25`, tuned `balanced`, AC, 3 runs per cell, Plan 05 T1
+  (`captures/p05_t1_2026-12-17/`). p50 mean (range):
+  no clamp pinned 9.18 (9.01–9.28) / unpinned **22.40** (22.26–22.65) ms; `uclamp.min` 768: 6.98 /
+  6.99 ms; 1024: **5.67 / 5.66 ms** (range ≤ 0.02 ms), vs the back-to-back reference 5.59 ms pinned.
+  p99 with 1024: 5.86–6.20 ms.
+- Set with `sched_setattr(KEEP_POLICY|KEEP_PARAMS|UTIL_CLAMP_MIN)` on the thread **before** ORT
+  creates its pool: pool threads inherit it (`/proc/<pid>/task/*/sched` shows `uclamp.min` and
+  `effective uclamp.min`). No root; no cgroup level from `user.slice` to the tmux scope caps it.
+- **EAS places clamped threads on the P-cores by itself:** unpinned + 1024 = pinned + 1024, so
+  affinity is unnecessary. Without a clamp, unpinned work lands on E-cores (22 ms).
+- **768 maps to the 2568 MHz OPP** (P-cluster median 2568 vs 3204 MHz for 1024), +1.3 ms, ~23 % slower:
+  not "close enough". 512 was no better than nothing (pre-plan probe).
+- **Power cost is larger than the duty cycle suggests:** with 1024 the P-cluster read ≥ 2.9 GHz in
+  57–70 % of 2 ms samples (sampler pinned to cpu0), though the model is busy ~18 % of the time. The
+  cluster stays up through most of the 25 ms gaps.
+- `libc` 0.2.191's `sched_attr` is the 48-byte VER0 layout, without `sched_util_min/max`. Use a
+  56-byte VER1 `#[repr(C)]` struct (`crates/glass-track/src/sched.rs`). rustix 1.1 has no `sched_setattr`.
+
 ## Packet `head_pos` is the canonical-face origin, not the head's centre [REPO][LIVE 2026-12-17]
 
 - Real tracker: `head_pos` = EPnP `pose.t` mapped to screen (`glass-track/src/pipeline.rs:171`) = the
