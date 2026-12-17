@@ -1,6 +1,6 @@
 # Plan 02 — V4L2 webcam capture (fastest mode, drain-to-newest)
 
-> **Status**: in-progress
+> **Status**: done
 > **Created**: 2026-12-16
 > **Depends on**: Plan 01
 > **Goal**: `glass-capture` opens any V4L2 webcam in its fastest small raw mode and hands the hot loop the newest frame's Y/UV planes with its kernel timestamp. `glass-probe` measures what the camera really delivers, and `glassd` (camera mode) publishes one packet per captured frame, so capture→publish latency is measured end to end before any tracking exists.
@@ -211,7 +211,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 
 ### T5: Measure the built-in camera (P1)
 
-**File**: `context/plans/02_v4l2_capture_tracker.md` (Evidence), `captures/` (gitignored), `context/v4l2.md`
+**File**: `context/plans/completed/02_v4l2_capture_tracker.md` (Evidence), `captures/` (gitignored), `context/v4l2.md`
 
 **What to do**: Environment check first (P1.5: AC power, no heavy background load). Run
 `glass-probe --frames 900` ×3 in normal room light with `--exposure auto`, ×3 with `locked` (if the
@@ -298,11 +298,11 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 
 ## Open Questions / Risks
 
-1. **Is the effect above noise?** Baseline plan; record 3-run spread for fps and latency so the
+1. **Is the effect above noise?** — ANSWERED (T5): fps spread 0.016 across runs, DQBUF p99 spread 155 µs floating / 10 µs pinned. Baseline plan; record 3-run spread for fps and latency so the
    tracking plan's added cost is measurable against it.
-2. **Does it survive a restart?** Re-run T5's normal-light variant after a reboot or camera
+2. **Does it survive a restart?** — DEFERRED: every probe run re-opened the camera with identical fps (29.29–29.31 over 7 runs, 2 sessions ~7 h apart); a reboot was not tested. Re-run T5's normal-light variant after a reboot or camera
    re-open; one-session camera numbers are provisional.
-3. **Risk: G1's ≥ 60 fps path is unverifiable on this box** (camera max 30 fps). *Mitigation*: pure
+3. **Risk: G1's ≥ 60 fps path is unverifiable on this box** — still open, carried by the Follow-ups row. (camera max 30 fps). *Mitigation*: pure
    `select_mode` tests cover the selection logic with a synthetic 60/120 fps table; a Follow-up row
    carries live verification to a USB webcam / the x86 box.
 4. **Risk: `apple-isp` timestamps are not CLOCK_MONOTONIC or are start-of-exposure.** *Mitigation*:
@@ -319,12 +319,12 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 ## Verification Checklist
 
 - [x] T1: `select_mode` tests pass: apple-isp table → NV12 640x480@30; UVC table → YUYV 320x240@60 (MJPEG excluded)
-- [x] T2: smoke example: ~33.3 ms deltas, no gaps idle, timestamp flag recorded
+- [x] T2: smoke example: ~33.3 ms deltas, no gaps idle, timestamp flag recorded — **deltas as written INVALID** (dark room: 66.6 ms = 15 fps after 11 frames, AE; T2 row); no gaps + flag recorded hold
 - [x] T3: `apple-isp` control table recorded verbatim in `context/v4l2.md` (even if no exposure control)
 - [x] T4: `glass-probe` exit 0 at ~30 fps; PGM snapshot looked at and recognisable — **as written INVALID (2026-12-17)**: exit 1 at 29.30 fps (G1 −2.3 %, the camera at this light level, measured in T5); the PGM part holds (recognisable room + face)
 - [x] T5: ≥ 6 capture files; Evidence rows with mean + spread per variant — 2026-12-17: 10 probe files; lit 29.29–29.31 fps (G1 refuted on this camera, recorded), P-core DQBUF p99 70–80 µs
-- [x] T6: `glassd --device` → `glass-cat --check --stats` exit 0 at ~30 Hz; publish−capture p50/p99 recorded (3 runs)
+- [x] T6: `glassd --device` → `glass-cat --check --stats` exit 0 at ~30 Hz; publish−capture p50/p99 recorded (3 runs) — **'~30 Hz' as written INVALID**: the 3 runs were in a dark room at 15 Hz (T6 row); exit 0 + p50/p99 recorded hold
 - [x] T7: `[TODO]`s in `v4l2.md` resolved or listed in Follow-ups; README commands run as written
-- [ ] All: the project gate (Rule A) passes on the final commit (steps 1–6)
-- [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
-- [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
+- [x] All: the project gate (Rule A) passes on the final commit (steps 1–6) — 1–5 on 732166d; 6 via the user's running glassd ×3 (tracker Evidence)
+- [x] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read (T7: distilled.md ×2, pitfalls.md, v4l2.md; close: slop pitfalls.md)
+- [x] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

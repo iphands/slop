@@ -4,7 +4,7 @@
 
 - Status: 100% complete (7/7 tasks)
 - Start date: 2026-12-16
-- Plan: `context/plans/02_v4l2_capture.md`
+- Plan: `context/plans/completed/02_v4l2_capture.md`
 - Evidence: `glass-probe` / `glass-cat --stats` output in `captures/probe_<date>_<variant>_<run>.txt` (gitignored). Camera: built-in `apple-isp` `/dev/video1` (NV12, 30 fps max). No ≥ 60 fps webcam available.
 
 ## Resume Instructions
@@ -18,7 +18,7 @@
 ## Open Unknowns
 
 - ~~Does `apple-isp` set `V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC`, and is it SOE or EOF? (T2)~~ RESOLVED (T2): yes — flags 0x02001 = MAPPED\|TIMESTAMP_MONOTONIC, TSTAMP_SRC = EOF; DQBUF lag 0.05–0.10 ms after the timestamp.
-- Does `apple-isp` expose exposure/AE controls? (T3)
+- ~~Does `apple-isp` expose exposure/AE controls? (T3)~~ RESOLVED (T3): none — QUERYCTRL/QUERY_EXT_CTRL → ENOTTY, 0 controls (re-confirmed through glass-probe in T4).
 - ~~Does it drop below 30 fps in dim light? (T5)~~ RESOLVED (T2, T4, T5): dark room → 15 fps; lit room (luma ~99) → 29.29–29.31 fps, never the nominal 30.00 in our runs.
 
 ## Progress
@@ -48,6 +48,7 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-17 ~07:07 local, room lit (luma mean 98.6) | `glass-probe /dev/video1 --frames 300 --snapshot captures/probe_2026-12-17_apple-isp_640x480.pgm` → `captures/probe_2026-12-17_lit_t4.txt` | 29.304 fps; interval mean 34.125 ms std 0.208 p99 34.193 max 34.413; 0 gaps; 0 drained; DQBUF lat p50 87.7 µs p99 1268.9 µs; G1 FAIL (exit 1) | 1 (T4 Verify; T5 runs ×3) | steady 34.1 ms frames: exposure slightly over the 33.3 ms period? |
 | 2026-12-17 ~07:10 local, room lit, AC, load 0.47 | `glass-probe /dev/video1 --frames 900` ×3 → `captures/probe_2026-12-17_lit-auto_{1,2,3}.txt` | 29.307 / 29.291 / 29.291 fps; interval mean 34.122–34.140 ms, std 0.126–0.170, p99 34.188–34.196, max ≤ 34.418; 0 gaps; 0 drained; DQBUF p50 92.4–98.4 µs, p99 451–606 µs; G1 FAIL ×3 | 3 | fps spread 0.016 (within noise); DQBUF p99 spread 155 µs |
 | 2026-12-17 ~07:12 local, same conditions | `taskset -c 4-7 glass-probe /dev/video1 --frames 900` ×3 → `captures/probe_2026-12-17_lit-auto-pcores_{1,2,3}.txt` | 29.291 fps ×3; interval 34.140 ms std 0.125–0.126; 0 gaps; 0 drained; DQBUF p50 66.0–72.5 µs, p99 69.8–80.1 µs | 3 | P-cores remove the DQBUF tail (p99 ~0.5 ms → ~75 µs) |
+| 2026-12-17 ~07:30 local (close gate step 6) | user's running `glassd --mirrored false` (tracking, unpinned; code identical to HEAD 732166d — no code commits since 821bf08; startup SHA not readable) + `glass-cat --count 1000 --check --stats --quiet` ×3 → `captures/glasscat_2026-12-17_close02_userd_{1,2,3}.txt` | check ok ×3: 1000 packets, 0 seq gaps, 0 decode errors; 29.28 Hz; cam_fps 29.28–29.29; capture→publish p50 17.38–17.50 ms, p99 18.78–19.82 ms, max 23.9–34.2 ms | 3 | includes tracking on efficiency cores (Plan 04 T8 finding); a capture-only `--no-track` run was impossible: camera busy (EBUSY) with the user's daemon |
 
 ## Notes / Deviations
 - **T2 Expected observation refuted as written (Rule E):** the plan expected ~33.3 ms deltas. In a dark room (y-mean 15/255) apple-isp delivers 30 fps for ~11 frames, then 15 fps — auto exposure lengthening past the 33 ms frame period, the hazard `context/v4l2.md` predicted. The ring itself is correct (no gaps, no drains, monotonic timestamps). Whether exposure can be locked is T3; daylight vs dim numbers are T5.
@@ -63,7 +64,8 @@ the last three always carry a reason in the row's Notes cell.
 
 | Follow-up | Why | Lands in |
 |-----------|-----|----------|
-| Verify ≥ 60 fps mode selection and drain behaviour on a real fast UVC webcam | built-in camera max is 30 fps; no fast webcam available (2026-12-16) | later plan / x86 box |
+| Verify ≥ 60 fps mode selection, drain behaviour **and UVC exposure lock** (`plan_exposure`, unit-tested only) on a real fast UVC webcam | built-in camera max is 30 fps and has no controls; no fast webcam available (2026-12-16) | later plan / x86 box |
+| Live-test camera unplug: glassd should exit on ENODEV/HUP | code-reviewed only (T6); the built-in camera cannot be unplugged | whenever a USB camera is used |
 | Counting allocator to assert zero allocations in the hot loop | GOALS engineering goal; inspection only in this plan | done in Plan 04 T8 (`examples/alloc_check`: glassd's loop allocates nothing; ort's `run` does, 8 per model run) |
 | Confirm apple-isp's colorspace field (BT.601 limited assumed; luma 17–237 observed) — the one `[TODO]` left in `v4l2.md` | not read from `VIDIOC_G_FMT`'s `colorspace`/`quantization` yet | a later capture/calibration plan |
 | Does brighter light reach the nominal 30.00 fps? | lit room gave 29.29 fps; no exposure control | next time the camera is used in daylight |

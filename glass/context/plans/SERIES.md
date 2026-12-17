@@ -22,7 +22,6 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
 
 - **Plan 04** — Face, eye and 6DoF head tracking: in progress, 7/10 tasks done; T8 coded, waiting on the user's live sign check (left/right fix in 821bf08). ⚠ landmarks 5.6 ms on real input > G2 p50 5 ms (OQ1).
 - **Plan 03** — Demo client (glass-window): 6/8 done; T6 (ruler check) + T7 (bench runs) blocked on a human at an unlocked screen — code for both is committed. Closes after those two.
-- **Plan 02** — V4L2 webcam capture: all 7 tasks done — ready for `/hands-plan close 02`.
 
 ## Plans <!-- hp:plans -->
 
@@ -31,7 +30,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | Plan | Title | Depends on | Status | Notes |
 |------|-------|-----------|--------|-------|
 | 01 | Workspace, packet protocol and Unix-socket IPC | — | done | Done 2026-12-16: packet v1, glassd --fake, glass-cat, Rust + C clients; gate 1–5 green; 278-pkt stall buffer, p50 ~30 µs. |
-| 02 | V4L2 webcam capture (fastest mode, drain-to-newest) | 01 | in-progress | Own MMAP ring on v4l; glass-probe; glassd camera mode; built-in cam is 30 fps max. |
+| 02 | V4L2 webcam capture (fastest mode, drain-to-newest) | 01 | done | Done 2026-12-17: own MMAP drain-to-newest ring, glass-probe, glassd camera mode; apple-isp 29.29 fps lit (G1 −2.4 %), mirrored, no controls. |
 | 03 | Demo client: a window into a lit 3D box room | 01 | in-progress | wgpu+winit, Kooima off-axis, shadowed PBR-lite scene, socket/mouse eye source. |
 | 04 | Face, eye and 6DoF head tracking in glassd | 01, 02 | in-progress | ort CPU EP (no prebuilt XNNPACK); Qualcomm BlazeFace + PINTO FaceMeshV2 478-pt ONNX; EPnP+LM; One Euro. |
 
