@@ -502,6 +502,11 @@ impl Renderer {
         }
     }
 
+    /// Pixel size of the render targets (the view's rect).
+    pub fn size(&self) -> (u32, u32) {
+        self.size_px
+    }
+
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         self.targets = Self::make_targets(
             device,

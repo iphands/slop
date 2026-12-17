@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 44% complete (4/9 tasks)
+- Status: 56% complete (5/9 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/07_world_debug_view.md`
 - Evidence: `captures/window_<date>_p7*.{ppm,txt}` (gitignored); M2 Air, Asahi, labwc/Wayland, fullscreen 2559x1599, `glassd --fake` unless a row says live camera
@@ -32,7 +32,7 @@
 | 2 | T2: Dummy pose source | `examples/window/src/world.rs`, `input.rs` | done | 4 `world_pose` tests (verbatim copy, derived eyes + bad quat, hold-freeze, mouse). Live: `--fake` → `tracked=true`, raw fields moving; no glassd → `tracked=false`, eyes at (±0.0315, 0, 0.6). Pose logged at debug until T6 reads it |
 | 3 | T3: Read `[camera]` geometry in glass-window | `examples/window/src/config.rs` | done | 3 `config_camera` tests (same inputs/expectations as glass-track's config tests): example → 70°, (0, 96.7, 0) mm, 0°; explicit keys; range; lookup. Live start-up log for the example file and a custom one (66°, (0,110,4) mm, 8°, configured) |
 | 4 | T4: World geometry and the fixed observer camera | `examples/window/src/world.rs`, `mesh.rs` | done | 6 new `world_` tests (frustum through corners + far end on the back wall, cone apex/vfov 55.4°/tilt sign, nose toward screen + right turn → +X, eyeballs exact, observer sees corners/head/far end with +X still right, base flat at hinge) + `quad` in the mesh winding tests. Nothing on screen until T6 |
-| 5 | T5: Offscreen real view + compose pass | `render.rs`, `compose.rs`, `shaders/compose.wgsl` | pending | baseline bench first |
+| 5 | T5: Offscreen real view + compose pass | `render.rs`, `compose.rs`, `shaders/compose.wgsl`, `main.rs` | done | Captures (1200x900 window, `--fake`) of real/world/pip/pip-swapped LOOKed at; pixel scan: border x 880–1183, y 16–244 = `inset_rect` exactly. **Bench (baseline + after) deferred by the user** — see Follow-ups |
 | 6 | T6: World renderer | `render_world.rs`, `shaders/lines.wgsl`, `shaders/screen_tex.wgsl` | pending | |
 | 7 | T7: PiP layouts end to end + gate step 7 | `main.rs`, `context/plans/RULES.md` | pending | human key check |
 | 8 | T8: Measure the modes and check the dummy against a real head | tracker Evidence | pending | live camera |
@@ -45,6 +45,7 @@ the last three always carry a reason in the row's Notes cell.
 
 | Date | What ran (command / build / input) | Result | Runs | Spread / notes |
 |------|------------------------------------|--------|------|----------------|
+| 2026-12-17 | T5: `glassd --fake` (private socket) + `glass-window --windowed --view {real,world,pip,pip-swapped} --capture captures/window_2026-12-17_p7t5_<v>.ppm`, build e11af50-dirty; pixel scan (`scan.py`, scratchpad) | window 1200x900; inset border x 880–1183, y 16–244; placeholder inside 882–1181 × 18–242; `world`/`pip-swapped` main = placeholder; `real` has no border | 1 per layout | geometry check, not a measurement |
 
 ## Notes / Deviations
 
@@ -53,10 +54,12 @@ the last three always carry a reason in the row's Notes cell.
 - **T2:** `EyeSample.pose` has no reader until T6; it is logged at `debug` with the title HUD update (`RUST_LOG=glass_window=debug`) so clippy's dead-field lint passes and the pose is observable.
 - **T3 (deviation from the plan's After):** not "`resolve_mm` returns the text": a separate `resolve_camera` with glass-track's lookup (first existing file, explicit must exist, bad file = error) and glass-track's default height source (the file's `[screen] height_mm`, else 181.4 — *not* `--screen-mm`), so the cone shows what glassd assumes. `resolve_mm` skips files without `[screen]`; glassd does not — the camera resolver follows glassd.
 - **T4:** `WorldFrame` holds fixed arrays (12 parts, 48 line vertices), so "no reallocation" holds by construction; the planned capacity test was dropped as vacuous. Observer moved from the plan's (−0.75, 0.45, 1.25)/40° to (−0.75, 0.55, 1.25)/45° so the frustum's far end (z = −0.5) fits — first guess, LOOK in T6. The drawn head is anchored on the eyes + `head_quat` (head centre = eyes + q·(0, −0.005, 0.08)), never on `head_pos` (T2 note).
+- **T5: performance runs deferred (user, 2026-12-17: "defer real perf testing … just continue on with development").** The pre-T5 baseline was not taken: at the attempt, load1 was 7.5 (another session's `rustc`) and the box was on battery (`/sys/class/power_supply/*/online` = 0) — P1.5 forbids measuring under that state anyway. The baseline is still recoverable: build `e11af50` (pre-T5) for the before runs. `Full(Real)` is structurally unchanged (same `Renderer::render` to the surface; added per frame: one `size()` compare and one `match`).
 - **T1:** the 16 px margin is measured to the inset's **border** (outer edge), not its content: content x = W − 16 − 2 − w. At 2559x1599 the content is 640x400 at (1901, 18).
 
 ## Follow-ups
 
 | Follow-up | Why | Lands in |
 |-----------|-----|----------|
+| Real-only bench before/after T5 (`e11af50` vs post-T5, `--bench 20` ×3 each, quiet box on AC) and the per-layout benches | deferred by the user 2026-12-17 (busy machine; dev first) | T8 (this plan) |
 | One shared parser for `glass.toml` (`[screen]`, `[camera]`, `[filter]`) | after T3 two crates parse `[camera]` with mirrored defaults (Open Question 6) | Plan 06 (Calibration) |

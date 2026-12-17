@@ -11,7 +11,7 @@ use glass_window::config;
 use glass_window::eye::{self as eyemath, Ema};
 use glass_window::scene::Scene;
 use glass_window::stats::Samples;
-use glass_window::view::{Layout, ViewKey};
+use glass_window::view::{Layout, ViewKey, ViewKind, inset_rect};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -21,6 +21,7 @@ use winit::platform::x11::EventLoopBuilderExtX11 as _;
 use winit::window::{Fullscreen, Window, WindowId};
 
 mod capture;
+mod compose;
 mod gpu;
 mod input;
 mod render;
@@ -87,6 +88,11 @@ struct App {
     args: Args,
     gpu: Option<gpu::Gpu>,
     renderer: Option<render::Renderer>,
+    /// Offscreen views + compose pass, for every layout but `Full(Real)` (which renders
+    /// straight to the surface, as before Plan 07).
+    compositor: Option<compose::Compositor>,
+    real_target: Option<compose::ViewTarget>,
+    world_target: Option<compose::ViewTarget>,
     scene: Scene,
     /// Physical size of the whole panel (mm) from CLI / config / default.
     panel_mm: (f32, f32),
@@ -120,6 +126,9 @@ impl App {
     /// the render targets when the physical size did not change.
     fn fit_to_window(&mut self) {
         let Some(g) = self.gpu.as_ref() else { return };
+        if self.compositor.is_none() {
+            self.compositor = Some(compose::Compositor::new(&g.device, g.config.format));
+        }
         let px = (g.config.width, g.config.height);
         let monitor_px = g
             .window
@@ -193,7 +202,54 @@ impl App {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
-        renderer.render(&gpu.queue, &mut enc, &view, &self.scene, eye, t);
+        let win = (gpu.config.width, gpu.config.height);
+        match (self.layout, self.compositor.as_ref()) {
+            (Layout::Full(ViewKind::Real), _) | (_, None) => {
+                // The benched default path: straight to the surface, no offscreen copy.
+                if renderer.size() != win {
+                    renderer.resize(&gpu.device, win.0, win.1);
+                }
+                renderer.render(&gpu.queue, &mut enc, &view, &self.scene, eye, t);
+            }
+            (layout, Some(comp)) => {
+                let (content, border) = inset_rect(win);
+                // Each view renders at the size of its rect; the real view still renders (at
+                // half size) when only the world view is shown — T6 puts it on the laptop.
+                let size_of = |v: ViewKind| {
+                    if layout.main() == v {
+                        win
+                    } else if layout.inset() == Some(v) {
+                        (content.w, content.h)
+                    } else {
+                        (win.0 / 2, win.1 / 2)
+                    }
+                };
+                let real_size = size_of(ViewKind::Real);
+                if renderer.size() != real_size {
+                    renderer.resize(&gpu.device, real_size.0, real_size.1);
+                }
+                let rt = comp.ensure(&gpu.device, &mut self.real_target, real_size, "real view");
+                renderer.render(&gpu.queue, &mut enc, &rt.view, &self.scene, eye, t);
+                let wt = comp.ensure(
+                    &gpu.device,
+                    &mut self.world_target,
+                    size_of(ViewKind::World),
+                    "world view",
+                );
+                clear(&mut enc, &wt.view, WORLD_PLACEHOLDER); // T6: the world renderer
+                let (main_t, inset_t) = match layout.main() {
+                    ViewKind::Real => (rt, wt),
+                    ViewKind::World => (wt, rt),
+                };
+                comp.compose(
+                    &mut enc,
+                    &view,
+                    win,
+                    main_t,
+                    layout.inset().map(|_| (inset_t, content, border)),
+                );
+            }
+        }
         let want_capture = !self.captured
             && self.args.capture.is_some()
             && self.started.elapsed().as_secs_f64() >= self.args.capture_at;
@@ -358,6 +414,33 @@ impl ApplicationHandler for App {
     }
 }
 
+/// Placeholder colour of the world view until its renderer exists (Plan 07 T6).
+const WORLD_PLACEHOLDER: wgpu::Color = wgpu::Color {
+    r: 0.30,
+    g: 0.05,
+    b: 0.30,
+    a: 1.0,
+};
+
+fn clear(enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, color: wgpu::Color) {
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("clear"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(color),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+}
+
 /// Build the event loop on Wayland whenever a compositor answers; X11 only as the fallback
 /// (`glass_window::platform::choose`).
 fn event_loop(force_x11: bool) -> Result<EventLoop<()>> {
@@ -459,6 +542,9 @@ fn main() -> Result<()> {
         args,
         gpu: None,
         renderer: None,
+        compositor: None,
+        real_target: None,
+        world_target: None,
         scene: Scene::new(glass_window::offaxis::Screen {
             w_m: panel_mm.0 * 1e-3,
             h_m: panel_mm.1 * 1e-3,
