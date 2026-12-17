@@ -1318,6 +1318,26 @@ outstanding).
 ## Sources
 - qbots: Plan 75 T26 (compgaps/navinspect piped to head; T26-c follow-up) — 2026-12-05
 
+# Piping a background daemon into `grep -m1` / `head` kills it — and the test after it passes on a fallback
+
+**Problem.** [OBSERVED 2026-12-17] To grab one start-up line, a daemon was launched as
+`daemon 2>&1 | grep -m1 "version" &`. `grep -m1` (like `head`, `sed q`) exits after its first match;
+the daemon's next log write hits the closed pipe and it dies of SIGPIPE (or, for a Rust binary, the
+`println!`/`eprintln!` EPIPE panic — see the entry above). The only trace was the shell's
+`[1]+ Done daemon …` job line, printed mid-loop and easy to miss. The client runs that followed
+did not fail: the client had a graceful fallback (no server → local input), so they produced
+plausible output against no server at all. A silent dead dependency plus a graceful fallback is a
+test that passes while testing nothing.
+
+**How to avoid.** Never pipe a long-running process into a filter that can exit early. Log to a
+file and read it: `daemon > "$tmp/daemon.log" 2>&1 & PID=$!`. Before trusting the run, prove the
+dependency was really there: `kill -0 $PID` at the end, plus a positive signal from both sides
+(the server counted a client; the client logged that it used the server, not the fallback). Treat
+a fallback path as a way for a test to lie: assert which path ran.
+
+## Sources
+- glass: Plan 07 T7 (`glassd --fake | grep -m1` before a `glass-window` capture loop; captures ran on the mouse fallback) — 2026-12-17
+
 # A `cargo test <filter>` that matches zero tests exits 0 — the count is the assertion
 
 **Problem.** Six qbots Plan 75 Verify lines named a test filter and an implied green: T2

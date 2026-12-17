@@ -191,20 +191,16 @@ before writing a message that cites it. A wrong commit is corrected by a new com
 # `glassd --fake 2>&1 | grep -m1 …` kills the daemon: the "tested" run had no tracker behind it
 
 ## Problem
-[OBSERVED 2026-12-17] To print glassd's version line while capturing glass-window layouts, the
-daemon was started as `target/release/glassd --fake 2>&1 | grep -m1 -o "glassd 0.1.0 (…)" &`. `grep -m1`
-exits after its first match; glassd's next log write hits a closed pipe and the process dies of
-SIGPIPE. The shell printed `[1]+ Done target/release/glassd --fake …` mid-loop — easy to miss — and
-the captures that followed ran with no daemon, i.e. on glass-window's mouse fallback. They still
-produced plausible images, so nothing *looked* wrong; only the job-control line gave it away.
+[OBSERVED 2026-12-17] glassd piped into `grep -m1` to grab its version line died of SIGPIPE after
+grep's first match; the glass-window capture loop that followed ran on the mouse fallback and still
+produced plausible images. Generic lesson (why it happens, the fallback trap): slop-wide
+`../../context/pitfalls.md`, *Piping a background daemon into `grep -m1` / `head` kills it*.
 
 ## How to avoid
-Never pipe a long-running daemon into a filter that can exit early (`grep -m`, `head`, `sed q`).
-Log to a file and read the file: `glassd --fake > "$SP/glassd.log" 2>&1 & GP=$!`. Before trusting
-the run, check the daemon is still alive at the end (`kill -0 $GP`) and that the client actually
-used it (glass-window's `eye source source="glass"` log line, glassd's `clients=1`). Same family as
-the slop-wide *Piping a Rust CLI to `head` panics the PRODUCER*.
+Start glassd with its log in a file (`glassd --fake > "$SP/glassd.log" 2>&1 & GP=$!`), then prove it
+was used: `kill -0 $GP` at the end of the loop, glassd's `clients=N` line, and glass-window's
+`eye source source="glass"` (not `mouse`) for every run. The version line is in the log file
+(`glassd 0.1.0 (<sha>)`) — read it there for the *Build actually loaded* check.
 
 ## Sources
 - glass: Plan 07 T7 tracker Notes (gate step 7 capture loop)
-
