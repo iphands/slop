@@ -7,7 +7,7 @@
 //! head-coupled rendering wants the pupil, which is close to that surface. All in the OpenCV camera
 //! frame (`pose.rs`); convert with `frames.rs`.
 
-use nalgebra::Vector3;
+use nalgebra::{Matrix3, Vector3};
 
 use crate::canonical::Canonical;
 use crate::pose::{Intrinsics, Pose};
@@ -32,6 +32,24 @@ impl EyePair {
     pub fn midpoint(&self) -> Vector3<f64> {
         (self.right + self.left) / 2.0
     }
+}
+
+/// Eyeball radius used to turn an iris offset into an angle (m); adult mean ≈ 12 mm.
+pub const EYEBALL_RADIUS_M: f64 = 0.012;
+
+/// Combined gaze relative to the head, `(yaw, pitch)` in radians — **low accuracy**. Each iris's
+/// offset from its eye centre, expressed in head-local axes (+X right ear, +Y up, nose −Z;
+/// `frames.rs`), over [`EYEBALL_RADIUS_M`], averaged over both eyes. Signs follow the right-hand
+/// rule about the head axes: +yaw = looking toward the user's **left**, +pitch = looking **up**.
+pub fn gaze_yaw_pitch(model: &EyeModel, pose: &Pose, eyes: &EyePair) -> [f64; 2] {
+    // OpenCV-camera offset → canonical (Rᵀ) → head-local (−x, y, −z).
+    let head = |iris: &Vector3<f64>, centre: &Vector3<f64>| {
+        let c = pose.r.transpose() * (iris - (pose.r * centre + pose.t));
+        Matrix3::new(-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.0) * c
+    };
+    let d = (head(&eyes.right, &model.right) + head(&eyes.left, &model.left)) / 2.0;
+    let s = |v: f64| (v / EYEBALL_RADIUS_M).clamp(-1.0, 1.0).asin();
+    [s(-d.x), s(d.y)]
 }
 
 /// Canonical eye centres, model frame (m).
@@ -155,5 +173,33 @@ mod tests {
             intr.project(&(pose.r * m.left + pose.t)),
         );
         assert!(mount.point_to_screen(&e.right).x > mount.point_to_screen(&e.left).x);
+    }
+
+    #[test]
+    fn eyes_gaze_signs_follow_the_head_axes() {
+        let intr = Intrinsics::from_hfov(640, 480, 70.0);
+        let facing = Matrix3::new(1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0);
+        let pose = Pose {
+            r: facing,
+            t: Vector3::new(0.0, 0.0, 0.6),
+        };
+        let m = model();
+        let px = |p: Vector3<f64>| intr.project(&(pose.r * p + pose.t));
+        let gaze = |dx_img: f64, dy_img: f64| {
+            let (mut r, mut l) = (px(m.right), px(m.left));
+            r[0] += dx_img;
+            l[0] += dx_img;
+            r[1] += dy_img;
+            l[1] += dy_img;
+            gaze_yaw_pitch(&m, &pose, &m.place(&pose, &intr, r, l))
+        };
+        let g = gaze(0.0, 0.0);
+        assert!(g[0].abs() < 1e-12 && g[1].abs() < 1e-12, "{g:?}");
+        // Irises toward image-right = toward the user's LEFT (unmirrored camera): +yaw.
+        let g = gaze(4.0, 0.0);
+        assert!(g[0] > 0.05 && g[1].abs() < 1e-9, "{g:?}");
+        // Irises toward image-up: looking up, +pitch.
+        let g = gaze(0.0, -4.0);
+        assert!(g[1] > 0.05 && g[0].abs() < 1e-9, "{g:?}");
     }
 }

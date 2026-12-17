@@ -4,6 +4,8 @@
 //! (`examples/window/src/config.rs`). Two small parsers of one file format; a shared config crate
 //! is left to the Calibration plan.
 
+use std::path::{Path, PathBuf};
+
 use anyhow::{Context, Result};
 use nalgebra::Vector3;
 use serde::Deserialize;
@@ -67,7 +69,39 @@ impl Default for TrackConfig {
     }
 }
 
+/// Config files in priority order: `--config`, `./glass.toml`, `$XDG_CONFIG_HOME/glass/glass.toml`
+/// (or `~/.config/glass/glass.toml`) — the same lookup as `glass-window`.
+pub fn candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
+    if let Some(p) = explicit {
+        return vec![p.to_path_buf()];
+    }
+    let mut v = vec![PathBuf::from("glass.toml")];
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    if let Some(x) = xdg {
+        v.push(x.join("glass/glass.toml"));
+    }
+    v
+}
+
 impl TrackConfig {
+    /// The first config file that exists (an explicit one must), or the defaults. A file that
+    /// exists but does not parse is an error, never silently skipped.
+    pub fn load(explicit: Option<&Path>) -> Result<(Self, Option<PathBuf>)> {
+        for path in candidates(explicit) {
+            match std::fs::read_to_string(&path) {
+                Ok(s) => {
+                    let c = Self::from_toml(&s).with_context(|| format!("{}", path.display()))?;
+                    return Ok((c, Some(path)));
+                }
+                Err(e) if explicit.is_none() && e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+            }
+        }
+        Ok((Self::default(), None))
+    }
+
     pub fn from_toml(s: &str) -> Result<Self> {
         let f: File = toml::from_str(s).context("parse glass.toml")?;
         let d = OneEuroParams::default();

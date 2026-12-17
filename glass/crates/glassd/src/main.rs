@@ -1,6 +1,6 @@
 //! glassd — the glass tracking daemon.
 //!
-//! Sources: a camera (`--device`, default `auto`; capture-timestamped packets, no tracking yet)
+//! Sources: a camera (`--device`, default `auto`), tracked by `glass-track` unless `--no-track`,
 //! or the synthetic head path (`--fake`). Whatever the source, the shape is the same: one hot
 //! loop that builds a packet, stamps `t_publish_ns` and hands it to the non-blocking fan-out
 //! [`Server`].
@@ -13,6 +13,9 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 use glass_capture::{Exposure, Mode, Prefs, enumerate_modes, parse_mode, select_mode};
 use glass_proto::Packet;
+use glass_track::backend::OrtOptions;
+use glass_track::config::TrackConfig;
+use glass_track::pipeline::Pipeline;
 use glassd::Server;
 use rustix::time::{ClockId, Timespec, clock_gettime};
 
@@ -50,6 +53,18 @@ struct Args {
     /// Socket path (default: $GLASS_SOCKET, else $XDG_RUNTIME_DIR/glass/track.sock).
     #[arg(long)]
     socket: Option<PathBuf>,
+    /// Camera without tracking: capture-timestamped packets with no flags (plumbing checks).
+    #[arg(long, conflicts_with = "fake")]
+    no_track: bool,
+    /// Directory holding the tracking models (`tools/fetch_models.sh`).
+    #[arg(long, default_value = "models")]
+    models: PathBuf,
+    /// Intra-op threads per model session.
+    #[arg(long, default_value_t = 4)]
+    threads: usize,
+    /// Config file (default: ./glass.toml, then $XDG_CONFIG_HOME/glass/glass.toml).
+    #[arg(long)]
+    config: Option<PathBuf>,
 }
 
 fn now_ns() -> u64 {
@@ -111,7 +126,7 @@ fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,ort=warn")),
         )
         .init();
     let args = Args::parse();
@@ -150,6 +165,37 @@ fn main() -> Result<()> {
         tracing::info!(device = %dev.display(), %mode, "camera selected");
         Some((dev, mode))
     };
+    // Load the models before binding too: a missing model fails fast, naming the fetch script.
+    let tracking = match &cam {
+        Some((_, mode)) if !args.no_track => {
+            anyhow::ensure!(
+                &mode.fourcc == b"NV12",
+                "tracking needs an NV12 mode, got {mode} (pass --mode WxH@fps:NV12, or --no-track)"
+            );
+            let (cfg, from) = TrackConfig::load(args.config.as_deref())?;
+            tracing::info!(
+                config = %from.as_deref().map_or("defaults".into(), |p| p.display().to_string()),
+                hfov_deg = cfg.hfov_deg,
+                mount_configured = cfg.mount_configured,
+                filter = ?cfg.filter,
+                "tracking config"
+            );
+            let opts = OrtOptions {
+                intra_threads: args.threads.max(1),
+                spinning: true,
+            };
+            let p = Pipeline::load(
+                &args.models,
+                opts,
+                &cfg,
+                mode.width as usize,
+                mode.height as usize,
+            )?;
+            tracing::info!(models = %args.models.display(), threads = opts.intra_threads, "tracking models loaded");
+            Some((p, cfg))
+        }
+        _ => None,
+    };
 
     let stop = Arc::new(AtomicBool::new(false));
     for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
@@ -166,6 +212,7 @@ fn main() -> Result<()> {
             Err(e) => tracing::warn!(cpu, "could not pin hot thread: {e}"),
         }
     }
+    let mut tracking = tracking;
     let result = match &cam {
         None => {
             tracing::info!(rate_hz = args.rate, "publishing synthetic head path");
@@ -180,6 +227,7 @@ fn main() -> Result<()> {
                 exposure: args.exposure.unwrap_or(Exposure::Auto),
                 buffers: args.buffers,
             },
+            tracking.as_mut().map(|(p, c)| (p, c.mount_configured)),
             &stop,
         ),
     };

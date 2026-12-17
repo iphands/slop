@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 glass-proto.workspace = true
 glass-capture.workspace = true
+glass-track.workspace = true
 v4l.workspace = true
 rustix.workspace = true
 tracing.workspace = true

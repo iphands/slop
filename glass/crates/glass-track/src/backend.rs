@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use anyhow::{Context, Result, bail, ensure};
 use ort::environment::Environment;
 use ort::session::{Session, builder::GraphOptimizationLevel};
-use ort::value::{TensorRef, ValueType};
+use ort::value::{Shape, TensorRef, ValueType};
 
 /// One model input or output: name, shape (batch included) and element count.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +55,9 @@ impl Default for OrtOptions {
 pub struct OrtBackend {
     session: Session,
     input: TensorInfo,
+    /// The input shape in ort's form: a `SmallVec<[i64; 4]>`, so cloning it per run does not
+    /// allocate for rank ≤ 4.
+    shape: Shape,
     outputs: Vec<TensorInfo>,
     input_buf: Vec<f32>,
     output_bufs: Vec<Vec<f32>>,
@@ -139,6 +142,7 @@ impl OrtBackend {
             .collect::<Result<Vec<_>>>()?;
         tracing::debug!(model = %path.display(), ?input, ?outputs, "model loaded");
         Ok(Self {
+            shape: Shape::new(input.shape.iter().map(|&d| d as i64)),
             input_buf: vec![0.0; input.len],
             output_bufs: outputs.iter().map(|o| vec![0.0; o.len]).collect(),
             session,
@@ -162,8 +166,7 @@ impl Backend for OrtBackend {
     }
 
     fn run(&mut self) -> Result<()> {
-        let shape: Vec<i64> = self.input.shape.iter().map(|&d| d as i64).collect();
-        let view = TensorRef::from_array_view((shape, &self.input_buf[..]))?;
+        let view = TensorRef::from_array_view((self.shape.clone(), &self.input_buf[..]))?;
         let out = self
             .session
             .run(ort::inputs![self.input.name.as_str() => view])?;

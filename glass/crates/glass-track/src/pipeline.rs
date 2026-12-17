@@ -1,0 +1,184 @@
+//! One frame in, one tracking sample out: landmarks (`tracker.rs`) → head pose (`pose.rs`) → eyes
+//! and gaze (`eyes.rs`) → screen frame (`frames.rs`) → One Euro (`filter.rs`). glassd's hot loop
+//! calls [`Pipeline::process`] once per frame and copies [`Sample`] into a packet.
+
+use std::path::Path;
+use std::time::Instant;
+
+use anyhow::{Context, Result};
+use nalgebra::{UnitQuaternion, Vector3};
+
+use crate::backend::{Backend, OrtBackend, OrtOptions};
+use crate::canonical::Canonical;
+use crate::config::TrackConfig;
+use crate::detect::Detector;
+use crate::eyes::{EyeModel, gaze_yaw_pitch};
+use crate::filter::Smoother;
+use crate::frames::Mount;
+use crate::landmarks::LandmarkModel;
+use crate::pose::{Intrinsics, Pose, PoseSolver};
+use crate::tracker::{StepTimes, Tracker};
+use crate::warp::Nv12;
+
+/// Model files inside the models directory (`tools/fetch_models.sh`).
+pub const DETECTOR_FILE: &str = "face_detector.onnx";
+pub const LANDMARKS_FILE: &str = "face_landmarks_detector.onnx";
+pub const CANONICAL_FILE: &str = "canonical_face_model.obj";
+
+/// The vector type of [`Sample`]'s fields (re-exported so callers need no nalgebra dependency).
+pub type Vec3 = Vector3<f64>;
+
+/// A tracked frame, screen frame (m, rad).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sample {
+    /// Smoothed eye midpoint.
+    pub viewpoint: Vector3<f64>,
+    /// Filtered d(viewpoint)/dt (m/s).
+    pub viewpoint_vel: Vector3<f64>,
+    pub head_pos: Vector3<f64>,
+    pub head_quat: UnitQuaternion<f64>,
+    /// The user's left / right eye: raw placement shifted by the viewpoint's smoothing, so their
+    /// midpoint is `viewpoint`.
+    pub eye_l: Vector3<f64>,
+    pub eye_r: Vector3<f64>,
+    /// Low accuracy; see [`gaze_yaw_pitch`].
+    pub gaze_yaw_pitch: [f64; 2],
+    /// Landmark presence score, 0..=1.
+    pub confidence: f32,
+    /// Both eyes were placed in front of the camera.
+    pub eyes_valid: bool,
+    /// Pose-fit RMS (px).
+    pub rms_px: f64,
+}
+
+/// Per-frame stage costs (ns); zero for stages that did not run.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Times {
+    pub step: StepTimes,
+    pub solve_ns: u64,
+    pub filter_ns: u64,
+}
+
+/// The whole per-frame tracking pipeline.
+#[derive(Debug)]
+pub struct Pipeline<D: Backend, L: Backend> {
+    pub tracker: Tracker<D, L>,
+    solver: PoseSolver,
+    eyes: EyeModel,
+    smoother: Smoother,
+    mount: Mount,
+    prev: Option<Pose>,
+    pub times: Times,
+}
+
+impl Pipeline<OrtBackend, OrtBackend> {
+    /// Load both models and the canonical face from `models`, for frames of `width`×`height`.
+    pub fn load(
+        models: &Path,
+        opts: OrtOptions,
+        cfg: &TrackConfig,
+        width: usize,
+        height: usize,
+    ) -> Result<Self> {
+        let need = |f: &str| {
+            let p = models.join(f);
+            anyhow::ensure!(
+                p.is_file(),
+                "{} is missing: run tools/fetch_models.sh (or pass --models <dir>)",
+                p.display()
+            );
+            Ok(p)
+        };
+        let det = Detector::new(OrtBackend::load(&need(DETECTOR_FILE)?, opts)?)?;
+        let lm = LandmarkModel::new(OrtBackend::load(&need(LANDMARKS_FILE)?, opts)?)?;
+        let canonical = Canonical::load(&need(CANONICAL_FILE)?)?;
+        Ok(Self::new(
+            Tracker::new(det, lm),
+            &canonical,
+            cfg,
+            width,
+            height,
+        ))
+    }
+}
+
+impl<D: Backend, L: Backend> Pipeline<D, L> {
+    pub fn new(
+        tracker: Tracker<D, L>,
+        canonical: &Canonical,
+        cfg: &TrackConfig,
+        width: usize,
+        height: usize,
+    ) -> Self {
+        let intr = Intrinsics::from_hfov(width, height, cfg.hfov_deg);
+        Self {
+            tracker,
+            solver: PoseSolver::new(canonical, intr),
+            eyes: EyeModel::new(canonical),
+            smoother: Smoother::new(cfg.filter),
+            mount: cfg.mount,
+            prev: None,
+            times: Times::default(),
+        }
+    }
+
+    /// Track one frame captured at `t_s` (seconds, any monotonic origin). `None` = no face.
+    pub fn process(&mut self, frame: &Nv12<'_>, t_s: f64) -> Result<Option<Sample>> {
+        self.times = Times::default();
+        // Copy the few values needed (fixed-size, no allocation) so the tracker borrow ends here.
+        let got = self.tracker.step(frame).context("tracker step")?.map(|l| {
+            (
+                PoseSolver::gather(&l.pts),
+                EyeModel::iris_px(&l.pts),
+                l.presence,
+            )
+        });
+        self.times.step = self.tracker.times;
+        let Some((uv, (ir, il), confidence)) = got else {
+            self.lost();
+            return Ok(None);
+        };
+        let t0 = Instant::now();
+        let Some(sol) = self.solver.solve(&uv, self.prev.as_ref()) else {
+            self.times.solve_ns = t0.elapsed().as_nanos() as u64;
+            self.lost();
+            return Ok(None);
+        };
+        let pose = sol.pose;
+        self.prev = Some(pose);
+        let eyes = self.eyes.place(&pose, &self.solver.intrinsics(), ir, il);
+        let eyes_valid = eyes.right.z > 0.0 && eyes.left.z > 0.0;
+        let gaze = gaze_yaw_pitch(&self.eyes, &pose, &eyes);
+        let m = self.mount;
+        let (eye_r, eye_l) = (
+            m.point_to_screen(&eyes.right),
+            m.point_to_screen(&eyes.left),
+        );
+        let raw_vp = (eye_r + eye_l) / 2.0;
+        let head_pos = m.point_to_screen(&pose.t);
+        let head_quat = m.head_to_screen(&pose.r);
+        let t1 = Instant::now();
+        self.times.solve_ns = (t1 - t0).as_nanos() as u64;
+
+        let s = self.smoother.update(t_s, raw_vp, head_pos, head_quat);
+        let shift = s.viewpoint - raw_vp;
+        self.times.filter_ns = t1.elapsed().as_nanos() as u64;
+        Ok(Some(Sample {
+            viewpoint: s.viewpoint,
+            viewpoint_vel: s.viewpoint_vel,
+            head_pos: s.head_pos,
+            head_quat: s.head_quat,
+            eye_l: eye_l + shift,
+            eye_r: eye_r + shift,
+            gaze_yaw_pitch: gaze,
+            confidence,
+            eyes_valid,
+            rms_px: sol.rms_px,
+        }))
+    }
+
+    fn lost(&mut self) {
+        self.prev = None;
+        self.smoother.reset();
+    }
+}

@@ -819,6 +819,7 @@ dependencies = [
  "glass-capture",
  "glass-client",
  "glass-proto",
+ "glass-track",
  "rustix 1.1.6",
  "signal-hook",
  "tracing",
