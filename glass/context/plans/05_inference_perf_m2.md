@@ -450,7 +450,7 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 
 - [x] T1: `lm_timing --uclamp-min 1024` reads back 1024; matrix recorded, 3 runs per cell, frequency sampled on cpu0
 - [x] T2: every ORT worker and the hot thread show `uclamp.min N` in `/proc/<pid>/task/*/sched`; `--uclamp-min 0` shows 0
-- [ ] T3: all tracking threads on cpus 4–7 by default — or skipped with T1's placement evidence
+- [x] T3: all tracking threads on cpus 4–7 by default — or skipped with T1's placement evidence
 - [ ] T4: live 3 × 1000 + 10 000 packets with new defaults; p50/p99 and stage timings in Evidence
 - [ ] T5: per-op profile summary recorded; total within 10 % of `lm_timing`
 - [ ] T6: XNNPACK build reproducible from `tools/build_ort_xnnpack.sh`; p50 and parity recorded (or `blocked` with reason)

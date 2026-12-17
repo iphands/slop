@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 20% complete (2/10 tasks)
+- Status: 30% complete (3/10 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/05_inference_perf_m2.md`
 - Evidence: `captures/p05_*` (gitignored) + the Evidence table below. M2 Air, Asahi aarch64,
@@ -40,7 +40,7 @@
 |---|------|---------------|--------|-------|
 | 1 | T1: scheduling helper + duty-cycle matrix | `glass-track/src/sched.rs`, `examples/lm_timing.rs` | done | 6 `sched` tests pass; `lm_timing --uclamp-min 1024` → `uclamp.min 1024 (effective 1024)`, pool threads inherit. Matrix (3 runs/cell, `balanced`, AC): 1024 → 5.67 ms p50, within 1.4 % of the 5.59 ms full-clock reference: CONFIRMS. Unpinned + 1024 = pinned: T3 to be skipped. 768 is 23 % slower (not < 5 %), so the default is **1024**. |
 | 2 | T2: glassd sets `uclamp.min` by default | `glassd/src/main.rs` | done | `--uclamp-min` (default 1024, range 0..=1024, set before `Pipeline::load`; log reads back requested + effective). Live, banner `71dfc10-dirty`: default → hot thread + 6 ORT pool threads (2 sessions × 3) at 1024/1024, `glass-accept` 0/0; `--uclamp-min 0` → all 0; 768 → 768; `--fake` sets nothing; 1025 rejected by clap. RULES gate step 6 now checks the log line. |
-| 3 | T3: P-core placement by default (conditional) | `glassd/src/main.rs` | pending | |
+| 3 | T3: P-core placement by default (conditional) | `glassd/src/main.rs` | skipped | Plan's skip condition met: T1 unpinned + 1024 p50 5.66 ms = pinned + 1024 5.67 ms (3 runs each). T2 live sample: all tracking threads on cpu4–7 unpinned. Reopens if T4's per-thread sampling catches the slow unpinned mode (T2 Notes, Follow-ups). |
 | 4 | T4: live measurement after Wave 1 | tracker Evidence | pending | human: face in view |
 | 5 | T5: per-op profile of the landmark model | `lm_timing --profile`, `tools/ort_profile_summary.py` | pending | |
 | 6 | T6: ORT from source with XNNPACK | `tools/build_ort_xnnpack.sh`, `backend.rs` | pending | human: install build tools |
