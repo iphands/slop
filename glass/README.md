@@ -1,0 +1,404 @@
+# glass
+
+**Turn your monitor into a pane of glass.**
+
+`glass` is a low-latency, webcam-based head, face and eye tracker written in Rust. It samples a
+webcam as fast as the hardware allows, solves your head pose in 6DoF plus the 3D position of
+each eye, and pushes the result to any number of local programs over a Unix socket. Those
+programs re-project their 3D scene through the screen as if it were a window — move your head
+left and you see around the right edge of the "window frame", lean in and the world widens.
+
+This is *head-coupled perspective* (a.k.a. fish-tank VR, popularised by Johnny Lee's 2007
+Wii-remote demo), done with nothing but the camera already on your laptop or monitor.
+
+> Status: **design stage.** This README and [GOALS.md](GOALS.md) describe what is being built.
+> Sections marked *(planned)* do not exist yet. Measured numbers will replace estimates as they
+> land; anything not yet measured is labelled as an estimate or a target.
+
+---
+
+## Contents
+
+1. [How it works](#how-it-works)
+2. [Architecture](#architecture)
+3. [Latency budget](#latency-budget)
+4. [Technology choices](#technology-choices)
+5. [Coordinate frames](#coordinate-frames)
+6. [Wire protocol](#wire-protocol)
+7. [Writing a client](#writing-a-client)
+8. [The off-axis projection](#the-off-axis-projection)
+9. [Configuration](#configuration)
+10. [Platforms and acceleration](#platforms-and-acceleration)
+11. [Repository layout](#repository-layout)
+12. [Building and running](#building-and-running) *(planned)*
+13. [Roadmap](#roadmap)
+14. [References](#references)
+
+---
+
+## How it works
+
+```
+ webcam ──► capture ──► face ROI ──► 478 landmarks ──► 6DoF head pose ──► filter ──► socket ──► clients
+  (V4L2)   (raw Y/UV,   (detector     (incl. iris)      (EPnP + LM vs     (One Euro  (SEQPACKET  (off-axis
+            no decode)   only on                         canonical face)   + predict) push, 128B) projection)
+                         track loss)
+```
+
+1. **Capture.** Open the camera through V4L2 directly (memory-mapped buffers, no copies). Pick
+   the *fastest* mode at a small resolution (e.g. 320x240 or 640x480 at the highest frame
+   rate the sensor offers). Lock exposure so auto-exposure cannot quietly halve the frame rate in
+   a dim room. Always process the *newest* frame; stale queued frames are dropped.
+2. **Find the face.** A tiny face detector (BlazeFace, 128x128 input) runs only when we have no
+   track. While tracking, the region of interest for the next frame comes from the previous
+   frame's landmarks, so the detector is skipped almost always.
+3. **Landmarks.** The face crop is warped (rotation-normalised) into the landmark model's input,
+   which outputs 478 3D landmarks including 10 iris points. RGB is synthesised only inside that
+   small crop, straight from the camera's Y and UV planes; the full frame is never converted.
+4. **Head pose.** A rigid 3D face template (MediaPipe's canonical face model, restricted to
+   stable vertices — no jaw, no lips) is fitted to the 2D landmarks with EPnP, then refined
+   with Levenberg–Marquardt. The result is rotation + translation of the head in camera space.
+5. **Eyes.** Iris centres are back-projected to the head's depth, giving each eye's 3D position.
+   The **viewpoint** — the midpoint between the eyes — is what a head-coupled renderer needs.
+   Per-eye positions are there for stereo clients.
+6. **Filter and predict.** A One Euro filter removes jitter at rest without adding lag when you
+   move. A constant-velocity model lets clients extrapolate the pose to the moment their frame
+   will actually be displayed, hiding the pipeline latency.
+7. **Publish.** One fixed-size 128-byte binary packet per processed frame is pushed to every
+   connected client. Clients that fall behind miss packets; they never slow the tracker down.
+
+---
+
+## Architecture
+
+```
+┌───────────────────────────────── glassd ─────────────────────────────────┐
+│                                                                          │
+│  hot thread (one, optionally pinned / SCHED_FIFO)                        │
+│  ┌────────────────────────────────────────────────────────────────────┐  │
+│  │ poll ─► DQBUF ─► drain to newest ─► ROI warp (Y/UV→RGB, f32) ─►    │  │
+│  │ QBUF ─► [detect?] ─► landmarks ─► PnP ─► eyes ─► 1€ ─► encode ─►   │  │
+│  │ send(MSG_DONTWAIT) to each client                                  │  │
+│  └────────────────────────────────────────────────────────────────────┘  │
+│                                                                          │
+│  accept thread: accept() new clients, hand fds to the hot thread         │
+│                                                                          │
+└──────────────────────────────┬───────────────────────────────────────────┘
+                               │ $XDG_RUNTIME_DIR/glass/track.sock  (AF_UNIX, SOCK_SEQPACKET)
+            ┌──────────────────┼─────────────────────┬────────────────────────┐
+            ▼                  ▼                     ▼                        ▼
+     examples/window      tools/glass-cat      clients/c (libglass)     future: N64 emulator,
+     (wgpu scene)         (debug / stats)      for C/C++ hosts          injected 3D apps
+```
+
+**Why one hot thread?** At 60–120 fps a frame arrives every 8–16 ms; the whole per-frame
+pipeline is expected to take a few milliseconds. Handing the frame between threads would add
+wake-up latency (tens to hundreds of microseconds, worse under load) and buy nothing, since
+there is never more than one frame worth processing. The camera buffer is re-queued as soon as
+the ROI has been copied out, so the driver always has buffers to fill.
+
+**Why drain to newest?** If processing ever hiccups, the V4L2 queue holds older frames.
+Processing them in order would add a full frame of latency per queued buffer. Instead we
+dequeue everything available and keep only the last.
+
+**Why push, not poll?** The daemon knows exactly when a new pose exists. Clients that want
+"latest pose at render time" read non-blockingly and keep the most recent packet; clients that
+want every sample just block on `recv`.
+
+**Zero allocation in the hot loop.** All tensors, crop buffers and packet buffers are allocated
+once at start-up. Debug builds use a counting allocator to assert this.
+
+---
+
+## Latency budget
+
+End-to-end latency is what makes the illusion work or fail: when the scene lags your head,
+the "window" turns into a "screen showing a video of a window".
+
+| Stage | Budget (target) | Notes |
+|---|---|---|
+| Exposure + sensor readout | ½ frame + readout | Physics; set by frame rate. 120 fps ≈ 4 ms, 60 fps ≈ 8 ms |
+| Driver → DQBUF | < 0.5 ms | V4L2 buffer timestamp marks the start of the pipeline |
+| ROI warp + normalise | < 0.3 ms | Small crop only, SIMD-friendly |
+| Detector | ~0 ms (amortised) | Runs only on track loss |
+| Landmark model | 1–3 ms (estimate) | CPU with XNNPACK on arm64; MLAS or TensorRT on x86 |
+| PnP + eyes + filter | < 0.2 ms | ~100 points, a few LM iterations |
+| Encode + send | < 0.05 ms | 128-byte packet per client |
+| **Capture → publish** | **< 8 ms p99 (M2), < 5 ms p99 (x86 + NVIDIA)** | Measured from the V4L2 timestamp to the socket send |
+| Client render + present | 1 frame of the display | Use Mailbox/Immediate present plus prediction |
+
+Every packet carries `t_capture_ns` (the V4L2 timestamp, `CLOCK_MONOTONIC`) and
+`t_publish_ns`, so any client can measure the tracker's latency and its own.
+`glass-cat --stats` prints p50/p99 and the sample rate.
+
+---
+
+## Technology choices
+
+| Concern | Choice | Why this, over the alternatives |
+|---|---|---|
+| Language | Rust | Predictable latency (no GC), zero-cost abstractions, good SIMD, one toolchain on x86_64 and arm64 |
+| Capture | `v4l` crate (V4L2, MMAP streaming) | Direct control of mode, frame interval, exposure and buffer count. Higher-level crates (`nokhwa`, GStreamer) hide those knobs and add copies |
+| Pixel formats | GREY / NV12 / YUYV preferred; MJPEG only as a last resort | Raw formats give free grayscale (the Y plane) and no decode cost. MJPEG would put a JPEG decode on the hot path |
+| Inference | ONNX Runtime via `ort`, behind a `Backend` trait | Fastest practical runtime for tiny CNNs on both architectures; execution providers for XNNPACK (arm64), CUDA and TensorRT (NVIDIA), OpenVINO and ROCm later. A pure-Rust backend such as `tract` can slot in behind the same trait |
+| Models | MediaPipe BlazeFace (short range) + Face Landmarker (478 pts with iris) | Apache-2.0, designed for real-time use on phones, iris included, and the canonical 3D face model that pairs with the landmarks is public |
+| Pose solver | Own EPnP + Levenberg–Marquardt with `nalgebra` | Avoids an OpenCV dependency for one function; small enough to own and optimise |
+| Filter | One Euro filter + constant-velocity prediction | The standard low-lag jitter filter for interactive tracking; two intuitive parameters |
+| IPC | AF_UNIX `SOCK_SEQPACKET` (via `rustix`) | Connection-oriented (the server knows its clients), message boundaries preserved (one `recv` = one packet), reliable, local-only, trivial from C |
+| Client rendering | `wgpu` + `winit` | Vulkan on Asahi (Honeykrisp) and on x86; low-latency present modes; little boilerplate |
+| Math | `glam` (rendering, SIMD f32), `nalgebra` (SVD in the solver) | Each where it is strongest |
+| Config / CLI / logs | `serde` + `toml`, `clap`, `tracing` | Boring and standard |
+
+**Why the CPU by default for inference?** The models are tiny (around a million parameters,
+inputs of 128–256 pixels). At that size, uploading the tensor, launching kernels and syncing
+back to the host can cost more than the arithmetic. XNNPACK on NEON, or MLAS on AVX2/AVX-512,
+is expected to win on latency. GPU execution providers are available behind cargo features and
+will be benchmarked rather than assumed. See [GOALS.md](GOALS.md).
+
+---
+
+## Coordinate frames
+
+All distances are **metres**, all angles are **radians**, all frames are **right-handed**.
+
+**Camera frame** (raw, as solved):
+- origin at the camera's optical centre
+- +X to the right *as seen by the user* (the image is mirrored for this)
+- +Y up
+- +Z out of the camera, **toward the user**
+
+**Screen frame** (what clients normally use):
+- origin at the **centre of the visible display area**
+- +X right, +Y up, along the screen surface
+- +Z out of the screen, toward the viewer
+- so a user sitting centred 60 cm away has `viewpoint ≈ (0, 0, 0.60)`
+
+The daemon converts camera to screen frame using the camera's position and tilt relative to the
+screen centre, set in `glass.toml`. Typical laptop: the camera sits on the top bezel, centred,
+`half_screen_height + bezel` above the origin.
+
+**Head orientation** is a unit quaternion `(x, y, z, w)` that rotates head-local axes into
+the screen frame. Head-local axes: +X toward the user's right ear, +Y up through the top of the
+head, +Z out of the face (nose direction). Identity means "upright, looking straight at the
+screen".
+
+---
+
+## Wire protocol
+
+**Transport:** AF_UNIX, `SOCK_SEQPACKET`, path `$XDG_RUNTIME_DIR/glass/track.sock` (override with
+`GLASS_SOCKET`). Connect and read: the server pushes one packet per processed camera frame. Each
+`recv` returns exactly one whole packet. Nothing needs to be sent to the server in v1.
+
+**Packet v1:** 128 bytes, little-endian, naturally aligned, no padding holes.
+
+| Offset | Type | Field | Meaning |
+|---:|---|---|---|
+| 0 | `u8[4]` | `magic` | `"GLS1"` |
+| 4 | `u16` | `version` | `1` |
+| 6 | `u16` | `flags` | bit 0 `FACE` (head pose valid), bit 1 `EYES` (eye fields valid), bit 2 `PREDICTED` (extrapolated: no fresh measurement), bit 3 `SCREEN_CAL` (screen transform came from config, not defaults) |
+| 8 | `u64` | `seq` | Increments per published packet; gaps mean this client missed packets |
+| 16 | `u64` | `t_capture_ns` | V4L2 buffer timestamp, `CLOCK_MONOTONIC` |
+| 24 | `u64` | `t_publish_ns` | `CLOCK_MONOTONIC` just before send |
+| 32 | `f32[3]` | `head_pos` | Head centre, screen frame (m) |
+| 44 | `f32[4]` | `head_quat` | Head orientation `x,y,z,w`, screen frame |
+| 60 | `f32[3]` | `eye_l` | User's left eye centre, screen frame (m) |
+| 72 | `f32[3]` | `eye_r` | User's right eye centre, screen frame (m) |
+| 84 | `f32[3]` | `viewpoint` | Midpoint of the eyes, screen frame (m) — **use this for mono** |
+| 96 | `f32[3]` | `viewpoint_vel` | d(viewpoint)/dt (m/s), for client-side prediction |
+| 108 | `f32[2]` | `gaze_yaw_pitch` | Combined gaze direction relative to the head (rad); 0,0 = straight ahead *(low accuracy; see GOALS)* |
+| 116 | `f32` | `confidence` | 0..1 |
+| 120 | `u32` | `cam_fps_milli` | Actual camera rate × 1000, for clients' info |
+| 124 | `u32` | `reserved` | 0 |
+
+The exact table is fixed when `glass-proto` lands; [`include/glass.h`](include/glass.h)
+*(planned)* and `crates/glass-proto` are the source of truth, and both statically assert every
+offset above.
+
+**Compatibility rules.** `magic` changes only for an incompatible layout. `version` increments
+when fields are added in reserved space; old clients ignore them. Clients must check `magic`
+and the packet length and must ignore unknown flag bits. The camera frame raw values are
+available through a later packet type rather than by growing v1.
+
+**Prediction.** To render at display time `t_disp` (a `CLOCK_MONOTONIC` estimate):
+
+```
+dt = clamp((t_disp - t_capture_ns) * 1e-9, 0, 0.05)
+eye = viewpoint + viewpoint_vel * dt
+```
+
+---
+
+## Writing a client
+
+### Rust *(planned API)*
+
+```rust
+let mut sub = glass_client::Subscriber::connect_default()?; // non-blocking
+loop {
+    if let Some(p) = sub.latest() {           // drains the socket, returns the newest packet
+        let eye = p.predict_viewpoint(now_monotonic_ns() + frame_time_ns);
+        camera.set_eye(eye);
+    }
+    render();
+}
+```
+
+### C *(planned API)*
+
+```c
+#include "glass.h"
+
+glass_client *gc = glass_connect(NULL);     /* NULL = default socket path */
+glass_pose p;
+for (;;) {
+    if (glass_latest(gc, &p) > 0 && (p.flags & GLASS_FLAG_FACE)) {
+        /* p.viewpoint[0..2] in metres, screen frame */
+    }
+    render();
+}
+```
+
+Integrating into an existing 3D program (an emulator, a game) usually means three things:
+
+1. read `viewpoint` once per rendered frame;
+2. replace the program's projection with an **off-axis frustum** built from the eye position and
+   the physical screen rectangle ([below](#the-off-axis-projection));
+3. translate the view by `-viewpoint` (scaled into the program's world units).
+
+When an asymmetric frustum cannot be injected, a cheap fallback is to rotate or translate the
+game camera proportionally to `viewpoint.xy`; it gives parallax but not the true window effect.
+
+---
+
+## The off-axis projection
+
+The screen is a fixed rectangle in the world; the eye moves. The projection is therefore an
+asymmetric frustum whose near-plane edges pass through the screen corners, as seen from the eye
+(Kooima, *Generalized Perspective Projection*). In the screen frame, with the screen half-size
+`(w/2, h/2)` and eye `e = (ex, ey, ez)`, `ez > 0`:
+
+```
+left   = (-w/2 - ex) * near / ez
+right  = ( w/2 - ex) * near / ez
+bottom = (-h/2 - ey) * near / ez
+top    = ( h/2 - ey) * near / ez
+P = frustum(left, right, bottom, top, near, far)
+V = translate(-e)              // screen plane is the z = 0 plane of the world
+```
+
+Objects with `z < 0` appear *behind* the glass; objects with `z > 0` float in front of it. The
+physical screen size must be right — a wrong size makes the world feel like it swims as you move.
+
+---
+
+## Configuration
+
+`glass.toml` *(planned; example in `glass.example.toml`)*:
+
+```toml
+[camera]
+device = "auto"          # or "/dev/video1"
+max_width = 640          # smallest mode at or above 320x240 with the highest fps wins
+prefer_fps = "max"
+exposure = "locked"      # "auto" | "locked" | microseconds
+hfov_deg = 70.0          # used until a checkerboard calibration exists
+
+[screen]
+width_mm = 302.0         # visible area
+height_mm = 196.0
+camera_offset_mm = [0.0, 107.0, 0.0]   # camera optical centre relative to screen centre
+camera_pitch_deg = 0.0
+
+[filter]
+min_cutoff = 1.0         # One Euro: lower = less jitter at rest
+beta = 0.02              # One Euro: higher = less lag when moving
+
+[output]
+socket = "auto"          # $XDG_RUNTIME_DIR/glass/track.sock
+```
+
+---
+
+## Platforms and acceleration
+
+| | x86_64 | arm64 |
+|---|---|---|
+| OS | Linux | Linux (dev machine: Apple M2 under Asahi) |
+| Capture | V4L2 (UVC webcams) | V4L2 (`apple-isp` built-in camera: raw NV12; or UVC) |
+| Inference default | ONNX Runtime CPU (MLAS, AVX2/AVX-512) | ONNX Runtime + XNNPACK (NEON) |
+| Inference optional | `--features cuda`, `--features tensorrt` (NVIDIA, first-class); `openvino`, `rocm` (later) | — |
+| Client GPU | Vulkan (wgpu) | Vulkan (wgpu on Mesa Honeykrisp) |
+
+Other latency knobs the daemon will expose:
+- pin the hot thread to a performance core (`--cpu N`)
+- `SCHED_FIFO` when permitted (`--rt`)
+- V4L2 buffer count (default 3: one with the driver filling, one in flight, one spare)
+- exposure lock and, on UVC cameras, `exposure_dynamic_framerate=0` so the camera cannot lower
+  its own frame rate
+
+---
+
+## Repository layout
+
+```
+glass/
+  README.md  GOALS.md  Cargo.toml (workspace)  glass.example.toml
+  crates/glass-proto     packet definition, constants, encode/decode; depends only on bytemuck
+  crates/glass-capture   V4L2 mode probe/select, frame interval + exposure control, frame borrow API
+  crates/glass-track     Backend trait (ort), detector, landmarker, ROI warp, PnP, One Euro, prediction
+  crates/glass-client    Rust subscriber library
+  crates/glassd          the daemon (+ --fake synthetic head path for client development)
+  tools/glass-probe      list camera modes; measure real fps and inter-frame jitter
+  tools/glass-cat        print packets; --stats for latency histograms
+  tools/fetch_models.sh  download + convert models, verify sha256 (models are never committed)
+  include/glass.h        C ABI for the packet + client helpers
+  clients/c/             tiny C client library + example
+  examples/window        wgpu "window into a box room" demo scene
+  context/               project knowledge base and plans
+```
+
+---
+
+## Building and running *(planned)*
+
+```bash
+tools/fetch_models.sh                         # once
+cargo run --release -p glass-probe -- /dev/video1
+cargo run --release -p glassd                 # real camera
+cargo run --release -p glassd -- --fake       # synthetic head path, no camera
+cargo run --release -p glass-cat -- --stats
+cargo run --release -p window                 # the demo scene
+cargo build --release -p glassd --features tensorrt   # x86 + NVIDIA
+```
+
+---
+
+## Roadmap
+
+1. Workspace, protocol, `glassd --fake`, `glass-cat`, Rust and C clients
+2. V4L2 capture and `glass-probe`
+3. Tracking pipeline: detector, landmarks with iris, PnP, filter, latency instrumentation
+4. `examples/window`: the box-room demo
+5. Calibration: screen geometry, camera FOV / checkerboard intrinsics, IPD depth sanity check
+6. Later:
+   - shared-memory seqlock transport (zero syscalls per read, easiest to inject into other processes)
+   - N64 emulator integration (mupen64plus plugin or a fork's video path)
+   - injection into existing 3D programs (LD_PRELOAD on GL/Vulkan, or an OpenXR API layer)
+   - stereo / per-eye output for 3D displays
+   - multi-camera fusion
+
+---
+
+## References
+
+- R. Kooima, *Generalized Perspective Projection*, 2008 — the off-axis frustum
+- J. C. Lee, *Head Tracking for Desktop VR Displays using the Wii Remote*, 2007
+- G. Casiez, N. Roussel, D. Vogel, *1€ Filter: A Simple Speed-based Low-pass Filter for Noisy
+  Input in Interactive Systems*, CHI 2012
+- V. Lepetit, F. Moreno-Noguer, P. Fua, *EPnP: An Accurate O(n) Solution to the PnP Problem*, IJCV 2009
+- V. Bazarevsky et al., *BlazeFace: Sub-millisecond Neural Face Detection on Mobile GPUs*, 2019
+- Y. Kartynnik et al., *Real-time Facial Surface Geometry from Monocular Video on Mobile GPUs*, 2019
+- A. Ablavatski et al., *Real-time Pupil Tracking from Monocular Video for Digital Puppetry*, 2020
+- Linux V4L2 API: *Video for Linux API*, kernel documentation (`VIDIOC_DQBUF`, `VIDIOC_S_PARM`,
+  `VIDIOC_ENUM_FRAMEINTERVALS`)

@@ -1,0 +1,102 @@
+# glass — goals
+
+What "done" means for glass, and what is deliberately out of scope. Each target is measurable.
+A target counts as met only when it has been measured with the method given and the result is
+recorded in a plan tracker. Until then it is a target, not a claim.
+
+## North star
+
+With an ordinary webcam, a person moving their head in front of the screen sees a 3D scene
+through it as if through a window. The motion-to-photon lag is low enough that the scene seems
+fixed in space rather than following them.
+
+## Primary goals
+
+### G1 — Capture as fast as the hardware allows
+- Enumerate every mode and frame interval through V4L2, then pick the highest frame rate at the
+  smallest usable resolution (at least 320x240).
+- Prefer raw formats (GREY, NV12, YUYV) over MJPEG, so the hot path never decodes.
+- Lock exposure where the driver allows it, so the frame rate does not drop in low light.
+- **Measure:** `glass-probe` reports the delivered fps and the inter-frame jitter.
+- **Target:** delivered fps is within 2% of the selected mode's nominal rate.
+
+### G2 — Low-latency face, head and eye tracking
+- Face detection runs only on loss of track; otherwise the ROI is taken from the previous frame.
+- 478 landmarks, including the iris.
+- **Measure:** `t_publish_ns - t_capture_ns`, collected by `glass-cat --stats` over 10 000
+  frames, with a face in view.
+- **Targets:**
+
+| Platform | p50 | p99 |
+|---|---|---|
+| Apple M2 (Asahi), CPU + XNNPACK | < 5 ms | < 8 ms |
+| x86_64 + NVIDIA | < 3 ms | < 5 ms |
+
+- **Throughput:** the tracker processes every frame at the camera's full rate whenever the camera
+  delivers 60 fps or more. Count dropped frames from V4L2 sequence numbers.
+
+### G3 — 6DoF head pose and 3D eye positions
+- Head rotation and translation, and the left eye, right eye and viewpoint (eye midpoint) in
+  metres, in the screen frame.
+- **Jitter target:** viewpoint RMS jitter under 1 mm after filtering, with the head still at
+  60 cm (measured over 10 s).
+- **Accuracy target:** viewpoint depth within ±5% at 40, 60 and 90 cm, checked with a tape measure.
+  Lateral error under 1 cm at 60 cm.
+- **Range target:** tracking holds through ±35° yaw, ±25° pitch and 35–120 cm distance.
+
+### G4 — Stable local streaming protocol
+- AF_UNIX `SOCK_SEQPACKET` delivers one fixed 128-byte packet per frame to any number of clients.
+- A slow or stalled client never delays the tracker or the other clients. **Test:** a client
+  that never reads must leave the latency of the others unchanged.
+- The C header and the Rust crate describe the same layout, enforced by static asserts in both.
+- The layout is versioned. Packet v1 never changes meaning once it ships.
+
+### G5 — Example client: the window
+- A wgpu + winit scene, a box room with targets at several depths, rendered with a Kooima
+  off-axis projection from `viewpoint`.
+- Uses the lowest-latency present mode available, plus client-side prediction to display time.
+- **Acceptance:** a person moving their head sees correct "around the corner" parallax. Objects
+  behind the screen plane appear fixed in space. Confirmed by looking at it, not by reading code.
+
+### G6 — Easy to adopt in other programs
+- The Rust and C client libraries need about five lines to get the latest pose.
+- The README documents how to inject an off-axis frustum into an existing renderer, and the
+  cheap fallback when that is not possible.
+- `glassd --fake` produces a synthetic head path, so clients can be developed without a camera.
+
+## Engineering goals
+
+- **Rust everywhere** except the small C client and header for C/C++ hosts.
+- **Hyper-optimised hot loop:** a single thread, zero allocations after start-up (asserted in
+  debug with a counting allocator), SIMD-friendly preprocessing, and optional core pinning and
+  `SCHED_FIFO`.
+- **Acceleration where it pays:**
+  - XNNPACK (NEON) on arm64.
+  - MLAS (AVX2/AVX-512) on x86_64.
+  - CUDA and TensorRT behind cargo features for NVIDIA.
+  - GPU execution providers are adopted only where a benchmark shows they beat the CPU for these
+    tiny models. Benchmark results are recorded, not assumed.
+- **Platforms:** Linux on x86_64 and arm64. Both architectures build, and both pass clippy and
+  the tests.
+- **Every latency number is traceable** to a V4L2 timestamp and a `CLOCK_MONOTONIC` publish time.
+- **No OpenCV.** Pose solving, warping and filtering are small enough to own.
+
+## Non-goals (for now)
+
+- Windows and macOS.
+- Accurate gaze tracking, meaning "which pixel are you looking at". Gaze angles are published as
+  a low-accuracy extra, but head-coupled perspective needs only eye *position*.
+- Facial expression, blendshapes or avatar animation.
+- Multiple faces. The daemon tracks the primary face (the largest or nearest one).
+- Network streaming. The socket is local only.
+- Depth cameras or IR trackers. One ordinary RGB webcam is the point.
+- Committing model weights to the repository.
+
+## Stretch goals
+
+- A shared-memory seqlock transport, for zero-syscall reads from injected code.
+- An N64 emulator integration with camera movement driven by head pose.
+- Hooks for existing 3D programs: LD_PRELOAD on GL/Vulkan, or an OpenXR API layer.
+- Per-eye stereo output for 3D displays.
+- A checkerboard calibration tool for camera intrinsics and an automatic screen-geometry helper.
+- Higher frame rates through sensor binning or cropping modes where the camera exposes them.
