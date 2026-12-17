@@ -8,7 +8,7 @@ Plan status: `pending` | `in-progress` | `blocked` | `done` | `abandoned`.
 Plans further out are intentionally light: an untouched pending plan is a **hypothesis, not a
 contract** — re-read and revise it before starting (RULES.md Rule C).
 
-**Next free plan number: `08`.** <!-- hp:next-free -->
+**Next free plan number: `09`.** <!-- hp:next-free -->
 
 > **North star (user directive, 2026-12-16):** With an ordinary webcam, a person moving their head in front of the screen sees a 3D scene through it as if through a window — tracked in 6DoF (head + eyes), streamed over a local Unix socket with capture→publish p99 < 8 ms (M2) / < 5 ms (x86 + NVIDIA), consumed by an example wgpu scene first and other 3D programs (an N64 emulator, injected renderers) later. See `GOALS.md`. <!-- hp:north-star -->
 >
@@ -35,6 +35,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 05 | Inference performance on the M2 (meet G2) | 04 | in-progress | Wave 1: uclamp.min (probe: 9.1 → 5.6 ms, unprivileged) + P-core placement; Wave 2: per-op profile, XNNPACK source build, tract, model rewrites. |
 | 06 | Calibration: intrinsics, face scale, accuracy, static-target jitter | 04 | pending | FOV/intrinsics, face scale, depth/lateral accuracy, G3 static-target jitter (Plan 04 Follow-ups). Baseline: 2026-12-17 tape check in distilled.md (range ±6.5 %, angle ≤ 3°). |
 | 07 | Debug world view: dummy user + laptop, view switching and PiP in glass-window | 03, 04 | done | Done 2026-12-17: world view (dummy, laptop with live view, frustum, webcam cone) + PiP via 1/2/P/Tab; user-confirmed live; real path unchanged, world/pip +0.05 ms, 60 Hz. |
+| 08 | Recorded-frame replay source: tracking tests without a human at the camera | 02, 04 | pending | `glass-probe --record` (still 90 s + prompted moves clips), `glassd --replay --replay-fps N` (ping-pong, drain on overrun), replay-vs-live parity, replay gate step 6. |
 
 ## Dependency Chain
 ```text
@@ -45,6 +46,8 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
     │           └── 06_calibration         (pending)
     └── 03_window_demo_scene
           └── 07_world_debug_view   (also needs 04)
+
+02 + 04 ── 08_replay_source   (pending; Plan 05 T4/T9 run on its replay)
 ```
 
 ## Milestones
