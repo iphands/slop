@@ -4,6 +4,7 @@ members = [
     "crates/glass-proto",
     "crates/glassd",
     "crates/glass-client",
+    "crates/glass-capture",
     "tools/glass-cat",
 ]
 
@@ -17,6 +18,7 @@ repository = "https://github.com/iphands/slop"
 [workspace.dependencies]
 glass-proto = { path = "crates/glass-proto" }
 glass-client = { path = "crates/glass-client" }
+glass-capture = { path = "crates/glass-capture" }
 bytemuck = { version = "1.25", features = ["derive"] }
 rustix = { version = "1.1", features = ["net", "time", "fs", "process", "thread", "event", "stdio"] }
 clap = { version = "4.6", features = ["derive"] }
@@ -24,6 +26,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
 signal-hook = "0.4"
+v4l = "0.14"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

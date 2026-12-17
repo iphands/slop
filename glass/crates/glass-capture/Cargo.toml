@@ -1,0 +1,15 @@
+[package]
+name = "glass-capture"
+description = "V4L2 webcam capture for glass: fastest small raw mode, MMAP ring, drain-to-newest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+v4l.workspace = true
+rustix.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

@@ -2,8 +2,8 @@
 
 ## Overview
 
-- Status: 0% complete (0/7 tasks)
-- Start date: — (set when T1 starts)
+- Status: 14% complete (1/7 tasks)
+- Start date: 2026-12-16
 - Plan: `context/plans/02_v4l2_capture.md`
 - Evidence: `glass-probe` / `glass-cat --stats` output in `captures/probe_<date>_<variant>_<run>.txt` (gitignored). Camera: built-in `apple-isp` `/dev/video1` (NV12, 30 fps max). No ≥ 60 fps webcam available.
 
@@ -25,7 +25,7 @@
 
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
-| 1 | T1: Device discovery + mode selection | `crates/glass-capture/src/mode.rs` | pending | |
+| 1 | T1: Device discovery + mode selection | `crates/glass-capture/src/mode.rs` | done | 7 unit tests: apple-isp table → NV12 640x480@30 (landscape over portrait); UVC table → YUYV 320x240@60, MJPG 640x480@120 only with allow_mjpeg; GREY>NV12>YUYV at equal fps; exact fraction compare (29.97 < 30); empty → None; parse_mode. |
 | 2 | T2: MMAP ring, drain-to-newest | `crates/glass-capture/src/{ring,frame}.rs` | pending | |
 | 3 | T3: Exposure control | `crates/glass-capture/src/controls.rs` | pending | |
 | 4 | T4: `glass-probe` | `tools/glass-probe` | pending | |

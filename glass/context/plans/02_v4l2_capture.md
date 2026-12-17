@@ -1,6 +1,6 @@
 # Plan 02 — V4L2 webcam capture (fastest mode, drain-to-newest)
 
-> **Status**: pending
+> **Status**: in-progress
 > **Created**: 2026-12-16
 > **Depends on**: Plan 01
 > **Goal**: `glass-capture` opens any V4L2 webcam in its fastest small raw mode and hands the hot loop the newest frame's Y/UV planes with its kernel timestamp. `glass-probe` measures what the camera really delivers, and `glassd` (camera mode) publishes one packet per captured frame, so capture→publish latency is measured end to end before any tracking exists.
@@ -318,7 +318,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 
 ## Verification Checklist
 
-- [ ] T1: `select_mode` tests pass: apple-isp table → NV12 640x480@30; UVC table → YUYV 320x240@60 (MJPEG excluded)
+- [x] T1: `select_mode` tests pass: apple-isp table → NV12 640x480@30; UVC table → YUYV 320x240@60 (MJPEG excluded)
 - [ ] T2: smoke example: ~33.3 ms deltas, no gaps idle, timestamp flag recorded
 - [ ] T3: `apple-isp` control table recorded verbatim in `context/v4l2.md` (even if no exposure control)
 - [ ] T4: `glass-probe` exit 0 at ~30 fps; PGM snapshot looked at and recognisable
