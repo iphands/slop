@@ -376,7 +376,7 @@ grep -n '(planned)' README.md   # → only sections still unbuilt (capture, trac
 - [x] T2: `cargo test -p glass-proto` → all pass incl. size/offset/round-trip/bad-magic/version tests; a deliberately wrong offset breaks the build
 - [x] T3: server unit tests pass (stale cleanup, non-socket refusal, double-bind refusal)
 - [x] T4: `glass-client` tests pass; `latest()` returns newest of several queued packets
-- [ ] T5: `glassd --fake` creates the socket, logs a SHA equal to `git rev-parse --short HEAD`, removes the socket on SIGTERM
+- [x] T5: `glassd --fake` creates the socket, logs a SHA equal to `git rev-parse --short HEAD`, removes the socket on SIGTERM
 - [ ] T6: `--test ipc` 3 passed; max publish < 1 ms with a stalled client; absorbed-packet count recorded
 - [ ] T7: `glass-cat --count 120 --check --stats` exit 0, rate ≈ 120 Hz, p50/p99 printed
 - [ ] T8: C example compiles with `-Werror` and prints 60 packets from the daemon

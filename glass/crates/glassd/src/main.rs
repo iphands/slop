@@ -1,0 +1,125 @@
+//! glassd — the glass tracking daemon.
+//!
+//! Today it runs the synthetic source (`--fake`); camera capture arrives in Plan 02 and
+//! tracking after that. Whatever the source, the shape is the same: one hot loop that builds a
+//! packet, stamps `t_publish_ns` and hands it to the non-blocking fan-out [`Server`].
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Context, Result, bail};
+use clap::Parser;
+use glass_proto::Packet;
+use glassd::Server;
+use rustix::time::{ClockId, Timespec, clock_gettime};
+
+mod fake;
+
+/// The build this binary came from: `<short-sha>[-dirty]`.
+const GIT_SHA: &str = env!("GLASS_GIT_SHA");
+
+#[derive(Debug, Parser)]
+#[command(version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("GLASS_GIT_SHA"), ")"))]
+#[command(about = "glass tracking daemon: streams head/eye pose over a Unix socket")]
+struct Args {
+    /// Publish a synthetic head path instead of tracking a camera.
+    #[arg(long)]
+    fake: bool,
+    /// Packets per second in --fake mode.
+    #[arg(long, default_value_t = 120.0)]
+    rate: f64,
+    /// Socket path (default: $GLASS_SOCKET, else $XDG_RUNTIME_DIR/glass/track.sock).
+    #[arg(long)]
+    socket: Option<PathBuf>,
+}
+
+fn now_ns() -> u64 {
+    let t = clock_gettime(ClockId::Monotonic);
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
+/// Sleep until an absolute `CLOCK_MONOTONIC` time; returns early on a signal.
+fn sleep_until(t_ns: u64) {
+    let ts = Timespec {
+        tv_sec: (t_ns / 1_000_000_000) as _,
+        tv_nsec: (t_ns % 1_000_000_000) as _,
+    };
+    let _ = rustix::thread::clock_nanosleep_absolute(ClockId::Monotonic, &ts);
+}
+
+fn run_fake(server: &mut Server, rate: f64, stop: &AtomicBool) {
+    let period_ns = (1e9 / rate) as u64;
+    let start = now_ns();
+    let mut next = start;
+    let mut pkt = Packet::new_empty();
+    let mut seq: u64 = 0;
+    let (mut win_start, mut win_count) = (start, 0u64);
+
+    while !stop.load(Ordering::Relaxed) {
+        let now = now_ns();
+        fake::fill(&mut pkt, (now - start) as f64 * 1e-9);
+        pkt.seq = seq;
+        // Synthetic: pretend the "frame" was captured 1 ms ago so latency fields are non-zero.
+        pkt.t_capture_ns = now.saturating_sub(1_000_000);
+        pkt.cam_fps_milli = (rate * 1000.0) as u32;
+        pkt.t_publish_ns = now_ns();
+        server.publish(&pkt);
+        seq += 1;
+        win_count += 1;
+
+        if now - win_start >= 5_000_000_000 {
+            let hz = win_count as f64 / ((now - win_start) as f64 * 1e-9);
+            tracing::info!(
+                rate_hz = format_args!("{hz:.1}"),
+                clients = server.client_count(),
+                dropped_total = server.total_dropped(),
+                "fake source"
+            );
+            (win_start, win_count) = (now, 0);
+        }
+
+        next += period_ns;
+        let after = now_ns();
+        if next <= after {
+            next = after; // fell behind: don't burst to catch up
+        } else {
+            sleep_until(next);
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+    let args = Args::parse();
+    let path = args.socket.unwrap_or_else(glass_proto::socket_path);
+    tracing::info!(
+        "glassd {} ({GIT_SHA}) socket={}",
+        env!("CARGO_PKG_VERSION"),
+        path.display()
+    );
+
+    if !args.fake {
+        bail!("camera mode is not implemented yet (Plan 02); run with --fake");
+    }
+    if !(args.rate.is_finite() && args.rate > 0.0 && args.rate <= 10_000.0) {
+        bail!("--rate must be in (0, 10000]");
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        signal_hook::flag::register(sig, Arc::clone(&stop)).context("installing signal handler")?;
+    }
+
+    let mut server = Server::bind(&path).with_context(|| format!("binding {}", path.display()))?;
+    tracing::info!(rate_hz = args.rate, "publishing synthetic head path");
+    run_fake(&mut server, args.rate, &stop);
+    tracing::info!("shutting down");
+    drop(server); // unlinks the socket
+    Ok(())
+}

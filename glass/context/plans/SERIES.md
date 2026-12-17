@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 01** — Workspace, packet protocol and Unix-socket IPC: in progress, 4/9 tasks done; next T5 (glassd --fake + SHA banner).
+- **Plan 01** — Workspace, packet protocol and Unix-socket IPC: in progress, 5/9 tasks done; next T6 (IPC integration tests).
 
 ## Plans <!-- hp:plans -->
 

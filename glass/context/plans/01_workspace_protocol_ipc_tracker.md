@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 44% complete (4/9 tasks)
+- Status: 56% complete (5/9 tasks)
 - Start date: 2026-12-16
 - Plan: `context/plans/01_workspace_protocol_ipc.md`
 - Evidence: `glass-cat --stats` and `cargo test --test ipc -- --nocapture` output; raw text in `captures/` (gitignored). Dev box: M2 Air, Asahi, aarch64.
@@ -23,7 +23,7 @@
 | 2 | T2: `glass-proto` packet v1 | `crates/glass-proto` | done | 11 unit tests; deliberately wrong offset (viewpoint==88) fails the build with E0080. |
 | 3 | T3: `glassd` server lib | `crates/glassd/src/server.rs` | done | 4 unit tests: 0700 parent dir + unlink on drop, stale-socket cleanup, non-socket refusal, double-bind refusal (first server keeps serving). Accept thread exits via shutdown(SHUT_RD) → EINVAL. |
 | 4 | T4: `glass-client` subscriber | `crates/glass-client` | done | 5 unit tests over a SEQPACKET socketpair: newest-of-many, seq-gap count, bad-length/garbage skipped + counted, blocking recv, disconnect → ConnectionAborted. Doc example compiles. |
-| 5 | T5: `glassd` bin `--fake` + SHA banner | `crates/glassd/src/{main,fake}.rs`, `build.rs` | pending | |
+| 5 | T5: `glassd` bin `--fake` + SHA banner | `crates/glassd/src/{main,fake}.rs`, `build.rs` | done | Socket created (srwx) while running, unlinked after SIGTERM (exit 0); banner `glassd 0.1.0 (bf749e3-dirty)` vs HEAD bf749e3 + uncommitted work. 3 fake-path unit tests. Signals via signal-hook 0.4 flag. |
 | 6 | T6: IPC integration tests | `crates/glassd/tests/ipc.rs` | pending | |
 | 7 | T7: `glass-cat` | `tools/glass-cat` | pending | |
 | 8 | T8: C header, client, example | `include/glass.h`, `clients/c/` | pending | |
@@ -39,6 +39,7 @@ the last three always carry a reason in the row's Notes cell.
 
 ## Notes / Deviations
 - **T1+T2 one commit** (plan Open Question 6 realised): `cargo metadata` with `members = ["crates/*", "tools/*"]` and no crates → `failed to read .../crates/*/Cargo.toml: No such file or directory`. Globs that match nothing are an error, so members are listed explicitly and each task adds its crate.
+- T5: signal handling uses `signal-hook` 0.4 (`flag::register`); rustix has no safe sigaction. `clock_nanosleep` returns EINTR on the signal regardless of SA_RESTART, so shutdown is prompt. `-dirty` is computed when build.rs runs (reruns on HEAD/index/ref changes): editing an unstaged non-glassd file won't flip it until glassd rebuilds.
 
 ## Follow-ups
 
