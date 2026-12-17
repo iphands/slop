@@ -246,8 +246,11 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 
 ## Open Questions / Risks
 
-1. **Does replay match live?** Replay frames come from a 1.2 GB heap buffer (cache-cold, as DMA
-   frames are), and `t_capture_ns` is the tick, not a sensor time. *How we'll settle it*: T5 parity.
+1. ~~**Does replay match live?** Replay frames come from a 1.2 GB heap buffer (cache-cold, as DMA
+   frames are), and `t_capture_ns` is the tick, not a sensor time. *How we'll settle it*: T5 parity.~~
+   RESOLVED (T5): at p50, yes. Capture→publish 6.11–6.20 ms (replay, 3 runs) vs 6.05 ms (live);
+   landmarks 5.69–5.80 vs 5.69 ms. The tails are set by an intermittent slow mode present in both
+   (tracker Notes).
 2. **Can glass-probe sustain 30 fps while writing 13.8 MB/s?** *Mitigation*: `BufWriter`, and the
    recorder fails on any drained frame; if it does, write from a second thread with a frame queue.
 3. **Lighting and pose are frozen into the clip.** Tracking changes that matter under other
@@ -265,7 +268,7 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 - [x] T2: `glassd --no-track` on the camera: `check: ok`, ~29 Hz, same log format; glassd tests pass
 - [x] T3: replay at 30/60/120 fps: rate within 1 %, `check: ok`, 0 seq gaps, `FE--` packets
 - [x] T4: both clips recorded with 0 gaps/drained; sha256 + frame counts in Evidence
-- [ ] T5: replay vs live landmark and capture→publish p50s recorded (3 replay runs, spread)
+- [x] T5: replay vs live landmark and capture→publish p50s recorded (3 replay runs, spread)
 - [ ] T6: gate step 6 runs end to end with no human; README + distilled updated and re-read
 - [ ] All: the project gate (Rule A) passes on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read

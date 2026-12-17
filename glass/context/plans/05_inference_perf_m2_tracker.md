@@ -78,5 +78,5 @@ the last three always carry a reason in the row's Notes cell.
 
 | Follow-up | Why | Lands in |
 |-----------|-----|----------|
-| Rule out a bimodal unpinned placement (T2's 12.7 ms run) | One unexplained slow unpinned run; T3's skip depends on unpinned = pinned live | T4: sample per-thread CPU each run; if it recurs, T3 is done, not skipped |
+| Rule out a bimodal unpinned placement (T2's 12.7 ms run) | One unexplained slow unpinned run; T3's skip depends on unpinned = pinned live. **Recurs** (Plan 08 T5, 2026-12-17): whole 5 s windows at ~12.4 ms landmarks, in 6 of 21 replay windows and 1 of 7 live windows | T4 on replay: sample per-thread CPU and P/E-cluster frequency each run; if it is placement, T3 is done, not skipped |
 | Battery cost of `uclamp.min` 1024 (P-cluster ≥ 2.9 GHz for 57–70 % of samples) | Plan Open Question 3; the clamp holds the clock through idle gaps | T4 Notes (power draw with/without, if the user wants it), else a later plan |
