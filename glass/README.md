@@ -446,9 +446,13 @@ forces X11. The start-up log always names the backend.
 | `M` | toggle mouse ↔ auto (tracker when `glassd` runs, reconnecting every 2 s) |
 | `R` | recenter: the current eye position becomes straight ahead |
 | `F` | toggle borderless fullscreen |
+| `1` / `2` | real (window) view / world view (third-person debug: dummy user + laptop) fullscreen — *Plan 07 in progress: the world view is not drawn yet, only the layout changes (title HUD)* |
+| `P` | picture-in-picture on (real main, world inset top-right) / off |
+| `Tab` | swap main ↔ inset while PiP is on |
 | `Esc` | quit |
 
-The title bar is the HUD: `fps | CPU frame ms | pose age | source`. `--msaa 1` and `--no-shadows`
+The title bar is the HUD: `fps | CPU frame ms | pose age | source | view`. `--view
+real|world|pip|pip-swapped` picks the starting layout. `--msaa 1` and `--no-shadows`
 are the cheaper rendering variants; `--eye X Y Z` fixes the eye (metres) and `--capture f.ppm`
 reads a rendered frame back to a file.
 

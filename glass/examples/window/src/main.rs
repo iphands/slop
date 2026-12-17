@@ -11,6 +11,7 @@ use glass_window::config;
 use glass_window::eye::{self as eyemath, Ema};
 use glass_window::scene::Scene;
 use glass_window::stats::Samples;
+use glass_window::view::{Layout, ViewKey};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -71,6 +72,10 @@ struct Args {
     /// Overlay a 1 cm grid on the glass plane (hold a ruler to the screen to check the size).
     #[arg(long)]
     debug_grid: bool,
+    /// Starting view: real, world (third-person debug view), pip (real main, world inset) or
+    /// pip-swapped. Keys at run time: 1 real, 2 world, P PiP on/off, Tab swap.
+    #[arg(long, default_value = "real", value_parser = Layout::parse)]
+    view: Layout,
     /// Benchmark: run fullscreen for this many seconds, then print frame-time stats and exit
     /// (start `glassd --fake` first so the eye path is exercised).
     #[arg(long, value_name = "SECONDS")]
@@ -91,6 +96,8 @@ struct App {
     cpu_ema: Ema,
     title_at: Instant,
     last_source: Option<input::Source>,
+    /// What is on screen (keys 1 / 2 / P / Tab, `--view`).
+    layout: Layout,
     /// CPU frame time (acquire → present returned) and present-to-present interval, ms.
     cpu_ms: Samples,
     present_ms: Samples,
@@ -101,6 +108,14 @@ struct App {
 }
 
 impl App {
+    fn set_layout(&mut self, key: ViewKey) {
+        let next = self.layout.on_key(key);
+        if next != self.layout {
+            self.layout = next;
+            tracing::info!(view = next.label(), ?key, "view");
+        }
+    }
+
     /// (Re)build the scene and renderer for the window's current physical size, or just resize
     /// the render targets when the physical size did not change.
     fn fit_to_window(&mut self) {
@@ -221,7 +236,8 @@ impl App {
                 sample.source.label()
             };
             gpu.window.set_title(&format!(
-                "glass-window | {fps:.0} fps | {cpu_ms:.1} ms | pose {pose} | {source}"
+                "glass-window | {fps:.0} fps | {cpu_ms:.1} ms | pose {pose} | {source} | {}",
+                self.layout.label()
             ));
         }
         if let (Some(r), Some(path)) = (readback, &self.args.capture)
@@ -291,6 +307,10 @@ impl ApplicationHandler for App {
                 Key::Named(NamedKey::Escape) => event_loop.exit(),
                 Key::Character(c) if c.eq_ignore_ascii_case("m") => self.eye_src.toggle_mouse(),
                 Key::Character(c) if c.eq_ignore_ascii_case("r") => self.eye_src.recenter(),
+                Key::Character("1") => self.set_layout(ViewKey::Real),
+                Key::Character("2") => self.set_layout(ViewKey::World),
+                Key::Character(c) if c.eq_ignore_ascii_case("p") => self.set_layout(ViewKey::Pip),
+                Key::Named(NamedKey::Tab) => self.set_layout(ViewKey::Swap),
                 Key::Character(c) if c.eq_ignore_ascii_case("f") => {
                     if let Some(g) = &self.gpu {
                         let fs = g.window.fullscreen().is_some();
@@ -413,6 +433,8 @@ fn main() -> Result<()> {
         },
         !args.no_predict,
     );
+    let start_layout = args.view;
+    tracing::info!(view = start_layout.label(), "view");
     let mut app = App {
         args,
         gpu: None,
@@ -428,6 +450,7 @@ fn main() -> Result<()> {
         cpu_ema: Ema::new(0.1),
         title_at: Instant::now(),
         last_source: None,
+        layout: start_layout,
         cpu_ms: Samples::with_capacity(1 << 16),
         present_ms: Samples::with_capacity(1 << 16),
         last_present: None,

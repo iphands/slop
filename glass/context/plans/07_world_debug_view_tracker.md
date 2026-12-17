@@ -2,8 +2,8 @@
 
 ## Overview
 
-- Status: 0% complete (0/9 tasks)
-- Start date: — (set when T1 starts)
+- Status: 11% complete (1/9 tasks)
+- Start date: 2026-12-17
 - Plan: `context/plans/07_world_debug_view.md`
 - Evidence: `captures/window_<date>_p7*.{ppm,txt}` (gitignored); M2 Air, Asahi, labwc/Wayland, fullscreen 2559x1599, `glassd --fake` unless a row says live camera
 
@@ -28,7 +28,7 @@
 
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
-| 1 | T1: View layouts, keys and `--view` | `examples/window/src/view.rs`, `main.rs` | pending | |
+| 1 | T1: View layouts, keys and `--view` | `examples/window/src/view.rs`, `main.rs` | done | 5 `view_` tests pass (key sequences, parse, inset rect at 2559x1599/1280x800, tiny windows); `--view world`/`pip-swapped` log `view=…` at start; bad value rejected. Live key presses → T7 human check (no key injector here) |
 | 2 | T2: Dummy pose source | `examples/window/src/world.rs`, `input.rs` | pending | |
 | 3 | T3: Read `[camera]` geometry in glass-window | `examples/window/src/config.rs` | pending | |
 | 4 | T4: World geometry and the fixed observer camera | `examples/window/src/world.rs` | pending | |
@@ -47,6 +47,9 @@ the last three always carry a reason in the row's Notes cell.
 |------|------------------------------------|--------|------|----------------|
 
 ## Notes / Deviations
+
+- **T1:** live 1/2/P/Tab presses not exercised by the agent: no `wtype`/`ydotool` on the box (`which` 2026-12-17), never install tools unasked. The key → `Layout::on_key` wiring is four match arms; the transitions are unit-tested; the human presses the keys in T7 (already in T7's Verify).
+- **T1:** the 16 px margin is measured to the inset's **border** (outer edge), not its content: content x = W − 16 − 2 − w. At 2559x1599 the content is 640x400 at (1901, 18).
 
 ## Follow-ups
 
