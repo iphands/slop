@@ -1342,26 +1342,29 @@ the failure the fix removes.
   `crates/brain/src/aim.rs` (:338-342, :385-388), `crates/brain/src/brains/q3/aim.rs`
   (:224-226) — Plan 75 T27 harvest (the tracker's T3-g assignment) — 2026-12-05
 
-# Camera orientation from instructed stills: "raise your right hand" can agree with itself and still be wrong
+# One ambiguous "left/right is flipped" report overturned a correct default — A/B before you flip
 
-Settling whether a webcam feed is mirrored from instructed stills failed in glass (2026-12-17). Two
-stills — "raise your right hand" (hand appeared on image left) and "move to your left" (face moved
-to image right) — both read as an unmirrored camera, so the tracker negated image x. Live, the user
-saw the head-coupled scene with left and right swapped; fixed-eye renders proved the renderer right,
-so the published X was inverted: the feed (Apple FaceTime camera, `apple-isp` on Asahi) is mirrored.
-The two checks were not independent: both depended on the person following a left/right instruction
-in the same session, so one confusion made both wrong in the same direction, and they "confirmed"
-each other. Nothing downstream could catch it — every unit test was correct given the premise.
+> Fixed in place 2026-12-17: this entry first claimed the camera feed was mirrored and that the
+> instructed stills were wrong. The opposite was true; that reversal is the lesson below.
 
-Settle orientation with a live, continuous check, not stills: stream the tracker output and have the
-person step to their right while watching which way x moves, or watch the client follow. Prefer an
-observation that does not rely on left/right instructions at all — readable text held to the camera
-gives mirroring away instantly. Treat the result as per-device configuration (a `mirrored` setting
-with a per-driver default and a CLI override), so a wrong guess costs a flag flip, not a code change.
-When a user reports "left/right is flipped", find which layer inverts it (render a fixed input
-through the client) before flipping anything — flipping the client would break its other inputs.
+In glass (head-coupled perspective), instructed stills ("raise your right hand", "move to your
+left") had correctly shown the M2's FaceTime camera (`apple-isp`, Asahi) delivers unmirrored frames,
+and the tracker negated image x to match. Later the user reported "the 3D scene has left/right
+flipped". Fixed-eye renders proved the client's projection right, so the agent concluded the
+published X sign was inverted, declared the camera mirrored, flipped the default and rewrote the
+docs to match — all from one report whose mode (mouse, fake, live), motion and build were never
+pinned down. The user then ran both settings live and found the original, unmirrored setting was
+the correct one. One unverified report, plus a check that only proved a different layer right,
+undid a correct finding and cost a round of commits and doc corrections.
+
+Treat a "it's flipped" report as a hypothesis, not a finding. First make the setting switchable
+(a config key plus a CLI override, so either answer is a flag, not code). Then A/B it live with the
+person, same motion, both settings, and ask which is right, before changing any default or doc. Ask
+exactly what they saw and in which mode. Prefer checks that need no left/right instruction (readable
+text held to the camera shows mirroring at once). Proving one layer correct does not prove the
+neighbouring layer wrong.
 
 ## Sources
-- glass: `context/pitfalls.md` (same incident, project detail), `crates/glass-track/src/frames.rs`
-  (`unmirror_pose`), `crates/glassd/src/main.rs` (`mirrored_by_default`) — Plan 04 T8 / Plan 02 close, 2026-12-17
-
+- glass: `context/pitfalls.md` (same incident, project detail), `crates/glassd/src/main.rs` (default
+  `mirrored = false`), `crates/glass-track/src/frames.rs` (`unmirror_pose`); commits 821bf08 (wrong
+  flip), e10e48b (correction) — 2026-12-17
