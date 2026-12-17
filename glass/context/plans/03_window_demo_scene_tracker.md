@@ -2,8 +2,8 @@
 
 ## Overview
 
-- Status: 0% complete (0/8 tasks)
-- Start date: — (set when T1 starts)
+- Status: 12% complete (1/8 tasks)
+- Start date: 2026-12-17
 - Plan: `context/plans/03_window_demo_scene.md`
 - Evidence: screenshots (`grim`) and `--bench` output in `captures/window_<date>_<variant>_<run>.*` (gitignored). Display: M2 Air eDP-1 2560x1600, Wayland, Asahi Vulkan.
 
@@ -26,7 +26,7 @@
 
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
-| 1 | T1: Crate, window, device, present mode | `examples/window/src/{main,gpu}.rs` | pending | |
+| 1 | T1: Crate, window, device, present mode | `examples/window/src/{main,gpu}.rs` | done | Adapter: Apple M2 (G14G B0), Vulkan, Honeykrisp / Mesa 26.2.8 (not llvmpipe). Present modes [Mailbox, Fifo, Immediate] → Mailbox, Bgra8UnormSrgb, frame_latency 1. outer_position unsupported (Wayland). Clear colour verified by --capture readback of the presented image: (63,85,111) == sRGB(0.05,0.09,0.16), 1 unique colour. On-display LOOK + Esc: pending human (session locked by swaylock). |
 | 2 | T2: Off-axis projection + invariant tests | `examples/window/src/offaxis.rs` | pending | |
 | 3 | T3: Procedural meshes + scene | `examples/window/src/{mesh,scene}.rs` | pending | |
 | 4 | T4: Lighting pipeline | `examples/window/src/render.rs`, `shaders/` | pending | |
@@ -44,9 +44,14 @@ the last three always carry a reason in the row's Notes cell.
 |------|------------------------------------|--------|------|----------------|
 
 ## Notes / Deviations
+- **Scope drift (no re-scope):** T1 said `members += examples/*`; the workspace uses an explicit list since Plan 01 (a glob matching nothing is a hard error), so `"examples/window"` was added explicitly.
+- **T1: session locked during the run (swaylock -c 220033 — grim returns (34,0,51) everywhere).** On Wayland winit only delivers RedrawRequested on frame callbacks, and a surface under the lock gets none, so exactly 1 frame renders. Added `--capture <ppm>` / `--capture-at` (copy of the presented swapchain image, COPY_SRC) so render output can still be LOOKed at; on-display checks (fullscreen, Esc, F toggle) are collected for the human.
+- T1: wgpu 31 API drift vs older examples — `queue.present(frame)` (not `frame.present()`), `RequestAdapterOptions.apply_limit_buckets`, `get_mapped_range` returns Result, no `TextureFormat::is_srgb` (use `remove_srgb_suffix() != f`), `PipelineLayoutDescriptor.bind_group_layouts: &[Option<&BGL>]` + `immediate_size`, `multiview_mask`. Fullscreen surface on labwc is **2559x1599** (panel 2560x1600) — matters for T6 px→mm.
 
 ## Follow-ups
 
 | Follow-up | Why | Lands in |
 |-----------|-----|----------|
 | Live-tracking check of the illusion (real head, not `--fake`/mouse) | needs the tracking plan | tracking plan |
+| Human on-display checks: fullscreen shows the scene (not just --capture), Esc exits, F toggles fullscreen | session was locked for the whole autonomous run; Wayland gives a hidden surface no frame callbacks | Plan 03 close (human) |
+

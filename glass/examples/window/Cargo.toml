@@ -1,0 +1,22 @@
+[package]
+name = "glass-window"
+description = "glass demo client: a lit 3D box room seen through the screen as a window (Kooima off-axis projection)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+wgpu.workspace = true
+winit.workspace = true
+glam.workspace = true
+pollster.workspace = true
+bytemuck.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

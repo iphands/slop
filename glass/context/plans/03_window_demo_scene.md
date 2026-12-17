@@ -1,6 +1,6 @@
 # Plan 03 — Demo client: a window into a lit 3D box room
 
-> **Status**: pending
+> **Status**: in-progress
 > **Created**: 2026-12-16
 > **Depends on**: Plan 01
 > **Goal**: `glass-window`, a wgpu + winit client that renders a box room full of good-looking lit objects behind (and in front of) the screen through a Kooima off-axis projection. The eye position comes from the glass socket, or from the mouse when no tracker is running, so the monitor reads as a pane of glass.
@@ -314,7 +314,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 
 ## Verification Checklist
 
-- [ ] T1: adapter log names the Asahi GPU; present mode logged; fullscreen clear colour seen
+- [x] T1: adapter log names the Asahi GPU; present mode logged; fullscreen clear colour seen
 - [ ] T2: `offaxis` tests 5 passed, incl. screen-plane invariance across 3 eye positions
 - [ ] T3: mesh tests pass (unit normals, room edges == screen rect)
 - [ ] T4: screenshot shows lit room with shadows + wall grid; inspected (file in `captures/`)
