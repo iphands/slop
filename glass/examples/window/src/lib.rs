@@ -1,4 +1,6 @@
 //! glass-window's pure, unit-tested parts (projection math, procedural geometry). The binary
 //! (`main.rs`) owns the window, GPU and input.
 
+pub mod mesh;
 pub mod offaxis;
+pub mod scene;

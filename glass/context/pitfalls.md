@@ -60,3 +60,25 @@ pid (never `pkill` broadly). Gate step 5 commands in RULES follow this shape.
 
 ## Sources
 - glass: `context/plans/completed/01_workspace_protocol_ipc.md` (T7 Verify), Plan 01 T8 live check
+
+# Procedural mesh winding: "u × v = normal" assumed, grid emitted "v × u"
+
+## Problem
+[OBSERVED 2026-12-17] One shared `grid()` helper indexed every parametric surface, and each
+generator assumed its own (u, v) convention. The helper actually wound triangles CCW around
+`v × u` while the rounded box and room were written for `u × v`. Every mesh *looked* right as data
+(unit normals, sane bounds); the bug only shows on the GPU as invisible or inside-out faces under
+back-face culling, which is easy to misread as a lighting or depth bug. Fixing it by intuition took
+four rounds (box, room side walls, cylinder side, knot each had the opposite convention). A
+separate trap: `sin(PI)` is −8.7e-8 in f32, so sphere-pole "degenerate" triangles have area of about
+1e-8 and fail a `< 1e-9` degeneracy check with a random sign.
+
+## How to avoid
+Document the helper's convention precisely (`CCW around u × v`, u = column, v = row) and keep a
+unit test that, for **every** generator, checks `cross(b − a, c − a) · (nₐ + n_b + n_c) > 0` per
+triangle (`mesh_winding_matches_normals`). Derive each generator's u × v at one sample point (for
+example θ = 0) instead of guessing. Use a degeneracy threshold well above f32 noise (1e-6 for
+unit meshes).
+
+## Sources
+- glass: `examples/window/src/mesh.rs` (`grid`, `mesh_winding_matches_normals`), Plan 03 T3

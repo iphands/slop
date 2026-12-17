@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 25% complete (2/8 tasks)
+- Status: 38% complete (3/8 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/03_window_demo_scene.md`
 - Evidence: screenshots (`grim`) and `--bench` output in `captures/window_<date>_<variant>_<run>.*` (gitignored). Display: M2 Air eDP-1 2560x1600, Wayland, Asahi Vulkan.
@@ -28,7 +28,7 @@
 |---|------|---------------|--------|-------|
 | 1 | T1: Crate, window, device, present mode | `examples/window/src/{main,gpu}.rs` | done | Adapter: Apple M2 (G14G B0), Vulkan, Honeykrisp / Mesa 26.2.8 (not llvmpipe). Present modes [Mailbox, Fifo, Immediate] → Mailbox, Bgra8UnormSrgb, frame_latency 1. outer_position unsupported (Wayland). Clear colour verified by --capture readback of the presented image: (63,85,111) == sRGB(0.05,0.09,0.16), 1 unique colour. On-display LOOK + Esc: pending human (session locked by swaylock). |
 | 2 | T2: Off-axis projection + invariant tests | `examples/window/src/offaxis.rs` | done | 6 tests pass (5 planned + eye-z clamp): symmetric centred frustum; eye +X → |l|>|r|; 4 screen corners → NDC ±1 and (0.03,−0.07,0) fixed for 3 eyes (1e-4); behind-glass follows eye, pop-out opposes; near→0, far→1. Mutation (flip eye.x sign in extents) → 3 fail. Module lives in a lib target (src/lib.rs) so it is not dead code before T4. |
-| 3 | T3: Procedural meshes + scene | `examples/window/src/{mesh,scene}.rs` | pending | |
+| 3 | T3: Procedural meshes + scene | `examples/window/src/{mesh,scene}.rs` | done | 6 mesh/scene tests: unit normals + valid indices (5 generators); per-triangle winding == vertex normals (caught 4 orientation bugs, see pitfalls.md); room front edges == screen rect, depth 0.5; rounded box within half extents; scene objects inside room or ≤ +0.12 m in front, some pop out, some deep; animation moves ≥3 instances, normal matrices finite. |
 | 4 | T4: Lighting pipeline | `examples/window/src/render.rs`, `shaders/` | pending | |
 | 5 | T5: Eye source, prediction, mouse, HUD | `examples/window/src/input.rs` | pending | |
 | 6 | T6: Screen config + cm grid check | `examples/window/src/config.rs`, `glass.example.toml` | pending | |
