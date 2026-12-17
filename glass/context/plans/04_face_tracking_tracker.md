@@ -36,7 +36,7 @@
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
 | 1 | T1: glass-track crate, ort CPU backend, fetch_models.sh, inference smoke | `crates/glass-track/`, `tools/fetch_models.sh` | done | fetch_models.sh: 4 files fetched, 2nd run all cached, hashes = pins; a wrong existing file → exit 1, untouched. ort rc.15 builds with tls-rustls (tls-native needs OpenSSL headers, absent), ORT 1.31 CPU static-linked from ~/.cache/ort.pyke.io. I/O recorded in ort.md. Landmarks p50 7.14 ms @1 thread, 4.5 @2, 3.35 @4 (spin) → expected ≤3 ms **refuted** at 1 thread; G2 p50 still plausible at 4 threads (OQ1 updated). |
-| 2 | T2: glass-probe --dump-nv12 + pose set | `tools/glass-probe/src/main.rs` | pending | needs a human for the pose set |
+| 2 | T2: glass-probe --dump-nv12 + pose set | `tools/glass-probe/src/main.rs` | in-progress | `--dump-nv12` done: tight NV12 (stride padding dropped, unit test), 460 800 B for 640x480, converts to a correct colour image via ffmpeg (looked at: `captures/frame_2026-12-17_test_640x480.nv12`, user centred). Errors unless the mode is NV12. Waiting on the human pose set + mirroring check. |
 | 3 | T3: NV12 rotated-ROI warp | `crates/glass-track/src/warp.rs` | pending | |
 | 4 | T4: detector decode + NMS | `crates/glass-track/src/detect.rs` | pending | |
 | 5 | T5: landmarks + detect-on-loss tracker | `crates/glass-track/src/{landmarks,tracker}.rs` | pending | |
@@ -58,6 +58,7 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-17 | same, `--threads 2` (`u2`, `p2`) | detector p50 4.02–4.08 / p99 4.07–4.14; landmarks p50 4.51–4.56 / p99 4.56–4.66 | 3+3 | pinning: within noise |
 | 2026-12-17 | same, `--threads 4` (`p4` pinned, `u4` unpinned) | detector p50 2.59–2.85 / p99 2.64–3.00; landmarks p50 3.25–3.56 / p99 3.29–3.61 | 3+3 | back-to-back runs keep spinning workers hot; T9 measures the 30 fps loop |
 | 2026-12-17 | same, `--threads 4 --no-spin` (`u4nospin`) | detector p50 2.55–2.56 / p99 2.9–7.7; landmarks p50 3.46–4.25 / p99 4.9–5.5 | 3 | spinning off: p50 similar, tail clearly worse |
+| 2026-12-17 | `glass-probe /dev/video1 --frames 30 --dump-nv12 captures/frame_2026-12-17_test_640x480.nv12` | 460 800 B; G1 fps check PASS (30 fps) in this run; dqbuf lat p50 82.5 / p99 97.8 µs | 1 | Plan 02 note: the user's earlier run read 29.307 fps (FAIL) |
 
 ## Notes / Deviations
 - **T1 expected observation refuted at 1 thread (2026-12-17):** the landmark model takes 7.14 ms p50 on one P-core with the prebuilt CPU EP (README budget 1–3 ms, plan threshold 5 ms). It scales to 4.5 ms (2 threads) and 3.3 ms (4 threads, spinning). G2's p50 < 5 ms is therefore reachable only with ~4 intra-op threads and little headroom; Open Question 1 updated. Not a stop: Wave 2 proceeds, T9 decides with the real loop.

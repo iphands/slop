@@ -40,6 +40,10 @@ struct Args {
     /// Write the newest frame's luma as binary PGM (P5).
     #[arg(long)]
     snapshot: Option<PathBuf>,
+    /// Write the newest frame as raw NV12 (Y rows then interleaved CbCr rows, stride padding
+    /// removed: width × height × 3/2 bytes) — offline input for the tracker.
+    #[arg(long)]
+    dump_nv12: Option<PathBuf>,
     /// MMAP buffers.
     #[arg(long, default_value_t = 3)]
     buffers: u32,
@@ -133,6 +137,25 @@ fn extract_luma(fourcc: [u8; 4], y: &[u8], stride: usize, w: usize, h: usize, ou
             out.extend_from_slice(&line[..w]);
         }
     }
+}
+
+/// Pack a strided NV12 frame tightly: `w` bytes of each of the `h` luma rows, then `w` bytes of
+/// each of the `h / 2` chroma rows.
+fn pack_nv12(y: &[u8], uv: &[u8], stride: usize, w: usize, h: usize, out: &mut Vec<u8>) {
+    out.clear();
+    for row in 0..h {
+        out.extend_from_slice(&y[row * stride..row * stride + w]);
+    }
+    for row in 0..h / 2 {
+        out.extend_from_slice(&uv[row * stride..row * stride + w]);
+    }
+}
+
+fn write_bytes(path: &PathBuf, bytes: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, bytes).with_context(|| format!("write {}", path.display()))
 }
 
 fn write_pgm(path: &PathBuf, w: usize, h: usize, luma: &[u8]) -> Result<()> {
@@ -242,6 +265,10 @@ fn run(args: Args) -> Result<bool> {
 
     let mut samples = Vec::with_capacity(args.frames as usize);
     let mut luma = Vec::with_capacity((neg.mode.width * neg.mode.height) as usize);
+    if args.dump_nv12.is_some() && &neg.mode.fourcc != b"NV12" {
+        anyhow::bail!("--dump-nv12 needs an NV12 mode, negotiated {}", neg.mode);
+    }
+    let mut nv12 = Vec::with_capacity((neg.mode.width * neg.mode.height * 3 / 2) as usize);
     let mut mono = true;
     for i in 0..args.frames {
         let f = cap.next_newest(Duration::from_secs(2))?;
@@ -260,6 +287,17 @@ fn run(args: Args) -> Result<bool> {
                 f.width as usize,
                 f.height as usize,
                 &mut luma,
+            );
+        }
+        if args.dump_nv12.is_some() && i + 1 == args.frames {
+            let uv = f.uv.context("NV12 frame without a chroma plane")?;
+            pack_nv12(
+                f.y,
+                uv,
+                f.stride as usize,
+                f.width as usize,
+                f.height as usize,
+                &mut nv12,
             );
         }
     }
@@ -302,6 +340,16 @@ fn run(args: Args) -> Result<bool> {
             mean
         );
     }
+    if let Some(p) = &args.dump_nv12 {
+        write_bytes(p, &nv12)?;
+        println!(
+            "nv12 dump:  {} ({}x{}, {} bytes)",
+            p.display(),
+            neg.mode.width,
+            neg.mode.height,
+            nv12.len()
+        );
+    }
     let ok = fps_ok(r.fps, neg.mode.fps());
     println!("G1 fps check (±2%): {}", if ok { "PASS" } else { "FAIL" });
     Ok(ok)
@@ -332,6 +380,17 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_nv12_drops_stride_padding() {
+        // 4x2 visible, stride 6: Y rows [0..4) of each 6-byte line, then one chroma row.
+        let y: Vec<u8> = (0..12).collect();
+        let uv: Vec<u8> = (100..106).collect();
+        let mut out = Vec::new();
+        pack_nv12(&y, &uv, 6, 4, 2, &mut out);
+        assert_eq!(out, [0, 1, 2, 3, 6, 7, 8, 9, 100, 101, 102, 103]);
+        assert_eq!(out.len(), 4 * 2 * 3 / 2);
+    }
 
     fn samples(period: u64, n: u32) -> Vec<Sample> {
         (0..n)
