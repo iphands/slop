@@ -1,6 +1,6 @@
 # Plan 07 — Debug world view: dummy user + laptop, view switching and PiP in glass-window
 
-> **Status**: in-progress
+> **Status**: done
 > **Created**: 2026-12-17
 > **Depends on**: Plan 03, Plan 04
 > **Goal**: `glass-window` gains a third-person "world view" (a dummy user and a dummy laptop placed where the tracker thinks they are, with the projection frustum, the webcam's FOV cone and the live window view on the laptop's screen), switchable fullscreen or picture-in-picture by key.
@@ -454,22 +454,28 @@ Expected: README matches the behaviour T7/T8 observed. Every finding the tracker
 1. **Is the extra render above the frame budget?** World and PiP layouts render two scenes per
    frame. CPU encode was 0.09 ms (Plan 03), but GPU time has never been measured (Plan 03
    Follow-up). *Mitigation*: T8 measures present p99 per layout. If it misses 60 Hz, render the
-   off-screen real view smaller, or drop MSAA in the world view.
+   off-screen real view smaller, or drop MSAA in the world view. RESOLVED (T8): on AC, world/pip present
+   p99 ≤ 17.51 ms (< 18.3), +0.04–0.065 ms CPU p50; GPU time still unmeasured (tracker Follow-up).
 2. **Risk: the world view hides tracker bugs behind its own sign bugs.** *Mitigation*: T4 unit
    tests pin nose/yaw/cone-tilt signs against the README conventions. T8's live check A/Bs
-   before flipping anything.
+   before flipping anything. RESOLVED (T4, T8): sign tests pass; the user's live check — "dummy follows
+   my head correctly".
 3. **Risk: fixed-capacity world buffers.** Line/instance counts must not grow per frame (zero-alloc
-   habit). *Mitigation*: T4's capacity test.
+   habit). *Mitigation*: T4's capacity test. RESOLVED (T4): `WorldFrame` is fixed arrays, so no
+   per-frame growth is possible; the capacity test was dropped as vacuous.
 4. ~~**Question: does `--bench` force a layout?** Today it forces fullscreen only (`main.rs:390-392`).
    *How we'll settle it*: T8 makes it honour `--view` and says so in its commit.~~ RESOLVED (T7):
    `--bench` sets only `exit_after` + fullscreen; `--view` is independent, so it is honoured as is.
 5. **Risk: the cosmetic 20° recline and the base dimensions read as "measured".** *Mitigation*:
    constants named `COSMETIC_*`, README says which elements are tracked vs drawn for context.
+   RESOLVED (T4, T9): `COSMETIC_*` constants in `world.rs`; README *World view* splits tracked /
+   from config / cosmetic.
 6. **Question: should glass-window and glass-track share one config parser?** Now three sections
    of one file are read by two parsers. *How we'll settle it*: deferred — Plan 06 (Calibration) owns
    the shared config decision (`crates/glass-track/src/config.rs:1-5`); the tracker carries a Follow-up row for it.
 7. **Risk: the world view's lit look (fog, rim, room-grid flag) is tuned for the room.**
-   *Mitigation*: T6 sets fog 0 and grid off via the UBO/instance flags; LOOK at it.
+   *Mitigation*: T6 sets fog 0 and grid off via the UBO/instance flags; LOOK at it. RESOLVED (T6):
+   fog 0, grid off, shadows off; captures looked at.
 
 ---
 
@@ -484,6 +490,6 @@ Expected: README matches the behaviour T7/T8 observed. Every finding the tracker
 - [x] T7: captures of real / world / pip / pip-swapped look right; the user confirms 1/2/P/Tab live; RULES gate step 7 names the views — captures looked at; user confirmed keys at da65da5 (2026-12-17)
 - [x] T8: per-layout bench ×3 in Evidence with present p99 vs 18.3 ms stated; live sign check of 8 motions + cone exit recorded — benches on AC (p99 ≤ 17.51 ms); live check and title switch confirmed by the user, per-axis not itemised (2026-12-17)
 - [x] T9: README keys/`--view`/World view present and matching T7/T8; findings harvested — README re-read; distilled/patterns/pitfalls entries on disk (2026-12-17)
-- [ ] All: the project gate (Rule A) passes on the final commit
-- [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
-- [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
+- [x] All: the project gate (Rule A) passes on the final commit — fmt, clippy, 17 test groups, C ABI on e91c265 (2026-12-17)
+- [x] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read: distilled.md (head_pos), patterns.md (PiP, x-ray lines), pitfalls.md (Done line, mid-bench power change), slop pitfalls.md (Done line)
+- [x] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C) — this close commit

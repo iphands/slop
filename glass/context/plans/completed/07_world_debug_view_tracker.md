@@ -4,7 +4,7 @@
 
 - Status: 100% complete (9/9 tasks)
 - Start date: 2026-12-17
-- Plan: `context/plans/07_world_debug_view.md`
+- Plan: `context/plans/completed/07_world_debug_view.md`
 - Evidence: `captures/window_<date>_p7*.{ppm,txt}` (gitignored); M2 Air, Asahi, labwc/Wayland, fullscreen 2559x1599, `glassd --fake` unless a row says live camera
 
 ## Resume Instructions

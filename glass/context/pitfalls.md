@@ -206,3 +206,26 @@ check is in the log file (`glassd 0.1.0 (<sha>)`).
 
 ## Sources
 - glass: Plan 07 T7 tracker Notes (gate step 7 capture loop)
+
+---
+
+# The charger was plugged in mid-benchmark: one "set" of runs mixed battery and AC
+
+## Problem
+[OBSERVED 2026-12-17] Plan 07 T8 recorded power once, at the start of a 12-run interleaved
+`glass-window --bench` set: `AC=0`. At the end it read `AC=1` — the user had plugged in partway
+through. Per-run log mtimes plus the kernel's `macsmc 23e400000.smc: RTKit: … Elec: Elec Cause …`
+lines (11:53:26) put the change inside round 2, so rounds 1–2 ran on battery and round 3 on AC: two
+things changed at once (RULES P1.4), and the set could not be used. Start/end-only environment
+snapshots would have hidden a plug-unplug-plug sequence entirely.
+
+## How to avoid
+Log power state **per run**, not per set: `cat /sys/class/power_supply/macsmc-ac/online` before each
+run into the capture directory (`power.txt`), and before trusting the set check
+`journalctl --since "<set start>" | grep -c "Elec Cause"` → 0. Any change → keep the set, mark it
+discarded in Evidence with the timestamp, rerun under one state. Prefer AC (Plan 03's baselines are
+on AC). Tell a human who is at the machine before a long bench, since they may plug in or out.
+
+## Sources
+- glass: Plan 07 T8 (`captures/p7_bench_2026-12-17_mixedpower/` discarded, `_ac/` used)
+
