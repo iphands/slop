@@ -35,7 +35,7 @@
 | 5 | T5: Offscreen real view + compose pass | `render.rs`, `compose.rs`, `shaders/compose.wgsl`, `main.rs` | done | Captures (1200x900 window, `--fake`) of real/world/pip/pip-swapped LOOKed at; pixel scan: border x 880–1183, y 16–244 = `inset_rect` exactly. **Bench (baseline + after) deferred by the user** — see Follow-ups |
 | 6 | T6: World renderer | `render_world.rs`, `render.rs`, `shaders/lines.wgsl`, `shaders/screen_tex.wgsl`, `world.rs`, `main.rs` | done | Captures `p7_world_{a,b}` (1.5 s apart: dummy moved, laptop screen parallax changed) and `p7_t6_{world,pip-swapped}` LOOKed at: live room on the lid, frustum to corners + x-ray into the room, cone from the bezel, untracked torso grey. Extraction A/B: real view at fixed eye, 62/1.08 M px differ > 8 (animation) |
 | 7 | T7: PiP layouts end to end + gate step 7 | `main.rs`, `context/plans/RULES.md` | done | Captures of all four layouts with `--fake` (`source="glass"`, glassd b7b07d1-dirty) LOOKed at; inset scan exact; RULES gate step 7 names the views. Human (2026-12-17, da65da5, real camera): "keys all work" — 1/2/P/Tab, F and resize |
-| 8 | T8: Measure the modes and check the dummy against a real head | tracker Evidence | pending | live camera |
+| 8 | T8: Measure the modes and check the dummy against a real head | tracker Evidence | blocked | Live sign check DONE (user, da65da5: "dummy follows my head correctly"). **Blocked:** per-layout `--bench` ×3 (and T5's before/after) deferred by the user — busy machine; Follow-ups. Cone-exit on tracking loss not reported |
 | 9 | T9: Document and harvest | `README.md`, `glass.example.toml`, `context/` | pending | |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
@@ -45,6 +45,7 @@ the last three always carry a reason in the row's Notes cell.
 
 | Date | What ran (command / build / input) | Result | Runs | Spread / notes |
 |------|------------------------------------|--------|------|----------------|
+| 2026-12-17 | T8 live check — same session as T7: `glassd` on apple-isp + `glass-window --view pip-swapped`, user moved/turned their head | user: "dummy follows my head correctly" | 1 (human) | per-axis results not itemised; cone exit on tracking loss not reported |
 | 2026-12-17 | T7 human check — user ran `glassd` (camera) + `glass-window --windowed --view pip-swapped` at da65da5; pressed 1/2/P/Tab, F, resized | user: "keys all work" | 1 (human) | no hitch/crash reported |
 | 2026-12-17 | T7: gate step 7 loop — `glassd --fake` (log to file; alive at the end) + `glass-window --windowed --view {real,world,pip,pip-swapped} --capture captures/window_2026-12-17_p7_<v>.ppm` | all four correct by eye (tiled grid); border x 880–1183, y 16–244 in both PiP layouts; eye source `glass` in every run | 1 per layout | — |
 | 2026-12-17 | T6: render-helper extraction A/B — `glass-window --windowed --eye 0.05 0.02 0.6 --capture` with the T5 binary vs the T6 binary (scratchpad copies) | mean abs diff 0.0045/255, max 62, 62 of 1 080 000 px differ by > 8 (the animated knot/bobbing spheres at a slightly different t) | 1 | the room renderer's output is unchanged |
@@ -66,5 +67,6 @@ the last three always carry a reason in the row's Notes cell.
 
 | Follow-up | Why | Lands in |
 |-----------|-----|----------|
+| Cone-exit check: lean out of the webcam's view and confirm the head leaves the cyan cone as tracking drops (`glass (no face)`) | not reported in the T8 live check | T8 (this plan), with the benches |
 | Real-only bench before/after T5 (`e11af50` vs post-T5, `--bench 20` ×3 each, quiet box on AC) and the per-layout benches | deferred by the user 2026-12-17 (busy machine; dev first) | T8 (this plan) |
 | One shared parser for `glass.toml` (`[screen]`, `[camera]`, `[filter]`) | after T3 two crates parse `[camera]` with mirrored defaults (Open Question 6) | Plan 06 (Calibration) |
