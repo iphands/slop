@@ -461,7 +461,7 @@ grep -n "TODO" context/ort.md          # → no hit, or each remaining one names
 - [x] T1: `tools/fetch_models.sh` twice → second run all cached, hashes match; `infer` prints both models' I/O and p50/p99 for 1 and 2 threads (3 runs each in Evidence)
 - [x] T2: `--dump-nv12` file is 460 800 bytes and converts to a correct image; mirroring recorded
 - [x] T3: warp tests pass; crop PPM looked at — right region, rotation and colours
-- [ ] T4: every face dump gets one box with sensible keypoints, the no-face dump none (overlays looked at)
+- [x] T4: every face dump gets one box with sensible keypoints, the no-face dump none (overlays looked at)
 - [ ] T5: 478-point overlays sit on the face in all poses; iris sides named; loss → detector re-runs
 - [ ] T6: synthetic round trip within 1 % depth / 1°; axis-flip mutation fails the tests
 - [ ] T7: transform, filter and velocity tests pass; README *Configuration* updated
