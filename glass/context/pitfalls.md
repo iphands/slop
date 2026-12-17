@@ -82,3 +82,24 @@ unit meshes).
 
 ## Sources
 - glass: `examples/window/src/mesh.rs` (`grid`, `mesh_winding_matches_normals`), Plan 03 T3
+
+# A heredoc ends the `&&` chain: `edit <<'EOF' … EOF` then `git commit` on the next line runs anyway
+
+## Problem
+[OBSERVED 2026-12-17] An edit-then-commit script was written as
+`helper a && helper b && python3 - <<'EOF'` + script body + `EOF` + a new line
+`git add … && git commit …`. The line after the heredoc terminator is a **new command**, not part of
+the `&&` chain. When `helper b` failed, the python edit was skipped (correctly) but `git add` and
+`git commit` still ran, committing a partial set of edits (`c1f85c0`, Plan 04 T4). This is the
+exact failure the slop "chain edit-then-commit" rule exists for, reached through shell syntax
+rather than a forgotten `&&`.
+
+## How to avoid
+Put the continuation **on the heredoc's first line**: `python3 - <<'EOF' && git add … && git commit …`
+followed by the body and `EOF` — bash attaches the heredoc to `python3` and keeps the chain. Or end
+the script with `set -e`. After any scripted commit, check `git status --short` for edits that
+should have been in it; if some are missing, fix with a new commit that says so (never amend).
+
+## Sources
+- glass: Plan 04 T4 (`c1f85c0`, corrected by the commit after it).
+

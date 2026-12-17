@@ -54,7 +54,7 @@ Rust) can be swapped in.
 |---|---|---|
 | `face_detector.onnx` (+ `.data`; Qualcomm AI Hub BlazeFace export) | `image [1,3,256,256]` | `box_coords_1 [1,512,16]`, `box_coords_2 [1,384,16]`, `box_scores_1 [1,512,1]`, `box_scores_2 [1,384,1]` — scores are **logits** (−843…−2 on a flat 0.5 input), coords look like 256-px offsets (−69…131) |
 | `face_landmarks_detector.onnx` (PINTO 410 FaceMeshV2, 1x3x256x256) | `input_12 [1,3,256,256]` | `Identity [1,1,1,1434]` (= 478×3), `Identity_1 [1,1,1,1]` (presence **logit**, −14.2 on a flat input), `Identity_2 [1,1]` (1.0 on a flat input — meaning unknown) |
-Input value range (0..1 vs −1..1) still to be confirmed on a real face (Plan 04 T4/T5).
+Detector (Plan 04 T4, real faces): sigmoid the logits; coords are offsets in 256-px model units from fixed-size anchor centres (16²×2 then 8²×6); input **0..1** (face 0.83–0.94 vs no-face 0.255; −1..1 gives no-face 0.47). Landmark input range: T5.
 
 ## Measured: CPU EP on the M2 (Asahi) [LIVE 2026-12-17]
 `examples/infer` (constant input, 20 warm-up + 1000 back-to-back runs), 3 runs each, p50 (p99) ms:

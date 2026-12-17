@@ -27,7 +27,7 @@
 ## Open Unknowns
 
 - ~~Landmark model I/O names, flat layout, coordinate units, input value range (T1).~~ RESOLVED (T1): input `input_12 [1,3,256,256]`; outputs `Identity [1,1,1,1434]` (478×3), `Identity_1 [1,1,1,1]` presence logit, `Identity_2 [1,1]` (1.0, unknown). Coordinate units and input range: T5 (needs a real face).
-- ~~Detector score activation and box units (T4).~~ PARTLY (T1): scores are logits (−843…−2 on a flat input). Box units: T4.
+- ~~Detector score activation and box units (T4).~~ RESOLVED (T4): scores are logits → sigmoid; box/keypoint raw values are offsets in 256-px model units from fixed-size anchor centres; input range 0..1 (wider face/no-face margin than −1..1; matches Qualcomm metadata).
 - ~~Which iris block is the user's left (T5); whether the camera image is mirrored (T2, T8).~~ PARTLY RESOLVED (T2): the camera image is **not mirrored** — it is the camera's view (user's right hand appears on the image left; moving to the user's left moves the face to the image right; up is up). README camera frame (+X = user's right) therefore needs x_cam = −(u − cx) scaling. Iris sides: still T5.
 - Whether `ort`'s run allocates per frame (T8).
 
