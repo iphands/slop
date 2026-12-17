@@ -431,6 +431,11 @@ target/release/glass-window --debug-grid --screen-mm 290.3 181.4   # check the s
 target/release/glass-window --bench 20        # frame-time / present-interval stats, then exit
 ```
 
+glass-window runs on Wayland whenever a compositor answers, even from a shell that lacks
+`WAYLAND_DISPLAY` (an old tmux pane: it finds the socket in `$XDG_RUNTIME_DIR` and says so). It falls
+back to X11 (XWayland) only when no compositor answers, with a warning naming the reason; `--x11`
+forces X11. The start-up log always names the backend.
+
 | Key / input | Action |
 |---|---|
 | mouse | eye x/y over ±15 cm (mouse source) |

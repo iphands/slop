@@ -15,6 +15,8 @@ use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
+use winit::platform::wayland::EventLoopBuilderExtWayland as _;
+use winit::platform::x11::EventLoopBuilderExtX11 as _;
 use winit::window::{Fullscreen, Window, WindowId};
 
 mod capture;
@@ -28,6 +30,10 @@ struct Args {
     /// Start in a window instead of borderless fullscreen.
     #[arg(long)]
     windowed: bool,
+    /// Run under X11 (XWayland) instead of Wayland. Default: Wayland whenever a compositor
+    /// answers (even if this shell lacks WAYLAND_DISPLAY), X11 only as the fallback.
+    #[arg(long)]
+    x11: bool,
     /// Swapchain frame latency (wgpu `desired_maximum_frame_latency`; images = N + 1).
     #[arg(long, default_value_t = 1)]
     frame_latency: u32,
@@ -322,6 +328,47 @@ impl ApplicationHandler for App {
     }
 }
 
+/// Build the event loop on Wayland whenever a compositor answers; X11 only as the fallback
+/// (`glass_window::platform::choose`).
+fn event_loop(force_x11: bool) -> Result<EventLoop<()>> {
+    use glass_window::platform::{Backend, choose};
+    let display = std::env::var("WAYLAND_DISPLAY").ok();
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+    let backend = choose(
+        force_x11,
+        display.as_deref(),
+        std::env::var_os("WAYLAND_SOCKET").is_some(),
+        runtime.as_deref(),
+    );
+    let mut builder = EventLoop::builder();
+    match &backend {
+        Backend::Wayland { adopt } => {
+            if let Some(name) = adopt {
+                tracing::info!(
+                    "WAYLAND_DISPLAY is not set in this shell (an old tmux pane?); using the \
+                     compositor at {name}"
+                );
+                // SAFETY: still single-threaded — nothing has spawned a thread yet (the tracing
+                // subscriber writes synchronously; the event loop, GPU and socket come later).
+                unsafe { std::env::set_var("WAYLAND_DISPLAY", name) };
+            }
+            builder.with_wayland();
+        }
+        Backend::X11 { reason } => {
+            tracing::warn!("windowing on X11 (XWayland): {reason}");
+            builder.with_x11();
+        }
+    }
+    let event_loop = builder.build()?;
+    let name = if matches!(backend, Backend::Wayland { .. }) {
+        "wayland"
+    } else {
+        "x11"
+    };
+    tracing::info!(backend = name, "windowing backend");
+    Ok(event_loop)
+}
+
 fn parse_msaa(s: &str) -> Result<u32, String> {
     match s {
         "1" => Ok(1),
@@ -344,7 +391,7 @@ fn main() -> Result<()> {
         args.exit_after = Some(secs);
         args.windowed = false;
     }
-    let event_loop = EventLoop::new()?;
+    let event_loop = event_loop(args.x11)?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let cli_mm = args.screen_mm.as_ref().map(|v| (v[0], v[1]));
     let (panel_mm, origin) =

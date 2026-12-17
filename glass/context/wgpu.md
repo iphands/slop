@@ -65,6 +65,9 @@ winit 0.30.13, glam 0.34.3. Tags per `CLAUDE.md` here.
   `examples/window/src/gpu.rs`). Outdated/Lost return no texture, so reconfiguring there is safe.
 - When it happens: M2/Honeykrisp under **X11 (XWayland)** on every fullscreen toggle's resize;
   native Wayland returned no Suboptimal in ~1000 toggles. winit picks X11 when `WAYLAND_DISPLAY` is
-  unset (`env -u WAYLAND_DISPLAY` reproduces). X11 here also offers `[Immediate, Mailbox, Fifo,
+  unset (`winit-0.30.13/src/platform_impl/linux/mod.rs:734`), and wayland-client cannot connect
+  without it (`wayland-client-0.31.15/src/conn.rs:69`). Since 2026-12-17 glass-window now prefers Wayland
+  itself (`examples/window/src/platform.rs`: probe `$XDG_RUNTIME_DIR/wayland-*`, set the variable,
+  `EventLoop::builder().with_wayland()`); reproduce the X11 path with `--x11`. X11 here also offers `[Immediate, Mailbox, Fifo,
   FifoRelaxed]` and a guessed scale factor 1.583 (monitor 1706x1066 logical).
 

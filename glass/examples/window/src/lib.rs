@@ -5,5 +5,6 @@ pub mod config;
 pub mod eye;
 pub mod mesh;
 pub mod offaxis;
+pub mod platform;
 pub mod scene;
 pub mod stats;
