@@ -483,7 +483,7 @@ Expected: README matches the behaviour T7/T8 observed. Every finding the tracker
 - [x] T6: two `--view world` captures 1.5 s apart show the laptop with the live room on its screen, frustum to the corners, the cone, and the dummy moved/yawed between them — `captures/window_2026-12-17_p7_world_{a,b}.ppm`, looked at
 - [x] T7: captures of real / world / pip / pip-swapped look right; the user confirms 1/2/P/Tab live; RULES gate step 7 names the views — captures looked at; user confirmed keys at da65da5 (2026-12-17)
 - [ ] T8: per-layout bench ×3 in Evidence with present p99 vs 18.3 ms stated; live sign check of 8 motions + cone exit recorded — *live check passed per the user (2026-12-17); benches deferred, cone exit not reported, so unticked*
-- [ ] T9: README keys/`--view`/World view present and matching T7/T8; findings harvested
+- [x] T9: README keys/`--view`/World view present and matching T7/T8; findings harvested — README re-read; distilled/patterns/pitfalls entries on disk (2026-12-17)
 - [ ] All: the project gate (Rule A) passes on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
 - [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

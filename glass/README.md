@@ -393,7 +393,7 @@ glass/
   tools/fetch_models.sh  download the tracking models into models/, verify sha256 (never committed)
   include/glass.h        C ABI for the packet + client helpers
   clients/c/             tiny C client library + example
-  examples/window        glass-window: wgpu "window into a lit box room" demo client
+  examples/window        glass-window: wgpu "window into a lit box room" demo client + world (debug) view / PiP
   context/               project knowledge base and plans
 ```
 
@@ -432,6 +432,7 @@ target/release/glassd --fake &                # or the camera daemon; without ei
 target/release/glass-window                   # fullscreen; --windowed, --mouse, --no-predict
 target/release/glass-window --debug-grid --screen-mm 290.3 181.4   # check the screen size with a ruler
 target/release/glass-window --bench 20        # frame-time / present-interval stats, then exit
+target/release/glass-window --view pip-swapped   # world view main, real view in the inset (keys 1/2/P/Tab)
 ```
 
 glass-window runs on Wayland whenever a compositor answers, even from a shell that lacks
@@ -455,6 +456,18 @@ The title bar is the HUD: `fps | CPU frame ms | pose age | source | view`. `--vi
 real|world|pip|pip-swapped` picks the starting layout. `--msaa 1` and `--no-shadows`
 are the cheaper rendering variants; `--eye X Y Z` fixes the eye (metres) and `--capture f.ppm`
 reads a rendered frame back to a file.
+
+**World view** (Plan 07) — what the tracker believes, seen from a fixed camera behind your left
+shoulder (so your right is still on the right). **Tracked:** the head's position and orientation
+(drawn anchored on `eye_l`/`eye_r` + `head_quat`), the eyeballs, and the yellow **projection
+frustum** from the render eye through the screen corners into the virtual room (dimmer where the
+lid hides it). **From config:** the dummy laptop's screen is the configured `[screen]` size and shows
+the live real view; the webcam dot and its cyan **FOV cone** use `[camera] offset_mm / tilt_deg /
+hfov_deg` exactly as glassd assumes them (4:3 capture aspect). **Cosmetic only:** the grey neck +
+torso, the 20° lid recline, the base, desk and bezels. With no fresh face the dummy freezes (`no
+face` / `stale`); with the mouse or `--eye` it sits at the render eye, facing the screen. The PiP
+inset is a scaled copy of the full view, rendered at the inset's own size; the real-only layout
+renders straight to the surface as before. Per-layout frame cost is not measured yet (Plan 07 T8).
 
 Live tracking (Plan 04):
 
@@ -485,7 +498,7 @@ cargo build --release -p glassd --features tensorrt   # x86 + NVIDIA
 1. Workspace, protocol, `glassd --fake`, `glass-cat`, Rust and C clients
 2. V4L2 capture and `glass-probe`
 3. Tracking pipeline: detector, landmarks with iris, PnP, filter, latency instrumentation
-4. `examples/window`: the box-room demo
+4. `examples/window`: the box-room demo; its third-person world view + PiP for checking the tracker (Plan 07)
 5. Calibration: screen geometry, camera FOV / checkerboard intrinsics, IPD depth sanity check
 6. Later:
    - shared-memory seqlock transport (zero syscalls per read, easiest to inject into other processes)

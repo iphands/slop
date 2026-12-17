@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 78% complete (7/9 tasks)
+- Status: 89% complete (8/9 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/07_world_debug_view.md`
 - Evidence: `captures/window_<date>_p7*.{ppm,txt}` (gitignored); M2 Air, Asahi, labwc/Wayland, fullscreen 2559x1599, `glassd --fake` unless a row says live camera
@@ -36,7 +36,7 @@
 | 6 | T6: World renderer | `render_world.rs`, `render.rs`, `shaders/lines.wgsl`, `shaders/screen_tex.wgsl`, `world.rs`, `main.rs` | done | Captures `p7_world_{a,b}` (1.5 s apart: dummy moved, laptop screen parallax changed) and `p7_t6_{world,pip-swapped}` LOOKed at: live room on the lid, frustum to corners + x-ray into the room, cone from the bezel, untracked torso grey. Extraction A/B: real view at fixed eye, 62/1.08 M px differ > 8 (animation) |
 | 7 | T7: PiP layouts end to end + gate step 7 | `main.rs`, `context/plans/RULES.md` | done | Captures of all four layouts with `--fake` (`source="glass"`, glassd b7b07d1-dirty) LOOKed at; inset scan exact; RULES gate step 7 names the views. Human (2026-12-17, da65da5, real camera): "keys all work" — 1/2/P/Tab, F and resize |
 | 8 | T8: Measure the modes and check the dummy against a real head | tracker Evidence | blocked | Live sign check DONE (user, da65da5: "dummy follows my head correctly"). **Blocked:** per-layout `--bench` ×3 (and T5's before/after) deferred by the user — busy machine; Follow-ups. Cone-exit on tracking loss not reported |
-| 9 | T9: Document and harvest | `README.md`, `glass.example.toml`, `context/` | pending | |
+| 9 | T9: Document and harvest | `README.md`, `context/pitfalls.md` | done | README: keys rows (T1/T6), `--view` example, *World view* paragraph (tracked vs config vs cosmetic; cost not measured yet), layout + roadmap lines. `glass.example.toml` `[camera]` comment landed in T3. Harvest: distilled.md (T2), patterns.md (T6), pitfalls.md (SIGPIPE'd glassd, T7) |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
 the last three always carry a reason in the row's Notes cell.
