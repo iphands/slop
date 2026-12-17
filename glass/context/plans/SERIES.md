@@ -33,7 +33,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 03 | Demo client: a window into a lit 3D box room | 01 | done | Done 2026-12-17: wgpu/Kooima lit room, 60 Hz steady (CPU 0.09 ms/frame), ruler-checked screen size; X11 toggle crash fixed; Wayland preferred. |
 | 04 | Face, eye and 6DoF head tracking in glassd | 01, 02 | done | Done 2026-12-17: live FE tracking, all axis signs verified; G2 refuted on M2 (p50 9.1–9.4 ms pinned: landmarks at schedutil clocks); jitter inconclusive. |
 | 05 | Inference performance on the M2 (meet G2) | 04 | pending | Wave 1: uclamp.min (probe: 9.1 → 5.6 ms, unprivileged) + P-core placement; Wave 2: per-op profile, XNNPACK source build, tract, model rewrites. |
-| 06 | Calibration: intrinsics, face scale, accuracy, static-target jitter | 04 | pending | FOV/intrinsics, canonical-face vs real user, depth/lateral accuracy (tape), G3 jitter with a static target. Plan 04 tracker Follow-ups. |
+| 06 | Calibration: intrinsics, face scale, accuracy, static-target jitter | 04 | pending | FOV/intrinsics, face scale, depth/lateral accuracy, G3 static-target jitter (Plan 04 Follow-ups). Baseline: 2026-12-17 tape check in distilled.md (range ±6.5 %, angle ≤ 3°). |
 | 07 | Debug world view: dummy user + laptop, view switching and PiP in glass-window | 03, 04 | done | Done 2026-12-17: world view (dummy, laptop with live view, frustum, webcam cone) + PiP via 1/2/P/Tab; user-confirmed live; real path unchanged, world/pip +0.05 ms, 60 Hz. |
 
 ## Dependency Chain

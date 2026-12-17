@@ -179,8 +179,71 @@ section**, which always stays last. Keep it dense.
 - Clients that draw a head (glass-window world view) anchor it on `eye_l`/`eye_r` + `head_quat`, not
   on `head_pos`, so both conventions render alike.
 
+## Tape check, uncalibrated glassd (hfov 70°): range within ±6.5 %, lateral angle within 3° [LIVE 2026-12-17]
+
+Baseline for **Plan 06**: one sitting per spot, so not P1-grade (N ≥ 3). Treat it as a hypothesis,
+not a G3 verdict.
+
+- **Rig:** M2 Air, `glassd 0.1.0 (e91c265)` pinned `taskset -c 4-7`, no `glass.toml` (hfov 70°,
+  camera centred on the top bezel, tilt 0, unmirrored), 640×480 NV12 at 30 fps.
+- **Method:**
+  - **r** is a tape from a mark at the screen centre to the bridge of the nose. **x** is a desk
+    tape along the laptop's front edge, 0 under the centre, read by eye straight down from the
+    nose. **y was not taped.**
+  - The user lowered the tape, then held still looking at the mark.
+  - Each spot averages 90 FACE+EYES packets of `glass-cat -n 90`.
+  - Raw data: `captures/tape_2026-12-17_stations.tsv` and the averaging script
+    `captures/tape_2026-12-17_station.sh` (both gitignored).
+- **Results** (mm; per-axis std over the 90 packets ≤ 2.6 mm):
+
+  | Spot | Tape r, x | glassd x, y, z | \|r\| error | Lateral angle true → glassd |
+  |---|---|---|---|---|
+  | 1 | 400, 0 | −8.6, 70.2, 419.6 | +6.4 % | 0.0° → −1.2° |
+  | 2 | 550, 0 | −14.8, 55.9, 513.4 | −6.1 % | 0.0° → −1.7° |
+  | 3 | 700, 0 | −22.1, 39.0, 662.8 | −5.1 % | 0.0° → −1.9° |
+  | 4 | 550, −150 | −134.1, 75.7, 536.0 | +1.4 % | −16.0° → −14.0° |
+  | 5 | 550, −250 | −232.3, 63.8, 502.2 | +1.3 % | −27.2° → −24.8° |
+  | 6 | 550, +150 | 150.1, 41.4, 515.1 | −2.2 % | +15.9° → +16.2° |
+  | 7 | 550, +250 | 216.3, 54.7, 478.9 | −3.9 % | +27.2° → +24.3° |
+
+  True angle = `atan2(x, √(r² − x² − y²))`, using glassd's y as a stand-in for the untaped y.
+  glassd's angle = `atan2(x, z)`.
+- **Range:** the five spots at r = 550 average −1.9 % (−6.1 to +1.4 %).
+  - The depth sweep is **ambiguous**. From 40 to 55 cm, glassd's |r| moved 0.61× the tape's; from
+    55 to 70 cm it moved 0.98×.
+  - So either near-range depth is compressed, or spot 1 (or 2) was misread by about 2 cm.
+    A plain fx / face-scale error would show the same percentage at every distance, which spots 2
+    and 3 do (about −5.5 %).
+- **Lateral:**
+  - At |x| = 25 cm, glassd under-reads x on both sides (−7 % left, −13.5 % right) and the angle by
+    2.4–2.9°.
+  - At |x| = 15 cm the results disagree: −10.6 % left, 0 % right.
+  - Edge under-reading would fit uncalibrated lens distortion (pinhole model, no distortion terms;
+    `crates/glass-track/src/pose.rs`), but tape-by-eye error is ±1–2 cm, so this is unconfirmed.
+- **Off-centre drift:** centred x drifts left with distance (−8.6 → −22.1 mm), a steady −1.2° to −1.9° angle offset.
+  It could be the camera's yaw or principal point, or where the user sat. Unconfirmed.
+- **What it means:**
+  - For head-coupled rendering, these angle errors change the shape of a sphere at the screen centre
+    by at most `cos(true)/cos(glassd) − 1` = −2.4 % (narrower, never wider).
+  - So glassd does not cause the "spheres stretch at far left/right" seen in benilla-plus `--glass`.
+    That stretch is benilla's lateral mapping, 2.74× the real obliqueness
+    (`~/prog/wow/benilla-plus/recommendation.md`).
+  - In `glass-window` (true Kooima), any residual shape change is mostly the perceptual effect of
+    viewing a slanted flat screen with both eyes.
+- **For Plan 06:**
+  - Repeat with ≥ 3 sittings per spot, a taped y, and a rigid target (head-rest or mannequin) to
+    take tape and posture error out.
+  - Fit hfov (and face scale) against the r sweep, and add distortion terms if the edge
+    under-reading survives.
+
 ## Open Questions
 
 <!-- Things we believe but have not confirmed. Check here before trusting a related assumption;
      move an item up (with its tag) once it is confirmed, or into pitfalls.md if it bit. -->
 
+- **Is glassd's depth compressed at near range, or was a tape reading off?** [TODO] In the
+  2026-12-17 tape check, |r| moved 0.61× the tape's from 40 to 55 cm and 0.98× from 55 to 70 cm.
+  Settle it in Plan 06 with ≥ 3 sittings per distance on a rigid target.
+- **Does glassd under-read lateral position toward the camera's edges?** [TODO] At |x| = 25 cm it
+  read −7 % and −13.5 % (angle −2.4° / −2.9°); at 15 cm the two sides disagree. That would fit
+  uncorrected lens distortion, but it lies within tape-by-eye error. Plan 06.
