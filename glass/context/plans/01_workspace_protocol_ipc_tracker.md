@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 22% complete (2/9 tasks)
+- Status: 33% complete (3/9 tasks)
 - Start date: 2026-12-16
 - Plan: `context/plans/01_workspace_protocol_ipc.md`
 - Evidence: `glass-cat --stats` and `cargo test --test ipc -- --nocapture` output; raw text in `captures/` (gitignored). Dev box: M2 Air, Asahi, aarch64.
@@ -21,7 +21,7 @@
 |---|------|---------------|--------|-------|
 | 1 | T1: Workspace skeleton | `Cargo.toml` | done | Explicit `members` list instead of `crates/*`/`tools/*` globs (cargo errors on a glob matching nothing). Landed with T2 (empty workspace can't load). |
 | 2 | T2: `glass-proto` packet v1 | `crates/glass-proto` | done | 11 unit tests; deliberately wrong offset (viewpoint==88) fails the build with E0080. |
-| 3 | T3: `glassd` server lib | `crates/glassd/src/server.rs` | pending | |
+| 3 | T3: `glassd` server lib | `crates/glassd/src/server.rs` | done | 4 unit tests: 0700 parent dir + unlink on drop, stale-socket cleanup, non-socket refusal, double-bind refusal (first server keeps serving). Accept thread exits via shutdown(SHUT_RD) → EINVAL. |
 | 4 | T4: `glass-client` subscriber | `crates/glass-client` | pending | |
 | 5 | T5: `glassd` bin `--fake` + SHA banner | `crates/glassd/src/{main,fake}.rs`, `build.rs` | pending | |
 | 6 | T6: IPC integration tests | `crates/glassd/tests/ipc.rs` | pending | |

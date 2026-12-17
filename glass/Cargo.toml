@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/glass-proto",
+    "crates/glassd",
 ]
 
 [workspace.package]

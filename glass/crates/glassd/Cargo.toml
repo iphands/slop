@@ -1,0 +1,18 @@
+[package]
+name = "glassd"
+description = "glass tracking daemon: publishes pose packets over a SOCK_SEQPACKET Unix socket"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+glass-proto.workspace = true
+rustix.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
