@@ -77,6 +77,16 @@ section**, which always stays last. Keep it dense.
 - apple-isp luma spans 17–237 in lit frames (limited range) → BT.601 limited conversion.
 
 
+## FaceMeshV2 on ORT CPU (M2): real input costs ~1.7× a constant input — benchmark with real crops [LIVE 2026-12-17][REPO]
+
+- `examples/lm_timing`, 4 intra-op threads, 300 runs × 3: constant 0/0.5 → 3.2–3.4 ms p50; real face
+  crop 5.6–5.8; wall crop 4.7–4.8; noise 5.9–6.0. One thread: 7.1 vs 11.0 ms.
+- Ruled out: subnormals (FTZ on ORT's pool + FPCR.FZ on the caller, verified), warp gaps, the
+  detector's idle pool. Suspected: a branchy PReLU kernel (69 PReLU ops).
+- Landmark indices (Face Landmarker v2 via PINTO 410): iris 468–472 = **person's right** eye (image
+  left in apple-isp's unmirrored view), 473–477 = person's left; 33/263 = outer eye corners, image
+  left/right (Plan 04 T5 overlays, `captures/p4_lm/`).
+
 ## Open Questions
 
 <!-- Things we believe but have not confirmed. Check here before trusting a related assumption;

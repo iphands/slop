@@ -71,6 +71,13 @@ Detector (Plan 04 T4, real faces): sigmoid the logits; coords are offsets in 256
 - Back-to-back runs keep spinning workers hot; at 30 fps there are ~30 ms idle gaps, so the real
   loop must be measured (Plan 04 T9). Raw: `captures/infer_2026-12-17_*.txt`.
 
+**Content-dependent cost (Plan 04 T5) [LIVE 2026-12-17]:** the table above used a *constant*
+input. Real crops are ~1.7× slower — landmarks at 4 threads: constant 3.22–3.42 ms, real face
+5.59–5.76, real wall 4.68–4.84, noise 5.85–6.03 ms p50 (3 runs, `examples/lm_timing`); 1 thread
+7.1 vs 11.0 ms. Not subnormals: `SessionBuilder::with_flush_to_zero()` (config
+`session.set_denormal_as_zero`) plus FPCR.FZ on the calling thread (verified to flush) changed
+nothing. Suspect PReLU (69 of the model's ops). **Benchmark with real crops.**
+
 ## Latency rules
 - Create the session and the input/output buffers once; write the input in place (glass-track
   `Backend::input_mut`). True zero-allocation runs need IoBinding with pre-allocated outputs —

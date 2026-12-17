@@ -428,6 +428,11 @@ grep -n "TODO" context/ort.md          # → no hit, or each remaining one names
    3.3 ms at 4 (spinning on; 3 runs each, tracker Evidence). So G2 p50 needs ~4 threads and leaves
    ~1.5 ms for everything else; p99 < 8 ms looks safe. Still open until T9 measures the real loop.
    Levers if T9 misses: XNNPACK build, `tract`, fp16/int8 variants, the 192x192 attention mesh.
+   **T5 (2026-12-17):** T1 timed a *constant* input. Real face crops take **5.6 ms p50 at 4
+   threads** (11.0 ms at 1) — content-dependent, ~1.7×; not subnormals (FTZ tested, no effect);
+   PReLU (69 layers) suspected. The landmark stage alone is now over G2's 5 ms p50 with this EP.
+   Add to the levers: rewrite PReLU as `max(x,0) + a·min(x,0)` in the graph. T9 measures the loop
+   and records the verdict; the fix is a follow-up plan, not this one.
 2. **Can the hot loop be allocation-free with `ort`?** `session.run` may allocate output tensors.
    *How we'll settle it*: T8's counting-allocator test; IoBinding with pre-bound outputs if needed.
    If it still allocates, record the per-frame count as a deviation (GOALS engineering goal).
@@ -462,7 +467,7 @@ grep -n "TODO" context/ort.md          # → no hit, or each remaining one names
 - [x] T2: `--dump-nv12` file is 460 800 bytes and converts to a correct image; mirroring recorded
 - [x] T3: warp tests pass; crop PPM looked at — right region, rotation and colours
 - [x] T4: every face dump gets one box with sensible keypoints, the no-face dump none (overlays looked at)
-- [ ] T5: 478-point overlays sit on the face in all poses; iris sides named; loss → detector re-runs
+- [x] T5: 478-point overlays sit on the face in all poses; iris sides named; loss → detector re-runs
 - [ ] T6: synthetic round trip within 1 % depth / 1°; axis-flip mutation fails the tests
 - [ ] T7: transform, filter and velocity tests pass; README *Configuration* updated
 - [ ] T8: live — flags `FE` with a face, every `viewpoint` axis has the README sign, `glass-window` follows the head (looked at)
