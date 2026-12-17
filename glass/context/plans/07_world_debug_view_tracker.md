@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 67% complete (6/9 tasks)
+- Status: 78% complete (7/9 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/07_world_debug_view.md`
 - Evidence: `captures/window_<date>_p7*.{ppm,txt}` (gitignored); M2 Air, Asahi, labwc/Wayland, fullscreen 2559x1599, `glassd --fake` unless a row says live camera
@@ -34,7 +34,7 @@
 | 4 | T4: World geometry and the fixed observer camera | `examples/window/src/world.rs`, `mesh.rs` | done | 6 new `world_` tests (frustum through corners + far end on the back wall, cone apex/vfov 55.4°/tilt sign, nose toward screen + right turn → +X, eyeballs exact, observer sees corners/head/far end with +X still right, base flat at hinge) + `quad` in the mesh winding tests. Nothing on screen until T6 |
 | 5 | T5: Offscreen real view + compose pass | `render.rs`, `compose.rs`, `shaders/compose.wgsl`, `main.rs` | done | Captures (1200x900 window, `--fake`) of real/world/pip/pip-swapped LOOKed at; pixel scan: border x 880–1183, y 16–244 = `inset_rect` exactly. **Bench (baseline + after) deferred by the user** — see Follow-ups |
 | 6 | T6: World renderer | `render_world.rs`, `render.rs`, `shaders/lines.wgsl`, `shaders/screen_tex.wgsl`, `world.rs`, `main.rs` | done | Captures `p7_world_{a,b}` (1.5 s apart: dummy moved, laptop screen parallax changed) and `p7_t6_{world,pip-swapped}` LOOKed at: live room on the lid, frustum to corners + x-ray into the room, cone from the bezel, untracked torso grey. Extraction A/B: real view at fixed eye, 62/1.08 M px differ > 8 (animation) |
-| 7 | T7: PiP layouts end to end + gate step 7 | `main.rs`, `context/plans/RULES.md` | in-progress | Captures of all four layouts with `--fake` (`source="glass"`, glassd b7b07d1-dirty) LOOKed at; inset scan exact; RULES gate step 7 names the views. **Waiting on the human:** live 1/2/P/Tab, F, window resize |
+| 7 | T7: PiP layouts end to end + gate step 7 | `main.rs`, `context/plans/RULES.md` | done | Captures of all four layouts with `--fake` (`source="glass"`, glassd b7b07d1-dirty) LOOKed at; inset scan exact; RULES gate step 7 names the views. Human (2026-12-17, da65da5, real camera): "keys all work" — 1/2/P/Tab, F and resize |
 | 8 | T8: Measure the modes and check the dummy against a real head | tracker Evidence | pending | live camera |
 | 9 | T9: Document and harvest | `README.md`, `glass.example.toml`, `context/` | pending | |
 
@@ -45,6 +45,7 @@ the last three always carry a reason in the row's Notes cell.
 
 | Date | What ran (command / build / input) | Result | Runs | Spread / notes |
 |------|------------------------------------|--------|------|----------------|
+| 2026-12-17 | T7 human check — user ran `glassd` (camera) + `glass-window --windowed --view pip-swapped` at da65da5; pressed 1/2/P/Tab, F, resized | user: "keys all work" | 1 (human) | no hitch/crash reported |
 | 2026-12-17 | T7: gate step 7 loop — `glassd --fake` (log to file; alive at the end) + `glass-window --windowed --view {real,world,pip,pip-swapped} --capture captures/window_2026-12-17_p7_<v>.ppm` | all four correct by eye (tiled grid); border x 880–1183, y 16–244 in both PiP layouts; eye source `glass` in every run | 1 per layout | — |
 | 2026-12-17 | T6: render-helper extraction A/B — `glass-window --windowed --eye 0.05 0.02 0.6 --capture` with the T5 binary vs the T6 binary (scratchpad copies) | mean abs diff 0.0045/255, max 62, 62 of 1 080 000 px differ by > 8 (the animated knot/bobbing spheres at a slightly different t) | 1 | the room renderer's output is unchanged |
 | 2026-12-17 | T5: `glassd --fake` (private socket) + `glass-window --windowed --view {real,world,pip,pip-swapped} --capture captures/window_2026-12-17_p7t5_<v>.ppm`, build e11af50-dirty; pixel scan (`scan.py`, scratchpad) | window 1200x900; inset border x 880–1183, y 16–244; placeholder inside 882–1181 × 18–242; `world`/`pip-swapped` main = placeholder; `real` has no border | 1 per layout | geometry check, not a measurement |

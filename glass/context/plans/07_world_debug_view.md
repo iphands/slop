@@ -475,13 +475,13 @@ Expected: README matches the behaviour T7/T8 observed. Every finding the tracker
 
 ## Verification Checklist
 
-- [ ] T1: `cargo test -p glass-window view_` passes; live presses 1/2/P/Tab log the expected layout sequence, Tab in `Full` logs nothing — *tests pass (2026-12-17); live presses wait for T7's human check, so unticked*
+- [x] T1: `cargo test -p glass-window view_` passes; live presses 1/2/P/Tab log the expected layout sequence, Tab in `Full` logs nothing — tests pass; live presses confirmed by the user in T7's check (2026-12-17; observed in the title HUD, not the log)
 - [x] T2: `cargo test -p glass-window world_pose` pins face / stale-freeze / mouse branches — 4 pass; live debug log with `--fake` and without glassd (2026-12-17)
 - [x] T3: `cargo test -p glass-window config_camera` → example file gives 70°, (0, 96.7 mm, 0), 0° — 3 pass + start-up log (2026-12-17)
 - [x] T4: `cargo test -p glass-window world_` → frustum through corners, cone apex/tilt sign, nose faces screen, eyes exact, observer sees head + laptop, no reallocation — 10 pass (2026-12-17); no-realloc holds by fixed arrays (tracker note)
 - [ ] T5: `--view pip` capture shows a top-right 25 % bordered inset (pixel scan ±1 px); real-only bench within noise of the pre-T5 baseline (3 + 3 runs in Evidence) — *capture + pixel scan done (exact, 2026-12-17); bench deferred by the user to T8, so unticked*
 - [x] T6: two `--view world` captures 1.5 s apart show the laptop with the live room on its screen, frustum to the corners, the cone, and the dummy moved/yawed between them — `captures/window_2026-12-17_p7_world_{a,b}.ppm`, looked at
-- [ ] T7: captures of real / world / pip / pip-swapped look right; the user confirms 1/2/P/Tab live; RULES gate step 7 names the views
+- [x] T7: captures of real / world / pip / pip-swapped look right; the user confirms 1/2/P/Tab live; RULES gate step 7 names the views — captures looked at; user confirmed keys at da65da5 (2026-12-17)
 - [ ] T8: per-layout bench ×3 in Evidence with present p99 vs 18.3 ms stated; live sign check of 8 motions + cone exit recorded
 - [ ] T9: README keys/`--view`/World view present and matching T7/T8; findings harvested
 - [ ] All: the project gate (Rule A) passes on the final commit
