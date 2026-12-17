@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 29% complete (2/7 tasks)
+- Status: 43% complete (3/7 tasks)
 - Start date: 2026-12-16
 - Plan: `context/plans/02_v4l2_capture.md`
 - Evidence: `glass-probe` / `glass-cat --stats` output in `captures/probe_<date>_<variant>_<run>.txt` (gitignored). Camera: built-in `apple-isp` `/dev/video1` (NV12, 30 fps max). No ≥ 60 fps webcam available.
@@ -27,7 +27,7 @@
 |---|------|---------------|--------|-------|
 | 1 | T1: Device discovery + mode selection | `crates/glass-capture/src/mode.rs` | done | 7 unit tests: apple-isp table → NV12 640x480@30 (landscape over portrait); UVC table → YUYV 320x240@60, MJPG 640x480@120 only with allow_mjpeg; GREY>NV12>YUYV at equal fps; exact fraction compare (29.97 < 30); empty → None; parse_mode. |
 | 2 | T2: MMAP ring, drain-to-newest | `crates/glass-capture/src/{ring,frame}.rs` | done | Ring works on apple-isp: seq +1 every frame, drained 0, DQBUF lag 0.05–0.10 ms, TIMESTAMP_MONOTONIC + EOF. Expected ~33.3 ms deltas REFUTED in this light: AE drops to 15 fps (66.6 ms) after ~11 frames (y-mean 15, dark room) → T3/T5. 3 plane-layout tests + reduced() test. |
-| 3 | T3: Exposure control | `crates/glass-capture/src/controls.rs` | pending | |
+| 3 | T3: Exposure control | `crates/glass-capture/src/controls.rs` | done | apple-isp: QUERYCTRL + QUERY_EXT_CTRL → ENOTTY, 0 controls; apply_exposure(Locked) → Unsupported, exit 0. Recorded verbatim in v4l2.md. 5 plan_exposure unit tests (UVC clamp to period, lock keeps current, empty → Err). |
 | 4 | T4: `glass-probe` | `tools/glass-probe` | pending | |
 | 5 | T5: Measure built-in camera | tracker Evidence, `context/v4l2.md` | pending | |
 | 6 | T6: `glassd` camera mode | `crates/glassd/src/camera.rs` | pending | |
@@ -46,6 +46,8 @@ the last three always carry a reason in the row's Notes cell.
 ## Notes / Deviations
 - **T2 Expected observation refuted as written (Rule E):** the plan expected ~33.3 ms deltas. In a dark room (y-mean 15/255) apple-isp delivers 30 fps for ~11 frames, then 15 fps — auto exposure lengthening past the 33 ms frame period, the hazard `context/v4l2.md` predicted. The ring itself is correct (no gaps, no drains, monotonic timestamps). Whether exposure can be locked is T3; daylight vs dim numbers are T5.
 - T2: apple-isp reports the negotiated interval as **256/7680** (= 1/30); comparing `(n, d)` tuples flagged a bogus "driver adjusted the mode". `Mode::reduced()` normalises before comparing.
+- **T3 Verify deviation:** the Verify names `glass-probe --controls`, which T4 builds; T3 was verified with `examples/controls.rs` (same `list_controls` + `apply_exposure` calls). T4 re-runs it through glass-probe.
+- **T3 finding:** apple-isp exposes **no** V4L2 controls (ENOTTY), so the dim-light 30→15 fps drop seen in T2 cannot be fixed by locking exposure on this camera. The code path is still right for UVC cameras (unit-tested, not live-tested — no UVC camera here).
 
 ## Follow-ups
 
