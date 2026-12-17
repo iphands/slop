@@ -135,6 +135,15 @@ mod tests {
         assert!(z(1.0) > z(0.5), "depth increases away from the eye");
     }
 
+    /// Our hand-written matrix equals glam's wgpu-convention (DirectX: z ∈ [0,1], Y up) frustum.
+    #[test]
+    fn frustum_matches_glam_directx() {
+        let (l, r, b, t) = extents(S, Vec3::new(0.07, -0.03, 0.55), N);
+        let ours = frustum(l, r, b, t, N, F);
+        let glams = glam::camera::rh::proj::directx::frustum(l, r, b, t, N, F);
+        assert!(ours.abs_diff_eq(glams, 1e-4), "{ours}\n{glams}");
+    }
+
     #[test]
     fn eye_z_is_clamped() {
         let (p, v) = off_axis(S, Vec3::new(0.0, 0.0, -1.0), N, F);

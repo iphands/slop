@@ -153,7 +153,7 @@ impl Scene {
             Instance::new(
                 MeshId::Knot,
                 Vec3::new(0.0, 0.02 * h, -0.17),
-                s(0.034),
+                s(0.027),
                 gold,
                 Motion::Spin {
                     axis: Vec3::new(0.3, 1.0, 0.2).normalize(),

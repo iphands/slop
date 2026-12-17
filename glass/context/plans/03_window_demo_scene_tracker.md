@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 38% complete (3/8 tasks)
+- Status: 50% complete (4/8 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/03_window_demo_scene.md`
 - Evidence: screenshots (`grim`) and `--bench` output in `captures/window_<date>_<variant>_<run>.*` (gitignored). Display: M2 Air eDP-1 2560x1600, Wayland, Asahi Vulkan.
@@ -29,7 +29,7 @@
 | 1 | T1: Crate, window, device, present mode | `examples/window/src/{main,gpu}.rs` | done | Adapter: Apple M2 (G14G B0), Vulkan, Honeykrisp / Mesa 26.2.8 (not llvmpipe). Present modes [Mailbox, Fifo, Immediate] → Mailbox, Bgra8UnormSrgb, frame_latency 1. outer_position unsupported (Wayland). Clear colour verified by --capture readback of the presented image: (63,85,111) == sRGB(0.05,0.09,0.16), 1 unique colour. On-display LOOK + Esc: pending human (session locked by swaylock). |
 | 2 | T2: Off-axis projection + invariant tests | `examples/window/src/offaxis.rs` | done | 6 tests pass (5 planned + eye-z clamp): symmetric centred frustum; eye +X → |l|>|r|; 4 screen corners → NDC ±1 and (0.03,−0.07,0) fixed for 3 eyes (1e-4); behind-glass follows eye, pop-out opposes; near→0, far→1. Mutation (flip eye.x sign in extents) → 3 fail. Module lives in a lib target (src/lib.rs) so it is not dead code before T4. |
 | 3 | T3: Procedural meshes + scene | `examples/window/src/{mesh,scene}.rs` | done | 6 mesh/scene tests: unit normals + valid indices (5 generators); per-triangle winding == vertex normals (caught 4 orientation bugs, see pitfalls.md); room front edges == screen rect, depth 0.5; rounded box within half extents; scene objects inside room or ≤ +0.12 m in front, some pop out, some deep; animation moves ≥3 instances, normal matrices finite. |
-| 4 | T4: Lighting pipeline | `examples/window/src/render.rs`, `shaders/` | pending | |
+| 4 | T4: Lighting pipeline | `examples/window/src/render.rs`, `shaders/` | done | Renders on Apple M2 / Honeykrisp: lit room, PCF shadows under/behind objects, 5 cm wall/floor grid, pop-outs in front. LOOKed at --capture readback (captures/window_2026-12-17_lit.png + 1:1 crop): no acne, no peter-panning, smooth MSAA edges. v1 gold read olive → added env reflection, knot 0.034→0.027 (v2). --no-shadows / --msaa 1 variants render correctly. On-display LOOK pending human (locked). |
 | 5 | T5: Eye source, prediction, mouse, HUD | `examples/window/src/input.rs` | pending | |
 | 6 | T6: Screen config + cm grid check | `examples/window/src/config.rs`, `glass.example.toml` | pending | |
 | 7 | T7: Frame-time measurements | tracker Evidence | pending | |
@@ -47,6 +47,8 @@ the last three always carry a reason in the row's Notes cell.
 - **Scope drift (no re-scope):** T1 said `members += examples/*`; the workspace uses an explicit list since Plan 01 (a glob matching nothing is a hard error), so `"examples/window"` was added explicitly.
 - **T1: session locked during the run (swaylock -c 220033 — grim returns (34,0,51) everywhere).** On Wayland winit only delivers RedrawRequested on frame callbacks, and a surface under the lock gets none, so exactly 1 frame renders. Added `--capture <ppm>` / `--capture-at` (copy of the presented swapchain image, COPY_SRC) so render output can still be LOOKed at; on-display checks (fullscreen, Esc, F toggle) are collected for the human.
 - T1: wgpu 31 API drift vs older examples — `queue.present(frame)` (not `frame.present()`), `RequestAdapterOptions.apply_limit_buckets`, `get_mapped_range` returns Result, no `TextureFormat::is_srgb` (use `remove_srgb_suffix() != f`), `PipelineLayoutDescriptor.bind_group_layouts: &[Option<&BGL>]` + `immediate_size`, `multiview_mask`. Fullscreen surface on labwc is **2559x1599** (panel 2560x1600) — matters for T6 px→mm.
+- **Key Fact correction (T4):** glam 0.34 *does* ship an off-axis frustum — `glam::camera::rh::proj::directx::frustum` (z ∈ [0,1], Y up = wgpu). The 2026-12-16 grep only looked for `Mat4::frustum_rh` (removed in 0.34; camera fns moved to `glam::camera::{rh,lh}::{proj::{opengl,vulkan,directx},view}`). Kept our hand-written matrix; new test `frustum_matches_glam_directx` proves they are equal.
+- T4 design notes: the room shell is excluded from the shadow pass (it encloses the light; its ceiling would shade everything); shadow bind group is a separate group so the map is never bound while it is the depth attachment; wgpu 31 `TextureDescriptor` needs `texture_binding_view_dimension` (None = infer).
 
 ## Follow-ups
 
