@@ -153,10 +153,196 @@ fn clear(pkt: &mut Packet) {
     pkt.confidence = 0.0;
 }
 
+/// The per-frame hot path shared by every frame source (camera, replay): track → packet →
+/// publish, plus the stage rings and the 5 s log windows. Allocation-free per frame.
+#[derive(Debug)]
+pub struct FrameLoop<'a> {
+    tracking: Option<Tracking<'a>>,
+    // Stage rings: capture timestamp → DQBUF return, DQBUF return → packet built,
+    // publish() call, and the end-to-end publish − capture.
+    dq: StageRing,
+    build: StageRing,
+    send: StageRing,
+    total: StageRing,
+    // Tracking stages (only filled when tracking).
+    warp: StageRing,
+    det: StageRing,
+    lm: StageRing,
+    solve: StageRing,
+    filt: StageRing,
+    scratch: Vec<u64>,
+    pkt: Packet,
+    fps: FpsEma,
+    seq: u64,
+    win_start: u64,
+    win_frames: u64,
+    win_drained: u64,
+    win_gaps: u64,
+    win_faces: u64,
+    last_seq: Option<u32>,
+}
+
+impl<'a> FrameLoop<'a> {
+    pub fn new(tracking: Option<Tracking<'a>>) -> Self {
+        Self {
+            tracking,
+            dq: StageRing::new(RING),
+            build: StageRing::new(RING),
+            send: StageRing::new(RING),
+            total: StageRing::new(RING),
+            warp: StageRing::new(RING),
+            det: StageRing::new(RING),
+            lm: StageRing::new(RING),
+            solve: StageRing::new(RING),
+            filt: StageRing::new(RING),
+            scratch: Vec::with_capacity(RING),
+            pkt: Packet::new_empty(),
+            fps: FpsEma::default(),
+            seq: 0,
+            win_start: now_ns(),
+            win_frames: 0,
+            win_drained: 0,
+            win_gaps: 0,
+            win_faces: 0,
+            last_seq: None,
+        }
+    }
+
+    pub fn is_tracking(&self) -> bool {
+        self.tracking.is_some()
+    }
+
+    /// One frame: `frame` is the image to track (`None` = no tracking: `flags = 0`), `t_cap` its
+    /// capture time and `t_dq` when it was handed over (both `CLOCK_MONOTONIC` ns), `drv_seq` the
+    /// source's frame sequence number (gaps are counted) and `drained` how many older frames were
+    /// skipped to reach it.
+    pub fn handle(
+        &mut self,
+        server: &mut Server,
+        frame: Option<&Nv12<'_>>,
+        t_cap: u64,
+        t_dq: u64,
+        drv_seq: u32,
+        drained: u32,
+    ) -> Result<()> {
+        match (self.tracking.as_mut(), frame) {
+            (Some((pipe, screen_cal)), Some(frame)) => {
+                match pipe.process(frame, t_cap as f64 * 1e-9)? {
+                    Some(s) => {
+                        fill(&mut self.pkt, &s, *screen_cal);
+                        self.win_faces += 1;
+                    }
+                    None => clear(&mut self.pkt),
+                }
+                let tm = pipe.times;
+                if tm.step.detected {
+                    self.det.push(tm.step.detect_ns);
+                }
+                if tm.step.landmarks_ns > 0 {
+                    self.warp.push(tm.step.warp_ns);
+                    self.lm.push(tm.step.landmarks_ns);
+                }
+                if tm.solve_ns > 0 {
+                    self.solve.push(tm.solve_ns);
+                }
+                if tm.filter_ns > 0 {
+                    self.filt.push(tm.filter_ns);
+                }
+            }
+            (Some(_), None) => bail!("tracking needs a frame to track"),
+            (None, _) => self.pkt.flags = 0,
+        }
+
+        self.fps.update(t_cap);
+        self.pkt.seq = self.seq;
+        self.pkt.t_capture_ns = t_cap;
+        self.pkt.cam_fps_milli = self.fps.milli();
+        let t_built = now_ns();
+        self.pkt.t_publish_ns = t_built;
+        server.publish(&self.pkt);
+        let t_sent = now_ns();
+
+        self.dq.push(t_dq.saturating_sub(t_cap));
+        self.build.push(t_built.saturating_sub(t_dq));
+        self.send.push(t_sent.saturating_sub(t_built));
+        self.total.push(t_built.saturating_sub(t_cap));
+        self.seq += 1;
+        self.win_frames += 1;
+        self.win_drained += drained as u64;
+        if let Some(p) = self.last_seq {
+            self.win_gaps += drv_seq.wrapping_sub(p).saturating_sub(1) as u64;
+        }
+        self.last_seq = Some(drv_seq);
+
+        let now = now_ns();
+        if now - self.win_start >= LOG_EVERY_NS {
+            self.log_window(server, now);
+        }
+        Ok(())
+    }
+
+    fn log_window(&mut self, server: &Server, now: u64) {
+        let scratch = &mut self.scratch;
+        let mut us = |r: &StageRing| {
+            r.summary(scratch).map_or((0.0, 0.0, 0.0), |(a, b, c)| {
+                (a as f64 / 1e3, b as f64 / 1e3, c as f64 / 1e3)
+            })
+        };
+        let (dq50, dq99, _) = us(&self.dq);
+        let (b50, b99, _) = us(&self.build);
+        let (s50, s99, _) = us(&self.send);
+        let (t50, t99, tmax) = us(&self.total);
+        let hz = self.win_frames as f64 / ((now - self.win_start) as f64 * 1e-9);
+        tracing::info!(
+            fps = format_args!("{hz:.2}"),
+            drv_gaps = self.win_gaps,
+            drained = self.win_drained,
+            clients = server.client_count(),
+            dropped_total = server.total_dropped(),
+            "stages us p50/p99: dqbuf {dq50:.0}/{dq99:.0} build {b50:.1}/{b99:.1} \
+             publish {s50:.1}/{s99:.1} | publish-capture {t50:.0}/{t99:.0} max {tmax:.0}"
+        );
+        if self.tracking.is_some() {
+            let det_runs = self.det.len();
+            let (w50, w99, _) = us(&self.warp);
+            let (d50, d99, _) = us(&self.det);
+            let (l50, l99, _) = us(&self.lm);
+            let (s50, s99, _) = us(&self.solve);
+            let (f50, f99, _) = us(&self.filt);
+            tracing::info!(
+                faces = self.win_faces,
+                frames = self.win_frames,
+                "track us p50/p99: warp {w50:.0}/{w99:.0} detect {d50:.0}/{d99:.0} ({det_runs}x) \
+                 landmarks {l50:.0}/{l99:.0} solve {s50:.1}/{s99:.1} filter {f50:.1}/{f99:.1}"
+            );
+        }
+        for r in [
+            &mut self.dq,
+            &mut self.build,
+            &mut self.send,
+            &mut self.total,
+            &mut self.warp,
+            &mut self.det,
+            &mut self.lm,
+            &mut self.solve,
+            &mut self.filt,
+        ] {
+            r.clear();
+        }
+        self.win_start = now;
+        (
+            self.win_frames,
+            self.win_drained,
+            self.win_gaps,
+            self.win_faces,
+        ) = (0, 0, 0, 0);
+    }
+}
+
 pub fn run(
     server: &mut Server,
     opts: &CameraOpts<'_>,
-    mut tracking: Option<Tracking<'_>>,
+    tracking: Option<Tracking<'_>>,
     stop: &AtomicBool,
 ) -> Result<()> {
     let mut cap = Capture::open(opts.path, &opts.mode, opts.buffers)
@@ -169,28 +355,7 @@ pub fn run(
     )?;
     tracing::info!(mode = %neg.mode, stride = neg.stride, exposure = ?exp, "camera source");
 
-    // Stage rings: driver timestamp → DQBUF return, DQBUF return → packet built,
-    // publish() call, and the end-to-end publish − capture.
-    let mut dq = StageRing::new(RING);
-    let mut build = StageRing::new(RING);
-    let mut send = StageRing::new(RING);
-    let mut total = StageRing::new(RING);
-    // Tracking stages (only filled when tracking).
-    let mut warp = StageRing::new(RING);
-    let mut det = StageRing::new(RING);
-    let mut lm = StageRing::new(RING);
-    let mut solve = StageRing::new(RING);
-    let mut filt = StageRing::new(RING);
-    let mut win_faces = 0u64;
-    let mut scratch: Vec<u64> = Vec::with_capacity(RING);
-
-    let mut pkt = Packet::new_empty();
-    let mut fps = FpsEma::default();
-    let mut seq: u64 = 0;
-    let (mut win_start, mut win_frames, mut win_drained, mut win_gaps) =
-        (now_ns(), 0u64, 0u64, 0u64);
-    let mut last_seq: Option<u32> = None;
-
+    let mut fl = FrameLoop::new(tracking);
     while !stop.load(Ordering::Relaxed) {
         let f = match cap.next_newest(Duration::from_millis(100)) {
             Ok(f) => f,
@@ -203,107 +368,27 @@ pub fn run(
             }
             Err(e) => return Err(e).context("capturing a frame"),
         };
-        let (t_cap, t_dq, drv_seq, drained) = (f.t_ns, f.t_dqbuf_ns, f.sequence, f.drained);
-        match tracking.as_mut() {
-            None => pkt.flags = 0,
-            Some((pipe, screen_cal)) => {
-                let uv =
-                    f.uv.context("tracking needs NV12 frames (no chroma plane)")?;
-                let frame = Nv12 {
-                    y: f.y,
-                    uv,
-                    width: f.width as usize,
-                    height: f.height as usize,
-                    stride: f.stride as usize,
-                };
-                match pipe.process(&frame, t_cap as f64 * 1e-9)? {
-                    Some(s) => {
-                        fill(&mut pkt, &s, *screen_cal);
-                        win_faces += 1;
-                    }
-                    None => clear(&mut pkt),
-                }
-                let tm = pipe.times;
-                if tm.step.detected {
-                    det.push(tm.step.detect_ns);
-                }
-                if tm.step.landmarks_ns > 0 {
-                    warp.push(tm.step.warp_ns);
-                    lm.push(tm.step.landmarks_ns);
-                }
-                if tm.solve_ns > 0 {
-                    solve.push(tm.solve_ns);
-                }
-                if tm.filter_ns > 0 {
-                    filt.push(tm.filter_ns);
-                }
-            }
-        }
-
-        fps.update(t_cap);
-        pkt.seq = seq;
-        pkt.t_capture_ns = t_cap;
-        pkt.cam_fps_milli = fps.milli();
-        let t_built = now_ns();
-        pkt.t_publish_ns = t_built;
-        server.publish(&pkt);
-        let t_sent = now_ns();
-
-        dq.push(t_dq.saturating_sub(t_cap));
-        build.push(t_built.saturating_sub(t_dq));
-        send.push(t_sent.saturating_sub(t_built));
-        total.push(t_built.saturating_sub(t_cap));
-        seq += 1;
-        win_frames += 1;
-        win_drained += drained as u64;
-        if let Some(p) = last_seq {
-            win_gaps += drv_seq.wrapping_sub(p).saturating_sub(1) as u64;
-        }
-        last_seq = Some(drv_seq);
-
-        let now = now_ns();
-        if now - win_start >= LOG_EVERY_NS {
-            let us = |r: &StageRing, s: &mut Vec<u64>| {
-                r.summary(s).map_or((0.0, 0.0, 0.0), |(a, b, c)| {
-                    (a as f64 / 1e3, b as f64 / 1e3, c as f64 / 1e3)
-                })
-            };
-            let (dq50, dq99, _) = us(&dq, &mut scratch);
-            let (b50, b99, _) = us(&build, &mut scratch);
-            let (s50, s99, _) = us(&send, &mut scratch);
-            let (t50, t99, tmax) = us(&total, &mut scratch);
-            let hz = win_frames as f64 / ((now - win_start) as f64 * 1e-9);
-            tracing::info!(
-                fps = format_args!("{hz:.2}"),
-                drv_gaps = win_gaps,
-                drained = win_drained,
-                clients = server.client_count(),
-                dropped_total = server.total_dropped(),
-                "stages us p50/p99: dqbuf {dq50:.0}/{dq99:.0} build {b50:.1}/{b99:.1} \
-                 publish {s50:.1}/{s99:.1} | publish-capture {t50:.0}/{t99:.0} max {tmax:.0}"
-            );
-            if tracking.is_some() {
-                let det_runs = det.len();
-                let (w50, w99, _) = us(&warp, &mut scratch);
-                let (d50, d99, _) = us(&det, &mut scratch);
-                let (l50, l99, _) = us(&lm, &mut scratch);
-                let (s50, s99, _) = us(&solve, &mut scratch);
-                let (f50, f99, _) = us(&filt, &mut scratch);
-                tracing::info!(
-                    faces = win_faces,
-                    frames = win_frames,
-                    "track us p50/p99: warp {w50:.0}/{w99:.0} detect {d50:.0}/{d99:.0} ({det_runs}x) \
-                     landmarks {l50:.0}/{l99:.0} solve {s50:.1}/{s99:.1} filter {f50:.1}/{f99:.1}"
-                );
-            }
-            for r in [
-                &mut dq, &mut build, &mut send, &mut total, &mut warp, &mut det, &mut lm,
-                &mut solve, &mut filt,
-            ] {
-                r.clear();
-            }
-            (win_start, win_frames, win_drained, win_gaps, win_faces) = (now, 0, 0, 0, 0);
-        }
+        let frame = if fl.is_tracking() {
+            let uv =
+                f.uv.context("tracking needs NV12 frames (no chroma plane)")?;
+            Some(Nv12 {
+                y: f.y,
+                uv,
+                width: f.width as usize,
+                height: f.height as usize,
+                stride: f.stride as usize,
+            })
+        } else {
+            None
+        };
+        fl.handle(
+            server,
+            frame.as_ref(),
+            f.t_ns,
+            f.t_dqbuf_ns,
+            f.sequence,
+            f.drained,
+        )?;
     }
     Ok(())
 }
