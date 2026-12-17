@@ -147,6 +147,19 @@ section**, which always stays last. Keep it dense.
 - Frames are **not mirrored** (Plan 04 T2 stills; confirmed by the user's live A/B, 2026-12-17 — an
   interim 'mirrored' conclusion that day was wrong and is withdrawn).
 
+## Tracked latency on the M2: ~9.3 ms p50 pinned, ~17.4 unpinned — the landmark model at schedutil clocks [LIVE 2026-12-17]
+
+- glassd tracking, 640x480 NV12 @ 29.3 fps, face in view, tuned `balanced` (schedutil), Plan 04 T9
+  (3 runs × 1000 packets per setting, `captures/t9_2026-12-17/`): `taskset -c 4-7 --threads 4`
+  capture→publish p50 9.1–9.4 / p99 9.6–9.9 ms; `--threads 2` 12.0 / 12.4; unpinned 17.4 / 18.7–19.3.
+- Stage p50 (pinned, 4 threads): warp 0.30 ms, landmarks 8.75–9.03, solve 12 µs, filter 0.1 µs; the
+  detector runs only on loss (0× per 5 s while tracked).
+- **Why landmarks are 9 ms live but 5.6 ms in a back-to-back benchmark:** schedutil lowers the
+  P-cluster (cpu4–7, one policy) to ~1704 MHz in the ~25 ms idle gaps between 30 fps frames; it sits
+  at 3204 MHz when busy. `examples/lm_timing --gap-ms 25` reproduces 8.6–8.9 ms. A frequency sampler
+  that is not pinned to an E-core keeps the cluster busy and hides the effect.
+- Rest jitter: frame-to-frame 0.02–0.13 mm (RMS/√2); 10 s SD 0.1–3.7 mm, dominated by body sway.
+
 ## Open Questions
 
 <!-- Things we believe but have not confirmed. Check here before trusting a related assumption;

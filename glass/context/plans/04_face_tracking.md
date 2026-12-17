@@ -433,6 +433,9 @@ grep -n "TODO" context/ort.md          # → no hit, or each remaining one names
    PReLU (69 layers) suspected. The landmark stage alone is now over G2's 5 ms p50 with this EP.
    Add to the levers: rewrite PReLU as `max(x,0) + a·min(x,0)` in the graph. T9 measures the loop
    and records the verdict; the fix is a follow-up plan, not this one.
+   **T9 (2026-12-17): ANSWERED — no.** Live, pinned, 4 threads, tuned `balanced`: p50 9.1–9.4 ms,
+   p99 9.6–9.9 ms; the landmark model is ≈ 9 ms because schedutil runs the P-cluster at ~1.7 GHz
+   between 30 fps frames (5.6 ms at 3.2 GHz). Follow-ups in the tracker.
 2. **Can the hot loop be allocation-free with `ort`?** `session.run` may allocate output tensors.
    *How we'll settle it*: T8's counting-allocator test; IoBinding with pre-bound outputs if needed.
    If it still allocates, record the per-frame count as a deviation (GOALS engineering goal).
@@ -471,7 +474,7 @@ grep -n "TODO" context/ort.md          # → no hit, or each remaining one names
 - [x] T6: synthetic round trip within 1 % depth / 1°; axis-flip mutation fails the tests
 - [x] T7: transform, filter and velocity tests pass; README *Configuration* updated
 - [x] T8: live — flags `FE` with a face, every `viewpoint` axis has the README sign, `glass-window` follows the head (looked at) — 2026-12-17: guided axis check, all six directions correct; loss/reacquire clean; 29.30 Hz, 0 gaps
-- [ ] T9: G2 latency and rest jitter recorded, 3 runs per setting, verdict written against the targets
+- [x] T9: G2 latency and rest jitter recorded, 3 runs per setting, verdict written against the targets — 2026-12-17: 9 runs; verdict G2 refuted (p50 9.1–9.4 ms), G3 jitter inconclusive (body sway)
 - [ ] T10: `ort.md` has no unresolved TODO; README documents fetch/run/config
 - [ ] All: the project gate (Rule A) passes on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read

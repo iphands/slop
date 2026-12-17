@@ -22,6 +22,10 @@ struct Args {
     /// Face ROI: cx,cy,size,angle (frame pixels / radians).
     #[arg(long, default_value = "325.3,268.8,223.3,-0.043")]
     roi: String,
+    /// Idle time between timed runs, ms. 0 = back to back; ~25 mimics glassd at 30 fps, where the
+    /// cores idle between frames and schedutil lowers their clock (Plan 04 T9).
+    #[arg(long, default_value_t = 0)]
+    gap_ms: u64,
 }
 
 fn main() -> Result<()> {
@@ -81,7 +85,7 @@ fn main() -> Result<()> {
         ("real crop, no face (wall)", wall),
         ("uniform noise 0..1", noise),
     ];
-    println!("threads {}", a.threads);
+    println!("threads {} gap {} ms", a.threads, a.gap_ms);
     for (label, input) in &inputs {
         m.input_mut().copy_from_slice(input);
         for _ in 0..20 {
@@ -89,6 +93,7 @@ fn main() -> Result<()> {
         }
         let mut us: Vec<f64> = (0..300)
             .map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(a.gap_ms));
                 let t = Instant::now();
                 m.run().map(|_| t.elapsed().as_secs_f64() * 1e6)
             })

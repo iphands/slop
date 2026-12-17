@@ -147,3 +147,22 @@ their log (`winit::platform_impl::linux::x11`) was the whole answer. Reproduce t
 ## Sources
 - glass: `examples/window/src/gpu.rs` (`acquire`, `after_present`); Plan 03 tracker Notes (T1 bug)
 
+# A back-to-back benchmark runs at full clock; the 30 fps loop does not
+
+## Problem
+[OBSERVED 2026-12-17] The landmark model timed 5.6 ms in `examples/lm_timing` (runs back to back) but
+8.7–9.0 ms inside glassd at 30 fps, pinned to the same cores. Under tuned `balanced` (schedutil) the
+P-cluster drops to ~1.7 GHz in the ~25 ms idle gaps between frames, and the next inference starts at
+that clock. The first attempt to show it misled: a frequency sampler left unpinned ran on the
+P-cluster itself, kept it busy, and read 3204 MHz with 5.5 ms timings.
+
+## How to avoid
+Benchmark at the real duty cycle (`lm_timing --gap-ms 25` ≈ 30 fps) as well as back to back, and
+record the tuned profile / governor with every number (`tuned-adm active`). Sample
+`/sys/devices/system/cpu/cpuN/cpufreq/scaling_cur_freq` from a process pinned to a *different*
+cluster (`taskset -c 0`), or the observer changes the result. Fixes belong to the latency budget
+(uclamp.min / pinning), not to the benchmark.
+
+## Sources
+- glass: `crates/glass-track/examples/lm_timing.rs` (`--gap-ms`); Plan 04 T9 tracker Evidence
+
