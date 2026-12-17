@@ -263,7 +263,7 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 
 - [x] T1: a 60-frame recording is 27 648 064 B, decodes, with 0 gaps / 0 drained; rec tests pass
 - [x] T2: `glassd --no-track` on the camera: `check: ok`, ~29 Hz, same log format; glassd tests pass
-- [ ] T3: replay at 30/60/120 fps: rate within 1 %, `check: ok`, 0 seq gaps, `FE--` packets
+- [x] T3: replay at 30/60/120 fps: rate within 1 %, `check: ok`, 0 seq gaps, `FE--` packets
 - [ ] T4: both clips recorded with 0 gaps/drained; sha256 + frame counts in Evidence
 - [ ] T5: replay vs live landmark and capture→publish p50s recorded (3 replay runs, spread)
 - [ ] T6: gate step 6 runs end to end with no human; README + distilled updated and re-read

@@ -1,7 +1,8 @@
 //! glassd — the glass tracking daemon.
 //!
 //! Sources: a camera (`--device`, default `auto`), tracked by `glass-track` unless `--no-track`,
-//! or the synthetic head path (`--fake`). Whatever the source, the shape is the same: one hot
+//! a recorded clip tracked at a chosen rate (`--replay`, Plan 08), or the synthetic head path
+//! (`--fake`). Whatever the source, the shape is the same: one hot
 //! loop that builds a packet, stamps `t_publish_ns` and hands it to the non-blocking fan-out
 //! [`Server`].
 
@@ -21,6 +22,7 @@ use rustix::time::{ClockId, Timespec, clock_gettime};
 
 mod camera;
 mod fake;
+mod replay;
 
 /// The build this binary came from: `<short-sha>[-dirty]`.
 const GIT_SHA: &str = env!("GLASS_GIT_SHA");
@@ -75,6 +77,16 @@ struct Args {
     /// Config file (default: ./glass.toml, then $XDG_CONFIG_HOME/glass/glass.toml).
     #[arg(long)]
     config: Option<PathBuf>,
+    /// Track a recorded `.glassrec` clip (`glass-probe --record`) instead of the camera, looping
+    /// forward and back. Loaded into RAM first; no camera is opened.
+    #[arg(long, conflicts_with_all = ["fake", "device", "mode", "exposure", "no_track", "buffers"])]
+    replay: Option<PathBuf>,
+    /// Frames per second to replay at.
+    #[arg(long, default_value_t = 30.0, requires = "replay")]
+    replay_fps: f64,
+    /// Replay only the first N frames of the clip.
+    #[arg(long, requires = "replay")]
+    replay_frames: Option<u64>,
 }
 
 fn now_ns() -> u64 {
@@ -164,8 +176,29 @@ fn main() -> Result<()> {
     if args.fake && !(args.rate.is_finite() && args.rate > 0.0 && args.rate <= 10_000.0) {
         bail!("--rate must be in (0, 10000]");
     }
+    if !(args.replay_fps.is_finite() && args.replay_fps > 0.0 && args.replay_fps <= 1000.0) {
+        bail!("--replay-fps must be in (0, 1000]");
+    }
+    // Load a replay clip before binding, so a bad file fails without touching the socket.
+    let clip = match &args.replay {
+        Some(p) => {
+            let c = glass_capture::Clip::load(p, args.replay_frames)
+                .with_context(|| format!("loading clip {}", p.display()))?;
+            tracing::info!(
+                "replay {} @ {} fps, {} frames {}x{} ({:.0} MB in RAM)",
+                p.display(),
+                args.replay_fps,
+                c.len(),
+                c.header.width,
+                c.header.height,
+                c.bytes() as f64 / 1e6
+            );
+            Some(c)
+        }
+        None => None,
+    };
     // Resolve the camera before binding, so a missing camera fails without touching the socket.
-    let cam = if args.fake {
+    let cam = if args.fake || clip.is_some() {
         None
     } else {
         let dev = match args.device.as_deref() {
@@ -190,12 +223,19 @@ fn main() -> Result<()> {
         Some((dev, mode))
     };
     // Load the models before binding too: a missing model fails fast, naming the fetch script.
-    let tracking = match &cam {
-        Some((_, mode)) if !args.no_track => {
+    let track_size = match (&cam, &clip) {
+        (Some((_, mode)), _) if !args.no_track => {
             anyhow::ensure!(
                 &mode.fourcc == b"NV12",
                 "tracking needs an NV12 mode, got {mode} (pass --mode WxH@fps:NV12, or --no-track)"
             );
+            Some((mode.width as usize, mode.height as usize))
+        }
+        (_, Some(c)) => Some((c.header.width as usize, c.header.height as usize)),
+        _ => None,
+    };
+    let tracking = match track_size {
+        Some((width, height)) => {
             let (mut cfg, from) = TrackConfig::load(args.config.as_deref())?;
             // Unmirrored unless told otherwise: the apple-isp feed is the camera's own view (Plan 04
             // T2; confirmed by the user's live A/B, 2026-12-17).
@@ -214,17 +254,11 @@ fn main() -> Result<()> {
                 intra_threads: args.threads.max(1),
                 spinning: true,
             };
-            let p = Pipeline::load(
-                &args.models,
-                opts,
-                &cfg,
-                mode.width as usize,
-                mode.height as usize,
-            )?;
+            let p = Pipeline::load(&args.models, opts, &cfg, width, height)?;
             tracing::info!(models = %args.models.display(), threads = opts.intra_threads, "tracking models loaded");
             Some((p, cfg))
         }
-        _ => None,
+        None => None,
     };
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -243,13 +277,23 @@ fn main() -> Result<()> {
         }
     }
     let mut tracking = tracking;
-    let result = match &cam {
-        None => {
+    let result = match (&cam, &clip) {
+        (_, Some(clip)) => replay::run(
+            &mut server,
+            clip,
+            args.replay_fps,
+            tracking
+                .as_mut()
+                .map(|(p, c)| (p, c.mount_configured))
+                .context("replay needs the tracker")?,
+            &stop,
+        ),
+        (None, None) => {
             tracing::info!(rate_hz = args.rate, "publishing synthetic head path");
             run_fake(&mut server, args.rate, &stop);
             Ok(())
         }
-        Some((dev, mode)) => camera::run(
+        (Some((dev, mode)), None) => camera::run(
             &mut server,
             &camera::CameraOpts {
                 path: dev,

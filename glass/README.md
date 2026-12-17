@@ -491,6 +491,24 @@ target/release/glass-cat                      # FE-- = face + eyes; ---- = no fa
 cargo run --release -p glass-track --example lm_timing -- <frame.nv12> --gap-ms 25   # landmark timing at a 30 fps duty cycle
 ```
 
+Recorded clips (Plan 08): track a recording instead of a live face, so latency and tracking checks
+need nobody at the camera.
+
+```bash
+target/release/glass-probe --record captures/rec_<date>_still_90s.glassrec --frames 2700 --prompts still
+target/release/glass-probe --record captures/rec_<date>_moves_60s.glassrec --frames 1800 --prompts moves  # + .cues
+target/release/glassd --replay captures/rec_<date>_still_90s.glassrec --replay-fps 30   # or 60, 120
+target/release/glassd --replay <clip> --replay-frames 300                              # first 300 frames only
+```
+
+`.glassrec` = a 64-byte header (`GLASSREC`, v1, NV12, width, height, fps, frame count) + packed NV12
+frames (`crates/glass-capture/src/rec.rs`). glassd loads the whole clip into RAM, then plays it
+forward and back (no pose jump at the seam) on absolute-deadline ticks, through the same per-frame
+path as the camera. `t_capture_ns` is each frame's due time, so `glass-cat --stats` measures due →
+publish, and the `dqbuf` stage in the log is the wake-up lag. On an overrun it skips to the newest
+due frame (`drained`), like the camera. Replay leaves out sensor readout, the ISP, driver delivery
+and the camera's timing jitter. Clips are of a real face: they stay in the gitignored `captures/`.
+
 The first build of `glass-track` downloads a prebuilt ONNX Runtime (CPU, statically linked) into
 `~/.cache/ort.pyke.io`, so it needs network once.
 
