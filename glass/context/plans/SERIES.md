@@ -1,0 +1,89 @@
+<!-- hands-plan:v1 2026-12-16 -->
+# glass — Plan Series
+
+Dependency chain and status of every plan. **Read this before creating a plan. Update it whenever
+a plan is added, starts, completes, or is abandoned** — in the same commit as that change.
+
+Plan status: `pending` | `in-progress` | `blocked` | `done` | `abandoned`.
+Plans further out are intentionally light: an untouched pending plan is a **hypothesis, not a
+contract** — re-read and revise it before starting (RULES.md Rule C).
+
+**Next free plan number: `01`.** <!-- hp:next-free -->
+
+> **North star (user directive, 2026-12-16):** With an ordinary webcam, a person moving their head in front of the screen sees a 3D scene through it as if through a window — tracked in 6DoF (head + eyes), streamed over a local Unix socket with capture→publish p99 < 8 ms (M2) / < 5 ms (x86 + NVIDIA), consumed by an example wgpu scene first and other 3D programs (an N64 emulator, injected renderers) later. See `GOALS.md`. <!-- hp:north-star -->
+>
+> **Ordering principle:** Unblock clients first (protocol + `glassd --fake`), then capture, then tracking, then the example scene; measure before optimizing.
+
+## Currently Active <!-- hp:active -->
+
+<!-- One line per in-progress plan, in the order they should be worked:
+     - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
+     When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
+
+None yet — start with `/hands-plan new <first piece of work>`.
+
+## Plans <!-- hp:plans -->
+
+Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
+
+| Plan | Title | Depends on | Status | Notes |
+|------|-------|-----------|--------|-------|
+
+<!-- Add these sections when they earn their place:
+
+## Dependency Chain
+```text
+01_foundation
+    ├── 02_feature_a
+    │     └── 04_feature_c
+    └── 03_feature_b
+```
+
+## Milestones
+- After **01**: <an observable capability, phrased so it can be checked>.
+
+## Execution Order
+1. <which plans, in what order, and what may run in parallel>
+
+## Backlog Rationale
+- **NN — Title.** Why it exists and what it is blocked on, so whoever picks it up starts with context.
+-->
+
+## Backlog Rationale
+
+From the approved design (2026-12-16; README *Roadmap*). These are not numbered yet; each becomes
+a plan via `/hands-plan new` and takes the next free number then.
+- **Workspace + protocol + IPC.** `glass-proto` packet v1, `glassd --fake`, `glass-cat`,
+  `glass-client`, `include/glass.h` + C example. Comes first: it makes gate steps 1–5 real and lets
+  client work proceed without a camera.
+- **Capture.** `glass-capture` + `glass-probe`: fastest mode at ≥ 320x240, S_PARM min interval,
+  exposure lock, drain-to-newest. Measure what `apple-isp` actually delivers.
+- **Tracking.** Fetch models, ort backend (XNNPACK arm64; `cuda`/`tensorrt` x86), detect → ROI →
+  478 landmarks → EPnP+LM → eyes → One Euro → publish; per-stage timings.
+- **Example client.** `examples/window`: box room, Kooima projection from `viewpoint`, recenter key,
+  latency HUD.
+- **Calibration.** `glass.toml` screen geometry, FOV-default intrinsics, IPD depth sanity check.
+- **Later (roadmap only):** shm seqlock transport, N64 emulator hook, LD_PRELOAD / OpenXR-layer
+  injection, stereo output, multi-camera.
+
+## Abandoned / Superseded <!-- hp:abandoned -->
+
+| Plan | Reason | Superseded by | Date |
+|------|--------|---------------|------|
+
+*(Record the reason. A plan dropped without one gets re-attempted six months later by someone who
+doesn't know it failed.)*
+
+## Standing Constraints <!-- hp:constraints -->
+
+- **Dev box is an M2 Air (aarch64, Asahi, 8 cores).** x86_64 and the NVIDIA EPs (`cuda`, `tensorrt`) cannot be built or measured here; tasks that need them are `blocked` until run on the x86 + NVIDIA box.
+- **Camera on the dev box:** `/dev/video1` = `apple-isp`, NV12 only, smallest mode 640x480 (`ffmpeg -f v4l2 -list_formats all`, 2026-12-16). `/dev/video0` is not a capture device.
+- **`v4l2-ctl` is not installed**; use `ffmpeg -f v4l2 -list_formats all -i /dev/videoN` or `glass-probe`. Never install tools unasked.
+- **No system `onnxruntime` package** on the dev box (2026-12-16); ort binaries must come from the `ort` crate's download or a manual install — settle in the tracking plan.
+- **Model weights are never committed** (`tools/fetch_models.sh` + sha256 pins).
+
+---
+
+Completed plans move to `completed/`, abandoned ones to `abandoned/` (RULES.md Rule C). When this
+file passes ~30 KB, move the narrative of fully closed series to `completed/SERIES_ARCHIVE.md` and
+leave one summary row per series here.
