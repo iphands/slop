@@ -58,8 +58,15 @@ Build in its own statement, then start the daemon: `cargo build -q --release -p 
 target/release/glassd --fake & GP=$!; sleep 0.5; …; kill $GP`. Keep `$!` and kill exactly that
 pid (never `pkill` broadly). Gate step 5 commands in RULES follow this shape.
 
+[OBSERVED 2026-12-17, again] It also swallows **assignments and exports** earlier in the chain:
+`S=/x && export GLASS_SOCKET=$S/s && glassd --replay … & G=$!` runs all of it in a background
+subshell, so `$S` is empty in the main shell (`/t6_out.txt: Permission denied`), and `$!` is the
+subshell, so `kill $G` leaves glassd running. Put assignments, `export` and the backgrounded
+daemon in **separate statements**, and check `pgrep -a glassd` afterwards.
+
 ## Sources
 - glass: `context/plans/completed/01_workspace_protocol_ipc.md` (T7 Verify), Plan 01 T8 live check
+- glass: Plan 08 T6 (first end-to-end sign check; glassd stopped by pid, re-run)
 
 # Procedural mesh winding: "u × v = normal" assumed, grid emitted "v × u"
 
@@ -248,4 +255,24 @@ the person in chat what each step asks of them, in plain words, so the speech is
 
 ## Sources
 - glass: Plan 08 T4 (`captures/p08_t4_2026-12-17/session.sh`)
+
+---
+
+# `glass-cat … | head -1` panics glass-cat: Rust ignores SIGPIPE, so print! hits EPIPE
+
+## Problem
+[OBSERVED 2026-12-17] In a gate step 5 run, `glass-cat --count 120 --check --stats --quiet | head -1`
+printed `check: ok`, then glass-cat aborted with `failed printing to stdout: Broken pipe (os error
+32)` and a core dump. `head` exits after one line; Rust programs ignore SIGPIPE, so the next
+`println!` gets EPIPE and panics (`panic = "abort"` in release → core dump). Whether it fires depends
+on timing (earlier `| head -2` runs looked clean), so it reads as a flaky glass-cat bug.
+
+## How to avoid
+Never truncate a Rust tool's stdout with `head` in the gate. Let it finish and filter afterwards:
+redirect to a file (`> out.txt`), then `grep`/`head` the file, or pipe to `grep` (which reads to
+EOF), and check the tool's own exit code (`echo "cat exit $?"`). A panic after the line you wanted
+still means that run's exit status is not trustworthy.
+
+## Sources
+- glass: Plan 08 close, gate step 5 on HEAD a7982dc (re-run without `head`: exit 0)
 

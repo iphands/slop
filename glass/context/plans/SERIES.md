@@ -20,8 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 05** — Inference performance on the M2 (meet G2): in progress, 3/10 tasks done; T4 **blocked on Plan 08** (replay source). Wave 2's T5 and T7 do not need it.
-- **Plan 08** — Recorded-frame replay source: all 6 tasks done; next `/hands-plan close 08`.
+- **Plan 05** — Inference performance on the M2 (meet G2): in progress, 3/10 tasks done; next T4 (measurement on replay; ask the user before running, `balanced` first).
 
 ## Plans <!-- hp:plans -->
 
@@ -36,7 +35,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 05 | Inference performance on the M2 (meet G2) | 04, 08 | in-progress | Wave 1: uclamp.min (probe: 9.1 → 5.6 ms, unprivileged) + P-core placement; Wave 2: per-op profile, XNNPACK source build, tract, model rewrites. |
 | 06 | Calibration: intrinsics, face scale, accuracy, static-target jitter | 04 | pending | FOV/intrinsics, face scale, depth/lateral accuracy, G3 static-target jitter (Plan 04 Follow-ups). Baseline: 2026-12-17 tape check in distilled.md (range ±6.5 %, angle ≤ 3°). |
 | 07 | Debug world view: dummy user + laptop, view switching and PiP in glass-window | 03, 04 | done | Done 2026-12-17: world view (dummy, laptop with live view, frustum, webcam cone) + PiP via 1/2/P/Tab; user-confirmed live; real path unchanged, world/pip +0.05 ms, 60 Hz. |
-| 08 | Recorded-frame replay source: tracking tests without a human at the camera | 02, 04 | in-progress | `glass-probe --record` (still 90 s + prompted moves clips), `glassd --replay --replay-fps N` (ping-pong, drain on overrun), replay-vs-live parity, replay gate step 6. |
+| 08 | Recorded-frame replay source: tracking tests without a human at the camera | 02, 04 | done | Done 2026-12-17: `glass-probe --record` clips (still 90 s, moves 60 s), `glassd --replay --replay-fps N`; replay p50 within 0.15 ms of live; gate step 6 human-free. |
 
 ## Dependency Chain
 ```text
@@ -48,7 +47,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
     └── 03_window_demo_scene
           └── 07_world_debug_view   (also needs 04)
 
-02 + 04 ── 08_replay_source   (pending; Plan 05 T4/T9 run on its replay)
+02 + 04 ── 08_replay_source   (done; Plan 05 T4/T9 run on its replay)
 ```
 
 ## Milestones
@@ -57,6 +56,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 - After **03** (MVP): the demo scene reads as a window, driven by `--fake` or the mouse.
 - After **04**: `glassd` publishes `FACE|EYES` packets from the real camera; `glass-window` follows a real head; G2 latency measured on the M2.
 - After **07**: `glass-window --view world|pip` shows a dummy user + laptop matching the real head's motion on every axis; keys 1/2/P/Tab switch views live.
+- After **08**: `glassd --replay <clip> --replay-fps 30|60|120` tracks a recorded face with no one at the camera; `tools/replay_signs.py` checks every axis sign.
 
 ## Execution Order
 1. Plan 01 first (everything depends on it).

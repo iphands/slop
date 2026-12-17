@@ -4,7 +4,7 @@
 
 - Status: 100% complete (6/6 tasks)
 - Start date: 2026-12-17
-- Plan: `context/plans/08_replay_source.md`
+- Plan: `context/plans/completed/08_replay_source.md`
 - Evidence: `captures/rec_*` (clips) and `captures/p08_*` (gitignored) + the Evidence table below.
   M2 Air, Asahi aarch64, tuned `balanced`, on AC unless a row says otherwise.
 
@@ -64,6 +64,12 @@ the last three always carry a reason in the row's Notes cell.
 - **T5, intermittent slow mode (a Plan 05 problem, not a replay artifact):** in whole 5 s windows, the landmark model takes ~12.4 ms instead of 5.7 ms (about 2.2×), with nothing changing in the input. It happened live (the first window) and in replay (1, 3 and 2 of 7 windows, mid-run too), unpinned with uclamp 1024. So it is neither a startup-only effect nor caused by replay. It is very likely the same thing as Plan 05 T2's one 12.7 ms run. Candidates: the landmark threads placed on E-cores for seconds at a time (Plan 05 T3's question), or a P-cluster clock drop. Replay now reproduces it without a human; handed to Plan 05 (Follow-ups).
 
 - **T1, additions beyond the plan text:** a 60-frame (~2 s) warm-up is streamed but not recorded, so auto-exposure settles before frame 0. In record mode, glass-probe exits 0 when the clip is continuous even if G1 fails: apple-isp's 29.28 fps fails G1 by design (Plan 02), and that must not mark a good clip bad.
+
+## Closed 2026-12-17
+
+Gate 1–5 green on a7982dc. Harvested: `distilled.md` (replay/parity/slow mode), `pitfalls.md`
+(prompting a person; the `&& … &` entry amended; `| head` on glass-cat), `patterns.md` (replay
+through the live hot path). The slop-level copy of the prompting pitfall was declined by the user.
 
 ## Follow-ups
 

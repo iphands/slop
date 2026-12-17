@@ -22,3 +22,21 @@ Short, reusable patterns with where they are used. Provenance tags per `context/
   bright — no transparency sorting needed.
 - Used in: glass-window world view (frustum continuing behind the laptop lid into the virtual room),
   `examples/window/src/render_world.rs`, `shaders/lines.wgsl`, Plan 07 T6.
+
+## Replay a recorded sensor stream through the live hot path [REPO][LIVE 2026-12-17]
+
+- Record raw frames once (`.glassrec`: fixed header + packed frames; the recorder refuses a clip
+  with any seq gap or drained frame). Replay through the **same per-frame code** as the live source
+  (one `FrameLoop::handle(frame, t_cap, t_dq, seq, drained)`), so numbers measure the real loop.
+- Load the clip fully into RAM before the loop, so disk I/O never lands in the timed path.
+- Tick on **absolute** deadlines (`clock_nanosleep` ABSTIME, `due = start + k × period` in f64):
+  no drift at fractional rates (29.29 fps). Stamp `t_capture = due`, so a late wake-up counts as
+  latency, as a late DQBUF does live.
+- **Ping-pong** the clip (0…n−1, n−2…1): no pose teleport at a loop seam for filters/ROI trackers.
+- On overrun, **drain to the newest due frame** and count the skipped ones, as `next_newest`
+  does for the camera. Never queue or burst to catch up.
+- Check parity against live once (Plan 08 T5: p50 within 0.15 ms), and write down what replay
+  leaves out (sensor, ISP, driver delivery).
+- Used in: `crates/glassd/src/replay.rs`, `crates/glass-capture/src/rec.rs`, `tools/glass-probe`
+  (`--record`), RULES gate step 6; Plan 08.
+

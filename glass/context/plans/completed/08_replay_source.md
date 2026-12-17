@@ -1,6 +1,6 @@
 # Plan 08 — Recorded-frame replay source: tracking tests without a human at the camera
 
-> **Status**: in-progress
+> **Status**: done
 > **Created**: 2026-12-17
 > **Depends on**: Plan 02, Plan 04
 > **Goal**: `glass-probe --record` writes a looping-safe NV12 clip once, and `glassd --replay <clip> --replay-fps N` tracks it through the same hot path as the camera, so latency and axis-sign checks run unattended.
@@ -251,14 +251,21 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
    RESOLVED (T5): at p50, yes. Capture→publish 6.11–6.20 ms (replay, 3 runs) vs 6.05 ms (live);
    landmarks 5.69–5.80 vs 5.69 ms. The tails are set by an intermittent slow mode present in both
    (tracker Notes).
-2. **Can glass-probe sustain 30 fps while writing 13.8 MB/s?** *Mitigation*: `BufWriter`, and the
-   recorder fails on any drained frame; if it does, write from a second thread with a frame queue.
+2. ~~**Can glass-probe sustain 30 fps while writing 13.8 MB/s?** *Mitigation*: `BufWriter`, and the
+   recorder fails on any drained frame; if it does, write from a second thread with a frame queue.~~
+   RESOLVED (T1, T4): `BufWriter` was enough. 0 drained / 0 gaps for 300 frames to the NVMe and for
+   the 2700- and 1800-frame clips.
 3. **Lighting and pose are frozen into the clip.** Tracking changes that matter under other
    conditions won't show up in replay. *Mitigation*: gate step 6 keeps a live sub-step for camera
    changes; re-record when the setup changes (the date is in the filename).
-4. **The clip is the user's face** and stays local: gitignored, never committed or uploaded.
+   *Deferred — standing caveat by design (close, 2026-12-17)*: the mitigation is in place (RULES gate
+   step 6 live sub-step; README says what replay leaves out).
+4. ~~**The clip is the user's face** and stays local: gitignored, never committed or uploaded.~~
+   RESOLVED (T4): clips live only in `captures/` (`glass/.gitignore:2`), and no commit adds one.
 5. **Ping-pong reverses motion**: velocity flips sign at the turnarounds, which is harmless for
    latency. The axis-sign check uses only the forward pass, keyed on `.cues`.
+   RESOLVED (T6): `tools/replay_signs.py` keeps forward-pass packets only (`seq mod (2n−2) < n`);
+   6/6 signs pass.
 
 ---
 
@@ -270,6 +277,6 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 - [x] T4: both clips recorded with 0 gaps/drained; sha256 + frame counts in Evidence
 - [x] T5: replay vs live landmark and capture→publish p50s recorded (3 replay runs, spread)
 - [x] T6: gate step 6 runs end to end with no human; README + distilled updated and re-read
-- [ ] All: the project gate (Rule A) passes on the final commit
-- [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
-- [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
+- [x] All: the project gate (Rule A) passes on the final commit
+- [x] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
+- [x] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
