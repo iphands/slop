@@ -83,8 +83,9 @@ section**, which always stays last. Keep it dense.
   crop 5.6–5.8; wall crop 4.7–4.8; noise 5.9–6.0. One thread: 7.1 vs 11.0 ms.
 - Ruled out: subnormals (FTZ on ORT's pool + FPCR.FZ on the caller, verified), warp gaps, the
   detector's idle pool. Suspected: a branchy PReLU kernel (69 PReLU ops).
-- Landmark indices (Face Landmarker v2 via PINTO 410): iris 468–472 = **person's right** eye (image
-  left in apple-isp's unmirrored view), 473–477 = person's left; 33/263 = outer eye corners, image
+- Landmark indices (Face Landmarker v2 via PINTO 410): iris 468–472 = the **image-left** eye — the
+  person's right in an unmirrored image, their **left** on apple-isp's mirrored feed (Plan 04 T8) —
+  473–477 the image-right one; 33/263 = outer eye corners, image
   left/right (Plan 04 T5 overlays, `captures/p4_lm/`).
 
 ## MediaPipe canonical face + stable basis; EPnP+LM head pose costs ~15 µs cold, ~4 µs warm [LIVE 2026-12-17][REPO]
@@ -115,6 +116,10 @@ section**, which always stays last. Keep it dense.
   derivative is an unbiased velocity (ramp within 2 %) — usable as `viewpoint_vel`.
 - Vector form: low-pass each axis but drive the cutoff from the speed norm → one alpha for all
   axes, which a quaternion slerp can share.
+- Mirrored feed: solve on the image as delivered, then (R, t) → (M·R·M_c, M·t) with M = diag(−1,1,1)
+  in camera and M_c = diag(−1,1,1) in face axes (an involution; valid because the face is symmetric),
+  swap the eyes, negate gaze yaw. Keep the as-seen pose for the warm start. Check orientation live:
+  a still with "raise your right hand" is only as good as which hand was raised.
 - Frames: OpenCV camera → "user's right = +X, up = +Y, toward user = +Z" for an **unmirrored**
   camera is `(−x, −y, z)` (180° about z). Head-local right-handed with nose forward must be
   +X right ear, +Y up, **+Z out of the back** (OpenGL camera); canonical face → head-local = 180° about y.

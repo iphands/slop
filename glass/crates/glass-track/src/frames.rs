@@ -4,8 +4,9 @@
 //! - **OpenCV camera** (solver, `pose.rs`): x image-right, y image-down, z forward into the scene.
 //! - **README camera**: +X the user's right, +Y up, +Z toward the user. apple-isp frames are the
 //!   camera's own (unmirrored) view (Plan 04 T2), so the user's right is image-left: README camera =
-//!   OpenCV camera turned 180° about z, i.e. `(−x, −y, z)`. A mirrored camera would need `(x, −y, −z)`
-//!   instead; none is supported yet.
+//!   OpenCV camera turned 180° about z, i.e. `(−x, −y, z)`. A camera that delivers **mirrored**
+//!   frames is handled before this step: [`unmirror_pose`] turns the pose solved on the mirrored
+//!   image into the real one, and the pipeline swaps and reflects the eyes the same way.
 //! - **Screen**: origin at the visible area's centre, +X right, +Y up, +Z toward the viewer. The
 //!   camera sits at [`Mount::offset`] in it, with its optical axis tipped by [`Mount::tilt`].
 //! - **Head-local**: +X the user's right ear, +Y up, +Z out of the **back** of the head (the nose
@@ -63,6 +64,24 @@ impl Mount {
         let m = self.rotation().matrix() * cam_from_cv * r_cv_from_canonical * canonical_from_head;
         UnitQuaternion::from_rotation_matrix(&Rotation3::from_matrix(&m))
     }
+}
+
+/// Reflection of the OpenCV camera frame across its x = 0 plane: what a horizontally mirrored
+/// image does to the world.
+pub fn mirror_point(p: &Vector3<f64>) -> Vector3<f64> {
+    Vector3::new(-p.x, p.y, p.z)
+}
+
+/// The real head pose from one solved on a mirrored image (and vice versa: an involution).
+///
+/// A mirrored image of the face at `(R, t)` looks like an unmirrored image of a face at
+/// `X' = M·X`, M = diag(−1, 1, 1). The face is left/right symmetric, so the landmark model labels
+/// the reflected face like a normal one: its point i sits where the real face's mirror-twin of i
+/// is, `p_twin(i) = M_c·p_i` with M_c = diag(−1, 1, 1) in canonical axes. Hence the solved pose is
+/// `(M·R·M_c, M·t)`, and applying the same map again recovers `(R, t)`.
+pub fn unmirror_pose(r: &Matrix3<f64>, t: &Vector3<f64>) -> (Matrix3<f64>, Vector3<f64>) {
+    let m = Matrix3::new(-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
+    (m * r * m, mirror_point(t))
 }
 
 /// OpenCV camera → README camera: `(−x, −y, z)`.
@@ -136,5 +155,29 @@ mod tests {
             right_ear.z > 0.0,
             "right ear swings toward the user: {right_ear:?}"
         );
+    }
+
+    #[test]
+    fn frames_unmirror_recovers_the_real_pose_from_a_mirrored_image() {
+        // A real face 8 cm toward image-right (OpenCV +x), turned 0.4 rad, at 0.6 m.
+        let facing = Matrix3::new(1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0);
+        let r = Rotation3::from_euler_angles(0.1, 0.4, -0.05).matrix() * facing;
+        let t = Vector3::new(0.08, -0.02, 0.6);
+        // Canonical points and their mirror twins (symmetric face).
+        let p = Vector3::new(0.03, 0.02, 0.04);
+        let twin = Vector3::new(-p.x, p.y, p.z);
+        // What the mirrored image shows at label p: the reflection of the real twin point.
+        let seen = mirror_point(&(r * twin + t));
+        // The solver finds a proper rotation explaining it; unmirror_pose maps it back.
+        let (rv, tv) = unmirror_pose(&r, &t);
+        assert!((rv.determinant() - 1.0).abs() < 1e-12);
+        assert!(
+            (rv * p + tv - seen).norm() < 1e-12,
+            "virtual pose explains the mirrored view"
+        );
+        let (rr, tr) = unmirror_pose(&rv, &tv);
+        assert!((rr - r).norm() < 1e-12 && (tr - t).norm() < 1e-12);
+        // The real face at image-right (OpenCV +x) appears at image-left in the mirrored view.
+        assert!(tv.x < 0.0);
     }
 }

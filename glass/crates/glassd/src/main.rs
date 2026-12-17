@@ -62,9 +62,20 @@ struct Args {
     /// Intra-op threads per model session.
     #[arg(long, default_value_t = 4)]
     threads: usize,
+    /// The camera delivers mirrored frames: true | false (overrides `[camera] mirrored`; default
+    /// per driver, see `mirrored_by_default`).
+    #[arg(long)]
+    mirrored: Option<bool>,
     /// Config file (default: ./glass.toml, then $XDG_CONFIG_HOME/glass/glass.toml).
     #[arg(long)]
     config: Option<PathBuf>,
+}
+
+/// Whether a driver's frames are mirrored when nothing says otherwise. apple-isp (the M-series
+/// FaceTime camera on Asahi): mirrored — the user saw left/right swapped with the unmirrored
+/// assumption (Plan 04 T8, 2026-12-17), against T2's reading of instructed poses.
+fn mirrored_by_default(driver: &str) -> bool {
+    driver == "apple-isp"
 }
 
 fn now_ns() -> u64 {
@@ -167,12 +178,23 @@ fn main() -> Result<()> {
     };
     // Load the models before binding too: a missing model fails fast, naming the fetch script.
     let tracking = match &cam {
-        Some((_, mode)) if !args.no_track => {
+        Some((dev, mode)) if !args.no_track => {
             anyhow::ensure!(
                 &mode.fourcc == b"NV12",
                 "tracking needs an NV12 mode, got {mode} (pass --mode WxH@fps:NV12, or --no-track)"
             );
-            let (cfg, from) = TrackConfig::load(args.config.as_deref())?;
+            let (mut cfg, from) = TrackConfig::load(args.config.as_deref())?;
+            let driver = glass_capture::list_devices()
+                .into_iter()
+                .find(|d| d.path == *dev)
+                .map(|d| d.driver)
+                .unwrap_or_default();
+            cfg.mirrored = Some(
+                args.mirrored
+                    .or(cfg.mirrored)
+                    .unwrap_or_else(|| mirrored_by_default(&driver)),
+            );
+            tracing::info!(driver, mirrored = cfg.mirrored, "camera orientation");
             tracing::info!(
                 config = %from.as_deref().map_or("defaults".into(), |p| p.display().to_string()),
                 hfov_deg = cfg.hfov_deg,

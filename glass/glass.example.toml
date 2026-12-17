@@ -22,6 +22,10 @@ hfov_deg = 70.0
 # offset_mm = [0.0, 96.7, 0.0]
 # Camera tilt about the screen X axis (degrees); positive tips the optical axis down.
 # tilt_deg = 0.0
+# The camera delivers horizontally mirrored frames. Default per driver: apple-isp (M-series
+# FaceTime camera) true, anything else false. If moving right makes the scene move the wrong way,
+# flip this (or try `glassd --mirrored false|true`).
+# mirrored = true
 
 # One Euro smoothing of the viewpoint and head pose (metres, seconds). Defaults shown.
 [filter]

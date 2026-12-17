@@ -165,8 +165,8 @@ All distances are **metres**, all angles are **radians**, all frames are **right
 
 **Camera frame** (raw, as solved):
 - origin at the camera's optical centre
-- +X to the right *as seen by the user* (image x negated: the apple-isp camera delivers its own,
-  unmirrored view)
+- +X to the right *as seen by the user* (glassd undoes the camera's own convention: an unmirrored
+  feed has the user's right on image-left; the apple-isp feed is mirrored — `[camera] mirrored`)
 - +Y up
 - +Z out of the camera, **toward the user**
 
@@ -329,6 +329,8 @@ hfov_deg = 70.0          # (implemented) used until a checkerboard calibration e
 offset_mm = [0.0, 96.7, 0.0]  # (implemented) optical centre rel. screen centre, screen frame;
                          # default (0, height_mm/2 + 6, 0); setting it marks packets SCREEN_CAL
 tilt_deg = 0.0           # (implemented) about screen X; positive tips the optical axis down
+mirrored = true          # (implemented) frames are horizontally mirrored; default per driver
+                         # (apple-isp: true, others: false); glassd --mirrored overrides
 
 [screen]
 width_mm = 290.3         # visible area (implemented). Check: glass-window --debug-grid + a ruler

@@ -14,7 +14,7 @@ use crate::config::TrackConfig;
 use crate::detect::Detector;
 use crate::eyes::{EyeModel, gaze_yaw_pitch};
 use crate::filter::Smoother;
-use crate::frames::Mount;
+use crate::frames::{Mount, mirror_point, unmirror_pose};
 use crate::landmarks::LandmarkModel;
 use crate::pose::{Intrinsics, Pose, PoseSolver};
 use crate::tracker::{StepTimes, Tracker};
@@ -67,6 +67,9 @@ pub struct Pipeline<D: Backend, L: Backend> {
     eyes: EyeModel,
     smoother: Smoother,
     mount: Mount,
+    /// The camera delivers mirrored frames (`[camera] mirrored`).
+    mirrored: bool,
+    /// The last solved pose as seen in the image (mirrored or not): the solver's warm start.
     prev: Option<Pose>,
     pub times: Times,
 }
@@ -117,6 +120,7 @@ impl<D: Backend, L: Backend> Pipeline<D, L> {
             eyes: EyeModel::new(canonical),
             smoother: Smoother::new(cfg.filter),
             mount: cfg.mount,
+            mirrored: cfg.mirrored.unwrap_or(false),
             prev: None,
             times: Times::default(),
         }
@@ -146,9 +150,18 @@ impl<D: Backend, L: Backend> Pipeline<D, L> {
         };
         let pose = sol.pose;
         self.prev = Some(pose);
-        let eyes = self.eyes.place(&pose, &self.solver.intrinsics(), ir, il);
+        let mut eyes = self.eyes.place(&pose, &self.solver.intrinsics(), ir, il);
         let eyes_valid = eyes.right.z > 0.0 && eyes.left.z > 0.0;
-        let gaze = gaze_yaw_pitch(&self.eyes, &pose, &eyes);
+        let mut gaze = gaze_yaw_pitch(&self.eyes, &pose, &eyes);
+        let mut pose = pose;
+        if self.mirrored {
+            // Everything above was solved on the mirrored view: reflect it back. The model's
+            // "right" eye of the reflected face is the user's left one.
+            let (r, t) = unmirror_pose(&pose.r, &pose.t);
+            pose = Pose { r, t };
+            (eyes.right, eyes.left) = (mirror_point(&eyes.left), mirror_point(&eyes.right));
+            gaze[0] = -gaze[0];
+        }
         let m = self.mount;
         let (eye_r, eye_l) = (
             m.point_to_screen(&eyes.right),

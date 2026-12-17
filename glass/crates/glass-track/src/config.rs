@@ -33,6 +33,7 @@ struct Camera {
     hfov_deg: Option<f64>,
     offset_mm: Option<[f64; 3]>,
     tilt_deg: Option<f64>,
+    mirrored: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -55,6 +56,9 @@ pub struct TrackConfig {
     /// `[camera] offset_mm` was given: the camera→screen transform is configured, not assumed
     /// (sets the packet's `SCREEN_CAL` flag).
     pub mount_configured: bool,
+    /// `[camera] mirrored`: the camera delivers horizontally mirrored frames. `None` = not set
+    /// (glassd decides per driver).
+    pub mirrored: Option<bool>,
     pub filter: OneEuroParams,
 }
 
@@ -64,6 +68,7 @@ impl Default for TrackConfig {
             hfov_deg: DEFAULT_HFOV_DEG,
             mount: Mount::top_bezel(DEFAULT_SCREEN_HEIGHT_MM),
             mount_configured: false,
+            mirrored: None,
             filter: OneEuroParams::default(),
         }
     }
@@ -118,6 +123,7 @@ impl TrackConfig {
             hfov_deg: f.camera.hfov_deg.unwrap_or(DEFAULT_HFOV_DEG),
             mount,
             mount_configured: f.camera.offset_mm.is_some(),
+            mirrored: f.camera.mirrored,
             filter: OneEuroParams {
                 min_cutoff: f.filter.min_cutoff.unwrap_or(d.min_cutoff),
                 beta: f.filter.beta.unwrap_or(d.beta),
@@ -146,6 +152,7 @@ mod tests {
         let s = include_str!("../../../glass.example.toml");
         let c = TrackConfig::from_toml(s).unwrap();
         assert!(!c.mount_configured);
+        assert_eq!(c.mirrored, None);
         assert_eq!(c.hfov_deg, DEFAULT_HFOV_DEG);
         assert_eq!(c.filter, OneEuroParams::default());
         assert!((c.mount.offset.y - (181.4 / 2.0 + 6.0) / 1000.0).abs() < 1e-12);
@@ -154,11 +161,12 @@ mod tests {
     #[test]
     fn config_explicit_camera_and_filter_keys() {
         let c = TrackConfig::from_toml(
-            "[camera]\ndevice = \"/dev/video1\"\nhfov_deg = 60\noffset_mm = [10, 100, -5]\ntilt_deg = 5\n\
+            "[camera]\ndevice = \"/dev/video1\"\nhfov_deg = 60\noffset_mm = [10, 100, -5]\ntilt_deg = 5\nmirrored = true\n\
              [screen]\nwidth_mm = 300.0\nheight_mm = 200.0\n[filter]\nbeta = 10\n[output]\nsocket = \"auto\"\n",
         )
         .unwrap();
         assert!(c.mount_configured);
+        assert_eq!(c.mirrored, Some(true));
         assert_eq!(c.hfov_deg, 60.0);
         assert!((c.mount.offset - Vector3::new(0.010, 0.100, -0.005)).norm() < 1e-12);
         assert!((c.mount.tilt - 5f64.to_radians()).abs() < 1e-12);
