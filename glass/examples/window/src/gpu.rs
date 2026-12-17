@@ -37,6 +37,8 @@ pub struct Gpu {
     /// Frames acquired, and acquisitions skipped by reason: [timeout, occluded, outdated/lost, validation].
     pub acquired: u64,
     pub skipped: [u64; 4],
+    /// The last acquire was Suboptimal: reconfigure once that frame is presented.
+    reconfigure_after_present: bool,
 }
 
 impl Gpu {
@@ -114,6 +116,7 @@ impl Gpu {
             can_capture,
             acquired: 0,
             skipped: [0; 4],
+            reconfigure_after_present: false,
         })
     }
 
@@ -124,6 +127,15 @@ impl Gpu {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
+        self.reconfigure_after_present = false; // just done
+    }
+
+    /// Call after presenting the frame from [`Gpu::acquire`]: applies a reconfigure that a
+    /// Suboptimal acquire deferred.
+    pub fn after_present(&mut self) {
+        if std::mem::take(&mut self.reconfigure_after_present) {
+            self.surface.configure(&self.device, &self.config);
+        }
     }
 
     /// The next swapchain texture, reconfiguring on Outdated/Lost/Suboptimal. `None` = skip
@@ -132,8 +144,11 @@ impl Gpu {
         let t = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => Some(t),
             wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                // Present this one, reconfigure for the next.
-                self.surface.configure(&self.device, &self.config);
+                // Present this one, reconfigure for the next — but only after presenting:
+                // `configure` destroys the texture we hold (wgpu-core-31.0.1/src/instance.rs:880),
+                // and the next `create_view` on it is a fatal validation error. Seen on X11 when
+                // toggling fullscreen (Mesa reports the resized swapchain as suboptimal).
+                self.reconfigure_after_present = true;
                 Some(t)
             }
             wgpu::CurrentSurfaceTexture::Timeout => {

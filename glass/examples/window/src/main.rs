@@ -195,6 +195,7 @@ impl App {
         gpu.queue.submit([enc.finish()]);
         gpu.window.pre_present_notify();
         gpu.queue.present(frame); // wgpu 31: presentation moved to Queue
+        gpu.after_present();
         let now = Instant::now();
         let cpu = (now - t_start).as_secs_f64() * 1e3;
         self.cpu_ms.push(cpu as f32);

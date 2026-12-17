@@ -54,3 +54,17 @@ winit 0.30.13, glam 0.34.3. Tags per `CLAUDE.md` here.
 - wgpu clip space (z ∈ [0,1], NDC Y up) = the **`directx`** module. `vulkan` = Y down.
 - `examples/window/src/offaxis.rs` keeps a hand-written off-axis matrix; the test
   `frustum_matches_glam_directx` proves it equals `directx::frustum`.
+
+## Surface `Suboptimal`: present first, reconfigure after [SOURCE][LIVE 2026-12-17]
+
+- `Surface::configure` destroys a currently acquired surface texture
+  (`wgpu-core-31.0.1/src/instance.rs:880`, `take_presentation` → `texture.destroy()`). Reconfiguring
+  inside the `CurrentSurfaceTexture::Suboptimal(t)` arm and then using `t` → fatal
+  `Texture::create_view failed: Texture with '<Surface Texture>' label has been destroyed`.
+- Pattern: keep `t`, set a flag, render + present it, then `configure` (`Gpu::after_present`,
+  `examples/window/src/gpu.rs`). Outdated/Lost return no texture, so reconfiguring there is safe.
+- When it happens: M2/Honeykrisp under **X11 (XWayland)** on every fullscreen toggle's resize;
+  native Wayland returned no Suboptimal in ~1000 toggles. winit picks X11 when `WAYLAND_DISPLAY` is
+  unset (`env -u WAYLAND_DISPLAY` reproduces). X11 here also offers `[Immediate, Mailbox, Fifo,
+  FifoRelaxed]` and a guessed scale factor 1.583 (monitor 1706x1066 logical).
+

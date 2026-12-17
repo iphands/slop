@@ -127,3 +127,23 @@ the camera reveals mirroring at once). Keep orientation a setting so either answ
 ## Sources
 - glass: `crates/glass-track/src/frames.rs` (`unmirror_pose`), `crates/glassd/src/main.rs` (default)
 - glass: `context/plans/04_face_tracking_tracker.md` (T8 notes); commits 821bf08 (wrong flip) and its correction
+
+# Reconfiguring a wgpu surface while holding its frame — and why it only crashed on the user's machine
+
+## Problem
+[OBSERVED 2026-12-17] glass-window aborted when toggling fullscreen: `In Texture::create_view
+failed / Texture with '<Surface Texture>' label has been destroyed`. `acquire()` called
+`surface.configure()` in the `Suboptimal(t)` arm and returned `t`; configure destroys the acquired
+texture. The agent's ~1000 scripted toggles never crashed: they ran on native Wayland, which never
+returns Suboptimal here. The user's shell launched winit on **X11** (XWayland), where every resize
+yields Suboptimal. The user's log (with a temporary `warn!` in the Suboptimal arm) settled it.
+
+## How to avoid
+Never `configure` a surface while a `SurfaceTexture` from it is alive: defer to after `present`.
+When a user's crash will not reproduce, diff the environments first — the windowing backend line in
+their log (`winit::platform_impl::linux::x11`) was the whole answer. Reproduce the X11 path with
+`env -u WAYLAND_DISPLAY`. Instrument the suspected branch and let the user run the same build.
+
+## Sources
+- glass: `examples/window/src/gpu.rs` (`acquire`, `after_present`); Plan 03 tracker Notes (T1 bug)
+
