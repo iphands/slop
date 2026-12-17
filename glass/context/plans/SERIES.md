@@ -8,7 +8,7 @@ Plan status: `pending` | `in-progress` | `blocked` | `done` | `abandoned`.
 Plans further out are intentionally light: an untouched pending plan is a **hypothesis, not a
 contract** — re-read and revise it before starting (RULES.md Rule C).
 
-**Next free plan number: `04`.** <!-- hp:next-free -->
+**Next free plan number: `05`.** <!-- hp:next-free -->
 
 > **North star (user directive, 2026-12-16):** With an ordinary webcam, a person moving their head in front of the screen sees a 3D scene through it as if through a window — tracked in 6DoF (head + eyes), streamed over a local Unix socket with capture→publish p99 < 8 ms (M2) / < 5 ms (x86 + NVIDIA), consumed by an example wgpu scene first and other 3D programs (an N64 emulator, injected renderers) later. See `GOALS.md`. <!-- hp:north-star -->
 >
@@ -32,11 +32,13 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 01 | Workspace, packet protocol and Unix-socket IPC | — | done | Done 2026-12-16: packet v1, glassd --fake, glass-cat, Rust + C clients; gate 1–5 green; 278-pkt stall buffer, p50 ~30 µs. |
 | 02 | V4L2 webcam capture (fastest mode, drain-to-newest) | 01 | blocked | Own MMAP ring on v4l; glass-probe; glassd camera mode; built-in cam is 30 fps max. |
 | 03 | Demo client: a window into a lit 3D box room | 01 | in-progress | wgpu+winit, Kooima off-axis, shadowed PBR-lite scene, socket/mouse eye source. |
+| 04 | Face, eye and 6DoF head tracking in glassd | 01, 02 | pending | ort CPU EP (no prebuilt XNNPACK); Qualcomm BlazeFace + PINTO FaceMeshV2 478-pt ONNX; EPnP+LM; One Euro. |
 
 ## Dependency Chain
 ```text
 01_workspace_protocol_ipc
     ├── 02_v4l2_capture
+    │     └── 04_face_tracking
     └── 03_window_demo_scene
 ```
 
@@ -44,10 +46,12 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 - After **01**: `glassd --fake` → `glass-cat --check` and the C example both read packets; gate steps 1–5 green.
 - After **02**: `glassd --device auto` publishes capture-timestamped packets; capture→publish latency measured.
 - After **03** (MVP): the demo scene reads as a window, driven by `--fake` or the mouse.
+- After **04**: `glassd` publishes `FACE|EYES` packets from the real camera; `glass-window` follows a real head; G2 latency measured on the M2.
 
 ## Execution Order
 1. Plan 01 first (everything depends on it).
 2. Plans 02 and 03 may run in parallel after 01 (no shared files besides workspace `Cargo.toml` members/deps — sequence those edits).
+3. Plan 04 after 02's code (done; only 02's live measurements remain). It may run alongside 03's blocked human checks; it touches `glassd` and `glass-probe`, which 02 T7 documents — sequence README edits.
 
 <!-- Add these sections when they earn their place:
 
@@ -74,8 +78,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 From the approved design (2026-12-16; README *Roadmap*). These are not numbered yet; each becomes
 a plan via `/hands-plan new` and takes the next free number then.
 - *(Workspace + protocol + IPC → Plan 01; Capture → Plan 02.)*
-- **Tracking.** Fetch models, ort backend (XNNPACK arm64; `cuda`/`tensorrt` x86), detect → ROI →
-  478 landmarks → EPnP+LM → eyes → One Euro → publish; per-stage timings.
+- *(Tracking → Plan 04, arm64 CPU EP. The x86 `cuda`/`tensorrt` part waits for the x86 box.)*
 - *(Example client → Plan 03.)*
 - **Calibration.** `glass.toml` screen geometry, FOV-default intrinsics, IPD depth sanity check.
 - **Later (roadmap only):** shm seqlock transport, N64 emulator hook, LD_PRELOAD / OpenXR-layer
