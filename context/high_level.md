@@ -83,3 +83,26 @@
 | Fallback | `fallbackToLocal` on connect failure | local fallback host |
 | Cons | 3rd-party binary sees every file ffmpeg opens; I/O latency on seek-heavy jobs | SSH key/FS plumbing, built for Jellyfin |
 - ffmpeg-over-ip used in: `immich` (noir's immich_server → cosmo NVENC)
+
+## Vision / Inference / Capture
+
+### Neural inference runtimes
+| | ort (ONNX Runtime) | tract | burn (+wgpu) |
+|---|---|---|---|
+| Impl | C++ runtime, Rust bindings | pure Rust | pure Rust |
+| Speed (tiny CNNs, CPU) | fastest (MLAS, XNNPACK) | ~1.5–3× slower (estimate) | GPU dispatch overhead dominates small models |
+| Accel | CUDA, TensorRT, OpenVINO, ROCm, XNNPACK EPs | NEON/AVX kernels | Vulkan/Metal via wgpu |
+| Cons | native lib to ship/link | fewer ops, slower | young, model import limits |
+- ort chosen for: `glass` (behind a Backend trait so tract can be swapped in)
+
+### Webcam capture
+| | v4l (V4L2 direct) | nokhwa | GStreamer |
+|---|---|---|---|
+| Control | full: fmt, S_PARM interval, controls, buffer count | abstracts away knobs | pipelines, plugins |
+| Latency | MMAP, zero-copy, kernel timestamps | extra layer/copies | queue/latency tuning needed |
+| Platform | Linux only | cross-platform | cross-platform |
+- v4l chosen for: `glass` (Linux-only, latency-first)
+
+### Rendering for small demos
+- **wgpu** — safe cross-API GPU layer (Vulkan on Linux incl. Asahi Honeykrisp). Far less code than
+  raw ash; present modes Mailbox/Immediate available for low latency. Used in: `glass` example client.

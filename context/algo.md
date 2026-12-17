@@ -159,3 +159,32 @@ Classic test scene for global illumination:
 - Objects: 1-2 boxes or spheres
 - Camera: Looking into box from front opening
 - Tests: Color bleeding, soft shadows, ambient occlusion
+
+## Head-Coupled Perspective (glass)
+
+### Kooima Off-Axis Projection
+Screen = fixed rectangle, eye moves → asymmetric frustum through the screen corners.
+Screen frame: origin screen centre, +Z toward viewer, half-size (w/2,h/2), eye e=(ex,ey,ez), ez>0:
+`l=(-w/2-ex)n/ez  r=(w/2-ex)n/ez  b=(-h/2-ey)n/ez  t=(h/2-ey)n/ez`, `P=frustum(l,r,b,t,n,f)`,
+`V=translate(-e)`. General (tilted screen) form: build basis vr,vu,vn from corners pa,pb,pc,
+project corner vectors onto it, then `P * M^T * T(-e)`. Wrong physical screen size → scene "swims".
+Ref: Kooima 2008, *Generalized Perspective Projection*.
+
+### One Euro Filter
+Adaptive low-pass for noisy interactive input; low jitter at rest, low lag when moving.
+`alpha(fc) = 1 / (1 + tau/dt)`, `tau = 1/(2*pi*fc)`.
+Per sample: `dx = lowpass(x - x_prev)/dt` with fixed `d_cutoff` (≈1 Hz);
+`fc = min_cutoff + beta*|dx_hat|`; `x_hat = lowpass_alpha(fc)(x)`.
+Tune: set beta=0, lower min_cutoff until still-jitter OK; then raise beta until fast motion lag OK.
+Filter each axis independently; for quaternions filter then renormalise (or filter in log space).
+Ref: Casiez, Roussel, Vogel, CHI 2012.
+
+### EPnP (+ LM refine)
+Pose from n≥4 3D↔2D correspondences in O(n). Express each 3D point as a weighted sum of 4 control
+points (centroid + 3 PCA axes) → barycentric alphas. Build 2n×12 matrix M from the projections;
+the control points in camera frame lie in the null space of MᵀM (12×12, take 1–4 smallest
+eigenvectors, solve betas from distance constraints). Recover R,t by Procrustes (SVD) between world
+and camera control points. Refine with Gauss-Newton/Levenberg–Marquardt on reprojection error
+(6 params: axis-angle + t), 3–5 iterations, warm-started from last frame's pose when tracking.
+Use only rigid landmarks (no jaw/lips) for face pose.
+Ref: Lepetit, Moreno-Noguer, Fua, IJCV 2009.
