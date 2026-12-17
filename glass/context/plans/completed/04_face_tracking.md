@@ -1,6 +1,6 @@
 # Plan 04 — Face, eye and 6DoF head tracking in glassd
 
-> **Status**: in-progress
+> **Status**: done
 > **Created**: 2026-12-17
 > **Depends on**: Plan 01, Plan 02
 > **Goal**: In camera mode, `glassd` turns every camera frame into a head pose and eye positions: find the face, track 478 landmarks (iris included), solve 6DoF head pose, place the eyes and viewpoint in the screen frame, filter them, and publish packets with `FACE | EYES` set, so `glass-window` follows a real head.
@@ -439,6 +439,8 @@ grep -n "TODO" context/ort.md          # → no hit, or each remaining one names
 2. **Can the hot loop be allocation-free with `ort`?** `session.run` may allocate output tensors.
    *How we'll settle it*: T8's counting-allocator test; IoBinding with pre-bound outputs if needed.
    If it still allocates, record the per-frame count as a deviation (GOALS engineering goal).
+   **ANSWERED (T8): no** — 8 heap allocations (~1 KB) per frame, all inside `Session::run`;
+   IoBinding gets it to 4, not adopted. Recorded as a deviation (tracker Notes, `ort.md`).
 3. **Intrinsics are a guess**, so absolute depth is scaled wrong by the same factor as the FOV
    error. Head-coupled parallax still moves the right way, just too much or too little.
    **deferred — Calibration plan** (tape-measure depth fit / checkerboard). The default FOV is
@@ -447,6 +449,8 @@ grep -n "TODO" context/ort.md          # → no hit, or each remaining one names
    plan** (IPD / tape check).
 5. **Axis signs and mirroring** are invisible to the build. *Mitigation*: unit tests in T7 for
    the transform; T2 dump for mirroring; T8 live sign check per axis (gate step 6).
+   **ANSWERED (T8):** every axis has the README sign (guided live check); the camera is unmirrored
+   (the user's live A/B, after an interim wrong flip — tracker Notes).
 6. **The camera runs at 30 fps**, so a new pose exists every 33 ms whatever the tracker costs;
    motion-to-photon is dominated by the camera. *Mitigation*: velocity + client prediction
    (already in `glass-window`); not fixable in this plan.
@@ -454,6 +458,8 @@ grep -n "TODO" context/ort.md          # → no hit, or each remaining one names
    by looking at overlays (T4, T5), not trusted.
 8. **The detector is the 256x256 variant, not the 128x128 short-range one.** *How we'll settle
    it*: T4 must detect the near (~35 cm) and far (~1 m) dumps.
+   **ANSWERED (T4):** the 256x256 detector found one face in every pose dump, near and far, and none
+   in the no-face dump (T4 checklist, tracker Evidence).
 9. **Build needs network the first time** (ORT download in `ort-sys`'s build script).
    *Mitigation*: record in SERIES *Standing Constraints* in T1; `ORT_LIB_LOCATION` as the offline
    route.
@@ -476,6 +482,6 @@ grep -n "TODO" context/ort.md          # → no hit, or each remaining one names
 - [x] T8: live — flags `FE` with a face, every `viewpoint` axis has the README sign, `glass-window` follows the head (looked at) — 2026-12-17: guided axis check, all six directions correct; loss/reacquire clean; 29.30 Hz, 0 gaps
 - [x] T9: G2 latency and rest jitter recorded, 3 runs per setting, verdict written against the targets — 2026-12-17: 9 runs; verdict G2 refuted (p50 9.1–9.4 ms), G3 jitter inconclusive (body sway)
 - [x] T10: `ort.md` has no unresolved TODO; README documents fetch/run/config — 2026-12-17: ort.md TODO-free (legend only); README commands checked against --help
-- [ ] All: the project gate (Rule A) passes on the final commit
-- [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
-- [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
+- [x] All: the project gate (Rule A) passes on the final commit — 3da494f: 1–5 (109 tests, failing-safe summary), step 6 = T9's live runs (tracking code unchanged since)
+- [x] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read (distilled, ort, pitfalls, v4l2; slop high_level/algo/pitfalls with approval)
+- [x] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

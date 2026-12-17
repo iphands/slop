@@ -2,9 +2,9 @@
 
 ## Overview
 
-- Status: 100% complete (10/10 tasks)
+- Status: 100% complete (10/10 tasks) — closed 2026-12-17
 - Start date: 2026-12-17
-- Plan: `context/plans/04_face_tracking.md`
+- Plan: `context/plans/completed/04_face_tracking.md`
 - Evidence: `captures/` (gitignored): `frame_<date>_<pose>_640x480.nv12` dumps, `p4_*` overlays,
   `glasscat_<date>_tracked_*` / `glassd_<date>_tracked_*` logs. Environment: M2 Air, Asahi,
   `/dev/video1` apple-isp NV12 640x480 @ 30, release builds, lit room, a face in view.
@@ -98,9 +98,9 @@ the last three always carry a reason in the row's Notes cell.
 | Follow-up | Why | Lands in |
 |-----------|-----|----------|
 | `cuda` / `tensorrt` features + measurement on the x86 + NVIDIA box | cannot build or measure here | a later plan on the x86 box |
-| Intrinsics, canonical-face scale, depth/lateral accuracy (G3) | out of scope (Open Questions 3, 4) | Calibration plan |
-| Meet G2 on the M2: the landmark model is ≈ 9 ms live (5.6 at full clock) — XNNPACK ORT build, `tract`, fp16/int8, PReLU rewrite, 192² attention mesh | T9: G2 refuted (p50 9.1–9.4 ms) | a later inference-performance plan |
-| Keep the P-cluster clocked during the frame under schedutil: `uclamp.min` on the hot thread (check unprivileged limits), or a pre-frame wake | T9: tuned `balanced` drops to ~1.7 GHz between 30 fps frames, costing ~3.3 ms | same plan |
-| Pin glassd's hot loop (and ort's threads) to the P-cores by default — detect them (cpu_capacity / max freq) | T9: unpinned 17.4 ms vs pinned 9.3 ms p50 | same plan, or a small glassd task |
-| G3 rest jitter with a static target (photo/mannequin) to separate tracker drift from body sway; also G2's 10 000-frame run | T9: frame-to-frame 0.02–0.13 mm but 10 s SD 0.1–3.7 mm (7/27 windows pass) | Calibration plan |
+| Intrinsics, canonical-face scale, depth/lateral accuracy (G3) | out of scope (Open Questions 3, 4) | Plan 06 (pending) |
+| Meet G2 on the M2: the landmark model is ≈ 9 ms live (5.6 at full clock) — XNNPACK ORT build, `tract`, fp16/int8, PReLU rewrite, 192² attention mesh | T9: G2 refuted (p50 9.1–9.4 ms) | Plan 05 (pending) |
+| Keep the P-cluster clocked during the frame under schedutil: `uclamp.min` on the hot thread (check unprivileged limits), or a pre-frame wake | T9: tuned `balanced` drops to ~1.7 GHz between 30 fps frames, costing ~3.3 ms | Plan 05 (pending) |
+| Pin glassd's hot loop (and ort's threads) to the P-cores by default — detect them (cpu_capacity / max freq) | T9: unpinned 17.4 ms vs pinned 9.3 ms p50 | Plan 05 (pending) |
+| G3 rest jitter with a static target (photo/mannequin) to separate tracker drift from body sway; also G2's 10 000-frame run | T9: frame-to-frame 0.02–0.13 mm but 10 s SD 0.1–3.7 mm (7/27 windows pass) | Plan 06 (pending) |
 | ~~Intermittent failure in `crates/glassd/tests/ipc.rs`~~ | FIXED (2026-12-17, after T10): caught with the log kept — `max_publish < 1 ms` over 20 000 debug-build publishes failed on one 3.18 ms preemption; now p99.9 < 1 ms + max < 50 ms (a real block would hang forever). 5 workspace runs pass | — |

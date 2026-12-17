@@ -8,7 +8,7 @@ Plan status: `pending` | `in-progress` | `blocked` | `done` | `abandoned`.
 Plans further out are intentionally light: an untouched pending plan is a **hypothesis, not a
 contract** — re-read and revise it before starting (RULES.md Rule C).
 
-**Next free plan number: `05`.** <!-- hp:next-free -->
+**Next free plan number: `07`.** <!-- hp:next-free -->
 
 > **North star (user directive, 2026-12-16):** With an ordinary webcam, a person moving their head in front of the screen sees a 3D scene through it as if through a window — tracked in 6DoF (head + eyes), streamed over a local Unix socket with capture→publish p99 < 8 ms (M2) / < 5 ms (x86 + NVIDIA), consumed by an example wgpu scene first and other 3D programs (an N64 emulator, injected renderers) later. See `GOALS.md`. <!-- hp:north-star -->
 >
@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 04** — Face, eye and 6DoF head tracking: all 10 tasks done — ready for `/hands-plan close 04`.
+None in progress — next up: Plan 05 (inference performance on the M2; `/hands-plan new` to write it — only its SERIES row exists).
 
 ## Plans <!-- hp:plans -->
 
@@ -29,15 +29,19 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | Plan | Title | Depends on | Status | Notes |
 |------|-------|-----------|--------|-------|
 | 01 | Workspace, packet protocol and Unix-socket IPC | — | done | Done 2026-12-16: packet v1, glassd --fake, glass-cat, Rust + C clients; gate 1–5 green; 278-pkt stall buffer, p50 ~30 µs. |
-| 02 | V4L2 webcam capture (fastest mode, drain-to-newest) | 01 | done | Done 2026-12-17: own MMAP drain-to-newest ring, glass-probe, glassd camera mode; apple-isp 29.29 fps lit (G1 −2.4 %), mirrored, no controls. |
+| 02 | V4L2 webcam capture (fastest mode, drain-to-newest) | 01 | done | Done 2026-12-17: own MMAP drain-to-newest ring, glass-probe, glassd camera mode; apple-isp 29.29 fps lit (G1 −2.4 %), unmirrored, no controls. |
 | 03 | Demo client: a window into a lit 3D box room | 01 | done | Done 2026-12-17: wgpu/Kooima lit room, 60 Hz steady (CPU 0.09 ms/frame), ruler-checked screen size; X11 toggle crash fixed; Wayland preferred. |
-| 04 | Face, eye and 6DoF head tracking in glassd | 01, 02 | in-progress | ort CPU EP (no prebuilt XNNPACK); Qualcomm BlazeFace + PINTO FaceMeshV2 478-pt ONNX; EPnP+LM; One Euro. |
+| 04 | Face, eye and 6DoF head tracking in glassd | 01, 02 | done | Done 2026-12-17: live FE tracking, all axis signs verified; G2 refuted on M2 (p50 9.1–9.4 ms pinned: landmarks at schedutil clocks); jitter inconclusive. |
+| 05 | Inference performance on the M2 (meet G2) | 04 | pending | Pin to P-cores by default; keep clocks up per frame (uclamp.min); then XNNPACK/tract/fp16/PReLU rewrite for the ~9 ms landmark model. |
+| 06 | Calibration: intrinsics, face scale, accuracy, static-target jitter | 04 | pending | FOV/intrinsics, canonical-face vs real user, depth/lateral accuracy (tape), G3 jitter with a static target. Plan 04 tracker Follow-ups. |
 
 ## Dependency Chain
 ```text
 01_workspace_protocol_ipc
     ├── 02_v4l2_capture
     │     └── 04_face_tracking
+    │           ├── 05_inference_perf_m2   (pending)
+    │           └── 06_calibration         (pending)
     └── 03_window_demo_scene
 ```
 

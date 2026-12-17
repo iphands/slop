@@ -126,7 +126,7 @@ the camera reveals mirroring at once). Keep orientation a setting so either answ
 
 ## Sources
 - glass: `crates/glass-track/src/frames.rs` (`unmirror_pose`), `crates/glassd/src/main.rs` (default)
-- glass: `context/plans/04_face_tracking_tracker.md` (T8 notes); commits 821bf08 (wrong flip) and its correction
+- glass: `context/plans/completed/04_face_tracking_tracker.md` (T8 notes); commits 821bf08 (wrong flip) and its correction
 
 # Reconfiguring a wgpu surface while holding its frame — and why it only crashed on the user's machine
 
