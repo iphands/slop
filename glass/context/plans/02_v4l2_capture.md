@@ -323,7 +323,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 - [x] T3: `apple-isp` control table recorded verbatim in `context/v4l2.md` (even if no exposure control)
 - [ ] T4: `glass-probe` exit 0 at ~30 fps; PGM snapshot looked at and recognisable
 - [ ] T5: ≥ 6 capture files; Evidence rows with mean + spread per variant
-- [ ] T6: `glassd --device` → `glass-cat --check --stats` exit 0 at ~30 Hz; publish−capture p50/p99 recorded (3 runs)
+- [x] T6: `glassd --device` → `glass-cat --check --stats` exit 0 at ~30 Hz; publish−capture p50/p99 recorded (3 runs)
 - [ ] T7: `[TODO]`s in `v4l2.md` resolved or listed in Follow-ups; README commands run as written
 - [ ] All: the project gate (Rule A) passes on the final commit (steps 1–6)
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read

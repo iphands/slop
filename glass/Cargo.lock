@@ -263,12 +263,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "glass-capture",
  "glass-client",
  "glass-proto",
  "rustix 1.1.6",
  "signal-hook",
  "tracing",
  "tracing-subscriber",
+ "v4l",
 ]
 
 [[package]]

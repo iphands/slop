@@ -1,8 +1,9 @@
 //! glassd — the glass tracking daemon.
 //!
-//! Today it runs the synthetic source (`--fake`); camera capture arrives in Plan 02 and
-//! tracking after that. Whatever the source, the shape is the same: one hot loop that builds a
-//! packet, stamps `t_publish_ns` and hands it to the non-blocking fan-out [`Server`].
+//! Sources: a camera (`--device`, default `auto`; capture-timestamped packets, no tracking yet)
+//! or the synthetic head path (`--fake`). Whatever the source, the shape is the same: one hot
+//! loop that builds a packet, stamps `t_publish_ns` and hands it to the non-blocking fan-out
+//! [`Server`].
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,10 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
+use glass_capture::{Exposure, Mode, Prefs, enumerate_modes, parse_mode, select_mode};
 use glass_proto::Packet;
 use glassd::Server;
 use rustix::time::{ClockId, Timespec, clock_gettime};
 
+mod camera;
 mod fake;
 
 /// The build this binary came from: `<short-sha>[-dirty]`.
@@ -24,8 +27,23 @@ const GIT_SHA: &str = env!("GLASS_GIT_SHA");
 #[command(about = "glass tracking daemon: streams head/eye pose over a Unix socket")]
 struct Args {
     /// Publish a synthetic head path instead of tracking a camera.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["device", "mode", "exposure"])]
     fake: bool,
+    /// Camera: a /dev/videoN path, or `auto` (the first usable capture device). Default: auto.
+    #[arg(long)]
+    device: Option<String>,
+    /// Camera mode override: WxH@fps[:FOURCC] (default: fastest small raw mode).
+    #[arg(long, value_parser = parse_mode)]
+    mode: Option<Mode>,
+    /// Camera exposure: auto | locked | <microseconds> (best-effort; driver-dependent).
+    #[arg(long)]
+    exposure: Option<Exposure>,
+    /// Camera MMAP buffers.
+    #[arg(long, default_value_t = 3)]
+    buffers: u32,
+    /// Pin the hot thread to this CPU.
+    #[arg(long)]
+    cpu: Option<usize>,
     /// Packets per second in --fake mode.
     #[arg(long, default_value_t = 120.0)]
     rate: f64,
@@ -104,12 +122,34 @@ fn main() -> Result<()> {
         path.display()
     );
 
-    if !args.fake {
-        bail!("camera mode is not implemented yet (Plan 02); run with --fake");
-    }
-    if !(args.rate.is_finite() && args.rate > 0.0 && args.rate <= 10_000.0) {
+    if args.fake && !(args.rate.is_finite() && args.rate > 0.0 && args.rate <= 10_000.0) {
         bail!("--rate must be in (0, 10000]");
     }
+    // Resolve the camera before binding, so a missing camera fails without touching the socket.
+    let cam = if args.fake {
+        None
+    } else {
+        let dev = match args.device.as_deref() {
+            None | Some("auto") => {
+                glass_capture::auto_device()
+                    .context("no usable capture device (try --device /dev/videoN, or --fake)")?
+                    .path
+            }
+            Some(p) => PathBuf::from(p),
+        };
+        let mode = match args.mode {
+            Some(m) => m,
+            None => {
+                let d = v4l::Device::with_path(&dev)
+                    .with_context(|| format!("opening {}", dev.display()))?;
+                let modes = enumerate_modes(&d, &Prefs::default())?;
+                select_mode(&modes, &Prefs::default())
+                    .with_context(|| format!("{}: no usable raw mode", dev.display()))?
+            }
+        };
+        tracing::info!(device = %dev.display(), %mode, "camera selected");
+        Some((dev, mode))
+    };
 
     let stop = Arc::new(AtomicBool::new(false));
     for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
@@ -117,9 +157,33 @@ fn main() -> Result<()> {
     }
 
     let mut server = Server::bind(&path).with_context(|| format!("binding {}", path.display()))?;
-    tracing::info!(rate_hz = args.rate, "publishing synthetic head path");
-    run_fake(&mut server, args.rate, &stop);
+    // After bind: the accept thread keeps the default affinity; only this (hot) thread is pinned.
+    if let Some(cpu) = args.cpu {
+        let mut set = rustix::thread::CpuSet::new();
+        set.set(cpu);
+        match rustix::thread::sched_setaffinity(None, &set) {
+            Ok(()) => tracing::info!(cpu, "hot thread pinned"),
+            Err(e) => tracing::warn!(cpu, "could not pin hot thread: {e}"),
+        }
+    }
+    let result = match &cam {
+        None => {
+            tracing::info!(rate_hz = args.rate, "publishing synthetic head path");
+            run_fake(&mut server, args.rate, &stop);
+            Ok(())
+        }
+        Some((dev, mode)) => camera::run(
+            &mut server,
+            &camera::CameraOpts {
+                path: dev,
+                mode: *mode,
+                exposure: args.exposure.unwrap_or(Exposure::Auto),
+                buffers: args.buffers,
+            },
+            &stop,
+        ),
+    };
     tracing::info!("shutting down");
     drop(server); // unlinks the socket
-    Ok(())
+    result
 }

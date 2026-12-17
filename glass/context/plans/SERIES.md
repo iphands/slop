@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 02** — V4L2 webcam capture: in progress, 3/7 done, T4 blocked on room light (code committed); next T6 (glassd camera mode) — T5 also needs light.
+- **Plan 02** — V4L2 webcam capture: in progress, 4/7 done; T4 + T5 blocked on room light (dark room → camera black, 15 fps); T7 after them.
 
 ## Plans <!-- hp:plans -->
 
