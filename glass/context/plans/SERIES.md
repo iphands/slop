@@ -20,6 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
+- **Plan 04** — Face, eye and 6DoF head tracking: in progress, 1/10 tasks done; next T2 (glass-probe --dump-nv12 + pose set, needs a human) / T3.
 - **Plan 03** — Demo client (glass-window): 6/8 done; T6 (ruler check) + T7 (bench runs) blocked on a human at an unlocked screen — code for both is committed. Closes after those two.
 - **Plan 02** — V4L2 webcam capture: **blocked** at 4/7 — T4 Verify + T5 need a lit room (dark room → camera returns video black, AE 15 fps); T7 after them. Code is complete; only live measurements remain.
 
@@ -32,7 +33,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 01 | Workspace, packet protocol and Unix-socket IPC | — | done | Done 2026-12-16: packet v1, glassd --fake, glass-cat, Rust + C clients; gate 1–5 green; 278-pkt stall buffer, p50 ~30 µs. |
 | 02 | V4L2 webcam capture (fastest mode, drain-to-newest) | 01 | blocked | Own MMAP ring on v4l; glass-probe; glassd camera mode; built-in cam is 30 fps max. |
 | 03 | Demo client: a window into a lit 3D box room | 01 | in-progress | wgpu+winit, Kooima off-axis, shadowed PBR-lite scene, socket/mouse eye source. |
-| 04 | Face, eye and 6DoF head tracking in glassd | 01, 02 | pending | ort CPU EP (no prebuilt XNNPACK); Qualcomm BlazeFace + PINTO FaceMeshV2 478-pt ONNX; EPnP+LM; One Euro. |
+| 04 | Face, eye and 6DoF head tracking in glassd | 01, 02 | in-progress | ort CPU EP (no prebuilt XNNPACK); Qualcomm BlazeFace + PINTO FaceMeshV2 478-pt ONNX; EPnP+LM; One Euro. |
 
 ## Dependency Chain
 ```text
@@ -97,7 +98,8 @@ doesn't know it failed.)*
 - **Dev box is an M2 Air (aarch64, Asahi, 8 cores).** x86_64 and the NVIDIA EPs (`cuda`, `tensorrt`) cannot be built or measured here; tasks that need them are `blocked` until run on the x86 + NVIDIA box.
 - **Camera on the dev box:** `/dev/video1` = `apple-isp`, NV12 only, smallest mode 640x480 (`ffmpeg -f v4l2 -list_formats all`, 2026-12-16). `/dev/video0` is not a capture device.
 - **`v4l2-ctl` is not installed**; use `ffmpeg -f v4l2 -list_formats all -i /dev/videoN` or `glass-probe`. Never install tools unasked.
-- **No system `onnxruntime` package** on the dev box (2026-12-16); ort binaries must come from the `ort` crate's download or a manual install — settle in the tracking plan.
+- **No system `onnxruntime` package** on the dev box (2026-12-16). Settled (Plan 04 T1): `ort`'s `download-binaries` fetches a static ORT 1.31 CPU build **at build time** from `cdn.pyke.io` into `~/.cache/ort.pyke.io` (114 MB) — the first build needs network; offline route `ORT_LIB_LOCATION`.
+- **No OpenSSL headers** on the dev box: crates needing `openssl-sys` fail to build; `ort` uses `tls-rustls`.
 - **Model weights are never committed** (`tools/fetch_models.sh` + sha256 pins).
 
 ---

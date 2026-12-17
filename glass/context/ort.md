@@ -1,35 +1,80 @@
 # ONNX Runtime via `ort` (glass)
 
-Tags: [DOC] docs/README, [TODO] verify before relying on it.
+Tags: [DOC] docs/README, [SOURCE] crate source, [LIVE date] measured here, [TODO] verify before
+relying on it. Version in use: **`ort = "=2.0.0-rc.15"`** (ONNX Runtime 1.31) — Plan 04 T1.
 
 ## Why
 Fastest practical runtime for tiny CNNs (BlazeFace, FaceMesh) on both x86_64 and arm64, with
-pluggable execution providers (EPs). Keep it behind glass-track's `Backend` trait so `tract`
-(pure Rust) can be swapped in.
+pluggable execution providers (EPs). Kept behind glass-track's `Backend` trait so `tract` (pure
+Rust) can be swapped in.
 
 ## EP plan
 | Target | EP | cargo feature (ort) | Notes |
 |---|---|---|---|
-| arm64 | XNNPACK | `xnnpack` | NEON; set intra-op threads small (1–2) for latency [TODO: bench] |
+| arm64 (dev box) | CPU (MLAS, NEON) | default | **Prebuilt, in use.** See measured timings below |
+| arm64 | XNNPACK | `xnnpack` | **No prebuilt Linux build** [SOURCE] — enabling the feature finds no matching `dist.tsv` row; needs ORT built from source. Only if the CPU EP misses G2 |
 | x86_64 | CPU (MLAS) | default | AVX2/AVX-512 |
-| x86_64 NVIDIA | CUDA, TensorRT | `cuda`, `tensorrt` | TensorRT builds an engine on first run: cache it (engine cache path) or first frames stall |
+| x86_64 NVIDIA | CUDA, TensorRT | `cuda`, `tensorrt` | Prebuilt `cuda13,tensorrt,nvrtx` build exists for x86_64 and aarch64 Linux. TensorRT builds an engine on first run: cache it or the first frames stall |
 | later | OpenVINO, ROCm | `openvino`, `rocm` | stubs |
 
+## Binaries [SOURCE][LIVE 2026-12-17]
+- `download-binaries` fetches a prebuilt build **at build time** (ort-sys build script) from
+  `cdn.pyke.io`, matched on target + EP feature set (`ort-sys/build/download/dist.tsv`,
+  `resolve.rs:51-60`). Linux builds: aarch64 `none`, `cuda13,tensorrt,nvrtx`; x86_64 `none`,
+  `openvino`, `webgpu`, `nvrtx`, `migraphx`, `cuda13,tensorrt,nvrtx`.
+- The CPU build is **`libonnxruntime.a`, linked statically** (`cargo:rustc-link-lib=static=onnxruntime`
+  + `stdc++`), cached in `~/.cache/ort.pyke.io/dfbin/<target>/<sha256>/` (114 MB on aarch64). No
+  `.so` ships next to our binaries. Offline: `ORT_LIB_LOCATION`, or `load-dynamic`.
+- `download-binaries` needs **exactly one TLS feature**; with `default-features = false` the build
+  fails ("a TLS feature must be configured"). `tls-native` needs OpenSSL headers (openssl-sys) —
+  not installed on the dev box — so glass uses **`tls-rustls`**.
+- Features in use: `std, tracing, download-binaries, tls-rustls, copy-dylibs, api-31` (no
+  `ndarray`). MSRV of ort rc.15 is 1.92 (glass-track sets `rust-version = "1.92"`).
+
+## API facts (2.0.0-rc.15) [SOURCE][LIVE 2026-12-17]
+- **One environment per process**: a second `ort::init().build()` fails with "only one environment
+  is allowed per process" → create it once (glass-track `backend::environment()`, a `OnceLock`)
+  and pass `&env` to every `Session::builder(&env)`.
+- Builder methods return `Result<SessionBuilder, Error<SessionBuilder>>` (not `ort::Error`) —
+  map them for `anyhow`. `GraphOptimizationLevel::All` = `ORT_ENABLE_ALL`; `Level3` is only
+  `ORT_ENABLE_LAYOUT`.
+- `with_intra_threads(n)`, `with_inter_threads(1)`, `with_intra_op_spinning(bool)` (default on).
+  Sessions get per-session thread pools unless a global pool is configured.
+- Input without a copy: `TensorRef::from_array_view((shape_vec_i64, &buf[..]))` in
+  `ort::inputs![name => view]`. Outputs: `out[name].try_extract_tensor::<f32>() -> (&Shape, &[f32])`.
+- `Session::run` and `run_binding` both build a `SessionOutputs` (a `Vec` collect) per call —
+  per-run heap allocation on our side of the FFI (Plan 04 Open Question 2). `IoBinding::bind_output`
+  accepts only tensors made with `Tensor::new` (pre-allocated); `bind_input` of an owned tensor may
+  clone it.
+- `ort` logs every graph transform at INFO through `tracing` → filter `ort=warn`.
+- External weights (`model.onnx` + `model.data`) load when the `.data` file sits next to the model.
+
+## Models in use (Plan 04) [LIVE 2026-12-17]
+| File | Input | Outputs |
+|---|---|---|
+| `face_detector.onnx` (+ `.data`; Qualcomm AI Hub BlazeFace export) | `image [1,3,256,256]` | `box_coords_1 [1,512,16]`, `box_coords_2 [1,384,16]`, `box_scores_1 [1,512,1]`, `box_scores_2 [1,384,1]` — scores are **logits** (−843…−2 on a flat 0.5 input), coords look like 256-px offsets (−69…131) |
+| `face_landmarks_detector.onnx` (PINTO 410 FaceMeshV2, 1x3x256x256) | `input_12 [1,3,256,256]` | `Identity [1,1,1,1434]` (= 478×3), `Identity_1 [1,1,1,1]` (presence **logit**, −14.2 on a flat input), `Identity_2 [1,1]` (1.0 on a flat input — meaning unknown) |
+Input value range (0..1 vs −1..1) still to be confirmed on a real face (Plan 04 T4/T5).
+
+## Measured: CPU EP on the M2 (Asahi) [LIVE 2026-12-17]
+`examples/infer` (constant input, 20 warm-up + 1000 back-to-back runs), 3 runs each, p50 (p99) ms:
+
+| intra threads | detector | landmarks |
+|---|---|---|
+| 1 | 7.35 (7.43) | 7.14 (7.21–7.45) |
+| 2 | 4.02–4.08 (4.07–4.14) | 4.51–4.56 (4.56–4.66) |
+| 4 | 2.59–2.85 (2.64–3.00) | 3.25–3.56 (3.29–3.61) |
+| 4, spinning off | 2.55–2.56 (2.9–7.7) | 3.46–4.25 (4.9–5.5) |
+
+- Pinning to the P-cores (`taskset -c 4-7`; cores 0–3 are E-cores, capacity 571 vs 1024) changes
+  nothing at 1 or 2 threads → the scheduler already places the hot thread on a P-core.
+- Back-to-back runs keep spinning workers hot; at 30 fps there are ~30 ms idle gaps, so the real
+  loop must be measured (Plan 04 T9). Raw: `captures/infer_2026-12-17_*.txt`.
+
 ## Latency rules
-- Create session + allocate input/output tensors once; reuse via IoBinding / pre-allocated
-  tensors (no per-frame Vec) [TODO: confirm ort 2.x API names].
-- Graph optimisation level: all; freeze shapes (fixed batch 1) so no dynamic-shape planning.
-- Pin thread counts explicitly; default thread pools spin and fight the hot thread.
+- Create the session and the input/output buffers once; write the input in place (glass-track
+  `Backend::input_mut`). True zero-allocation runs need IoBinding with pre-allocated outputs —
+  open (Plan 04 T8).
+- Graph optimisation level All; fixed batch 1, static shapes (the backend rejects dynamic dims).
+- Pin thread counts explicitly; spinning on for the tail.
 - Run 10+ warm-up inferences before reporting latency.
-
-## Binaries [TODO]
-- `ort` `download-binaries` feature fetches prebuilt libonnxruntime; confirm aarch64-linux
-  availability. Fallback: system lib via `ORT_LIB_LOCATION` / `load-dynamic` (Fedora: not
-  packaged on the dev box as of 2026-12-16).
-
-## Models (MediaPipe, Apache-2.0) [TODO: pick exact files + sha256]
-- Face detector short range (BlazeFace), 128x128 RGB input, anchors + regressors → decode +
-  weighted NMS on our side.
-- Face landmarks with attention / face_landmarker: 478 points (468 mesh + 10 iris). Input
-  192x192 or 256x256 depending on variant. Output x,y in crop pixels, z relative.
-- Source: TFLite → ONNX via tf2onnx, or PINTO_model_zoo conversions. Never commit weights.

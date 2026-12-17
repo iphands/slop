@@ -1,6 +1,6 @@
 # Plan 04 — Face, eye and 6DoF head tracking in glassd
 
-> **Status**: pending
+> **Status**: in-progress
 > **Created**: 2026-12-17
 > **Depends on**: Plan 01, Plan 02
 > **Goal**: In camera mode, `glassd` turns every camera frame into a head pose and eye positions: find the face, track 478 landmarks (iris included), solve 6DoF head pose, place the eyes and viewpoint in the screen frame, filter them, and publish packets with `FACE | EYES` set, so `glass-window` follows a real head.
@@ -424,6 +424,10 @@ grep -n "TODO" context/ort.md          # → no hit, or each remaining one names
 1. **Is the prebuilt CPU EP fast enough for G2 (< 5 ms p50, < 8 ms p99 on the M2)?** XNNPACK is
    not available prebuilt. *How we'll settle it*: T1 times the models alone; T9 measures the whole
    pipeline. Missing it → Follow-up: build ORT with XNNPACK, or try `tract`, in a new plan.
+   **T1 (2026-12-17):** landmarks alone take 7.14 ms p50 at 1 intra-op thread, 4.5 ms at 2,
+   3.3 ms at 4 (spinning on; 3 runs each, tracker Evidence). So G2 p50 needs ~4 threads and leaves
+   ~1.5 ms for everything else; p99 < 8 ms looks safe. Still open until T9 measures the real loop.
+   Levers if T9 misses: XNNPACK build, `tract`, fp16/int8 variants, the 192x192 attention mesh.
 2. **Can the hot loop be allocation-free with `ort`?** `session.run` may allocate output tensors.
    *How we'll settle it*: T8's counting-allocator test; IoBinding with pre-bound outputs if needed.
    If it still allocates, record the per-frame count as a deviation (GOALS engineering goal).
@@ -454,7 +458,7 @@ grep -n "TODO" context/ort.md          # → no hit, or each remaining one names
 
 ## Verification Checklist
 
-- [ ] T1: `tools/fetch_models.sh` twice → second run all cached, hashes match; `infer` prints both models' I/O and p50/p99 for 1 and 2 threads (3 runs each in Evidence)
+- [x] T1: `tools/fetch_models.sh` twice → second run all cached, hashes match; `infer` prints both models' I/O and p50/p99 for 1 and 2 threads (3 runs each in Evidence)
 - [ ] T2: `--dump-nv12` file is 460 800 bytes and converts to a correct image; mirroring recorded
 - [ ] T3: warp tests pass; crop PPM looked at — right region, rotation and colours
 - [ ] T4: every face dump gets one box with sensible keypoints, the no-face dump none (overlays looked at)

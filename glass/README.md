@@ -372,12 +372,12 @@ glass/
   README.md  GOALS.md  Cargo.toml (workspace)  glass.example.toml
   crates/glass-proto     packet definition, constants, encode/decode; depends only on bytemuck
   crates/glass-capture   V4L2 mode probe/select, own MMAP ring with drain-to-newest, exposure control
-  crates/glass-track     Backend trait (ort), detector, landmarker, ROI warp, PnP, One Euro, prediction  (planned)
+  crates/glass-track     Backend trait + ort CPU backend; detector, landmarker, ROI warp, PnP, One Euro (in progress)
   crates/glass-client    Rust subscriber library
   crates/glassd          the daemon (+ --fake synthetic head path for client development)
   tools/glass-probe      list cameras/modes/controls; measure delivered fps, jitter, gaps, latency
   tools/glass-cat        print packets; --stats for latency histograms
-  tools/fetch_models.sh  download + convert models, verify sha256 (models are never committed)  (planned)
+  tools/fetch_models.sh  download the tracking models into models/, verify sha256 (never committed)
   include/glass.h        C ABI for the packet + client helpers
   clients/c/             tiny C client library + example
   examples/window        glass-window: wgpu "window into a lit box room" demo client
@@ -434,10 +434,19 @@ The title bar is the HUD: `fps | CPU frame ms | pose age | source`. `--msaa 1` a
 are the cheaper rendering variants; `--eye X Y Z` fixes the eye (metres) and `--capture f.ppm`
 reads a rendered frame back to a file.
 
+Tracking models (used by the tracker, which is in progress — Plan 04):
+
+```bash
+tools/fetch_models.sh                         # once: detector, 478-point landmarks, canonical face → models/
+cargo run --release -p glass-track --example infer -- --threads 4   # model I/O + inference timing
+```
+
+The first build of `glass-track` downloads a prebuilt ONNX Runtime (CPU, statically linked) into
+`~/.cache/ort.pyke.io`, so it needs network once.
+
 *(planned)*:
 
 ```bash
-tools/fetch_models.sh                         # once
 cargo build --release -p glassd --features tensorrt   # x86 + NVIDIA
 ```
 

@@ -1,0 +1,20 @@
+[package]
+name = "glass-track"
+description = "glass face/eye/head tracking: inference backend, ROI warp, detector, landmarks, pose, filter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# ort 2.0.0-rc.15 needs Rust 1.92 (the workspace floor is 1.87).
+rust-version = "1.92"
+
+[dependencies]
+ort.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+clap.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

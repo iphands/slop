@@ -2,8 +2,8 @@
 
 ## Overview
 
-- Status: 0% complete (0/10 tasks)
-- Start date: — (set when T1 starts)
+- Status: 10% complete (1/10 tasks)
+- Start date: 2026-12-17
 - Plan: `context/plans/04_face_tracking.md`
 - Evidence: `captures/` (gitignored): `frame_<date>_<pose>_640x480.nv12` dumps, `p4_*` overlays,
   `glasscat_<date>_tracked_*` / `glassd_<date>_tracked_*` logs. Environment: M2 Air, Asahi,
@@ -26,7 +26,7 @@
 
 ## Open Unknowns
 
-- Landmark model I/O names, flat layout, coordinate units, input value range (T1).
+- ~~Landmark model I/O names, flat layout, coordinate units, input value range (T1).~~ RESOLVED (T1): input `input_12 [1,3,256,256]`; outputs `Identity [1,1,1,1434]` (478×3), `Identity_1 [1,1,1,1]` presence logit, `Identity_2 [1,1]` (1.0, unknown). Coordinate units and input range: T5 (needs a real face).
 - Detector score activation and box units (T4).
 - Which iris block is the user's left (T5); whether the camera image is mirrored (T2, T8).
 - Whether `ort`'s run allocates per frame (T8).
@@ -35,7 +35,7 @@
 
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
-| 1 | T1: glass-track crate, ort CPU backend, fetch_models.sh, inference smoke | `crates/glass-track/`, `tools/fetch_models.sh` | pending | |
+| 1 | T1: glass-track crate, ort CPU backend, fetch_models.sh, inference smoke | `crates/glass-track/`, `tools/fetch_models.sh` | done | fetch_models.sh: 4 files fetched, 2nd run all cached, hashes = pins; a wrong existing file → exit 1, untouched. ort rc.15 builds with tls-rustls (tls-native needs OpenSSL headers, absent), ORT 1.31 CPU static-linked from ~/.cache/ort.pyke.io. I/O recorded in ort.md. Landmarks p50 7.14 ms @1 thread, 4.5 @2, 3.35 @4 (spin) → expected ≤3 ms **refuted** at 1 thread; G2 p50 still plausible at 4 threads (OQ1 updated). |
 | 2 | T2: glass-probe --dump-nv12 + pose set | `tools/glass-probe/src/main.rs` | pending | needs a human for the pose set |
 | 3 | T3: NV12 rotated-ROI warp | `crates/glass-track/src/warp.rs` | pending | |
 | 4 | T4: detector decode + NMS | `crates/glass-track/src/detect.rs` | pending | |
@@ -54,8 +54,14 @@ the last three always carry a reason in the row's Notes cell.
 | Date | What ran (command / build / input) | Result | Runs | Spread / notes |
 |------|------------------------------------|--------|------|----------------|
 | 2026-12-17 | Planning baseline: `glassd` camera mode (untracked) + `glass-cat --count 60 --quiet --stats` | 29.98 Hz, 0 gaps, capture→publish p50 84.2 µs / p99 126.4 µs, flags none | 1 | anecdote; T9 re-measures with tracking |
+| 2026-12-17 | `examples/infer --threads 1` (unpinned + `taskset -c 4-7`), release @ T1 tree, constant 0.5 input, 20 warm-up + 1000 runs; `captures/infer_2026-12-17_{u1,p1}_*.txt` | detector p50 7.35 ms / p99 7.39–7.46; landmarks p50 7.14 / p99 7.19–7.45 | 3+3 | pinning: no difference (within noise) |
+| 2026-12-17 | same, `--threads 2` (`u2`, `p2`) | detector p50 4.02–4.08 / p99 4.07–4.14; landmarks p50 4.51–4.56 / p99 4.56–4.66 | 3+3 | pinning: within noise |
+| 2026-12-17 | same, `--threads 4` (`p4` pinned, `u4` unpinned) | detector p50 2.59–2.85 / p99 2.64–3.00; landmarks p50 3.25–3.56 / p99 3.29–3.61 | 3+3 | back-to-back runs keep spinning workers hot; T9 measures the 30 fps loop |
+| 2026-12-17 | same, `--threads 4 --no-spin` (`u4nospin`) | detector p50 2.55–2.56 / p99 2.9–7.7; landmarks p50 3.46–4.25 / p99 4.9–5.5 | 3 | spinning off: p50 similar, tail clearly worse |
 
 ## Notes / Deviations
+- **T1 expected observation refuted at 1 thread (2026-12-17):** the landmark model takes 7.14 ms p50 on one P-core with the prebuilt CPU EP (README budget 1–3 ms, plan threshold 5 ms). It scales to 4.5 ms (2 threads) and 3.3 ms (4 threads, spinning). G2's p50 < 5 ms is therefore reachable only with ~4 intra-op threads and little headroom; Open Question 1 updated. Not a stop: Wave 2 proceeds, T9 decides with the real loop.
+- **Deviations in T1:** `models/` was already in `.gitignore` (no edit). `ort` needs a TLS feature for `download-binaries`; the plan's feature list omitted it → `tls-rustls` (OpenSSL headers absent for `tls-native`). ONNX Runtime allows one environment per process → shared `OnceLock` env. No unit test for the backend: the only meaningful check needs the models (the `infer` example is the verification; a model-gated test would silently pass on a fresh checkout).
 
 ## Follow-ups
 

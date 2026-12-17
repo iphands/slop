@@ -5,6 +5,7 @@ members = [
     "crates/glassd",
     "crates/glass-client",
     "crates/glass-capture",
+    "crates/glass-track",
     "tools/glass-cat",
     "tools/glass-probe",
     "examples/window",
@@ -21,6 +22,7 @@ repository = "https://github.com/iphands/slop"
 glass-proto = { path = "crates/glass-proto" }
 glass-client = { path = "crates/glass-client" }
 glass-capture = { path = "crates/glass-capture" }
+glass-track = { path = "crates/glass-track" }
 bytemuck = { version = "1.25", features = ["derive"] }
 rustix = { version = "1.1", features = ["net", "time", "fs", "process", "thread", "event", "stdio", "mm"] }
 clap = { version = "4.6", features = ["derive"] }
@@ -35,6 +37,8 @@ glam = { version = "0.34", features = ["bytemuck"] }
 pollster = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+# Pre-release: pin exactly. Prebuilt ONNX Runtime 1.31 (CPU EP on aarch64 Linux; no XNNPACK build).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "tracing", "download-binaries", "tls-rustls", "copy-dylibs", "api-31"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
