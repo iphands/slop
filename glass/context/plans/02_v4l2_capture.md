@@ -321,7 +321,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 - [x] T1: `select_mode` tests pass: apple-isp table → NV12 640x480@30; UVC table → YUYV 320x240@60 (MJPEG excluded)
 - [x] T2: smoke example: ~33.3 ms deltas, no gaps idle, timestamp flag recorded
 - [x] T3: `apple-isp` control table recorded verbatim in `context/v4l2.md` (even if no exposure control)
-- [ ] T4: `glass-probe` exit 0 at ~30 fps; PGM snapshot looked at and recognisable
+- [x] T4: `glass-probe` exit 0 at ~30 fps; PGM snapshot looked at and recognisable
 - [ ] T5: ≥ 6 capture files; Evidence rows with mean + spread per variant
 - [x] T6: `glassd --device` → `glass-cat --check --stats` exit 0 at ~30 Hz; publish−capture p50/p99 recorded (3 runs)
 - [ ] T7: `[TODO]`s in `v4l2.md` resolved or listed in Follow-ups; README commands run as written
