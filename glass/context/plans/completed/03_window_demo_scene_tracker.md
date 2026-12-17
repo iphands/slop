@@ -2,9 +2,9 @@
 
 ## Overview
 
-- Status: 100% complete (8/8 tasks)
+- Status: 100% complete (8/8 tasks) — closed 2026-12-17
 - Start date: 2026-12-17
-- Plan: `context/plans/03_window_demo_scene.md`
+- Plan: `context/plans/completed/03_window_demo_scene.md`
 - Evidence: screenshots (`grim`) and `--bench` output in `captures/window_<date>_<variant>_<run>.*` (gitignored). Display: M2 Air eDP-1 2560x1600, Wayland, Asahi Vulkan.
 
 ## Resume Instructions
@@ -17,9 +17,9 @@
 
 ## Open Unknowns
 
-- Which adapter wgpu picks on Asahi (Asahi GPU vs llvmpipe)? (T1)
-- Is `Mailbox` offered? (T1)
-- Does winit 0.30 `outer_position()` work on this Wayland compositor? (T1)
+- ~~Which adapter wgpu picks on Asahi (Asahi GPU vs llvmpipe)? (T1)~~ RESOLVED (T1): Apple M2 (G14G B0), Vulkan/Honeykrisp, Mesa 26.2.8 — not llvmpipe
+- ~~Is `Mailbox` offered? (T1)~~ RESOLVED (T1): yes — [Mailbox, Fifo, Immediate] on Wayland; X11 adds FifoRelaxed
+- ~~Does winit 0.30 `outer_position()` work on this Wayland compositor? (T1)~~ RESOLVED (T1): no on Wayland (unsupported); yes under X11
 - ~~Physical visible size of the panel? (T6)~~ RESOLVED (T6): the spec size 290.3 x 181.4 mm (2560x1600 at 224 ppi) is right; the --debug-grid 10 cm lines measure 10 cm against a ruler (user, 2026-12-17)
 
 ## Progress
@@ -63,9 +63,9 @@ the last three always carry a reason in the row's Notes cell.
 
 | Follow-up | Why | Lands in |
 |-----------|-----|----------|
-| Live-tracking check of the illusion (real head, not `--fake`/mouse) | needs the tracking plan | tracking plan |
-| Human on-display checks: fullscreen shows the scene (not just --capture), Esc exits, F toggles fullscreen | session was locked for the whole autonomous run; Wayland gives a hidden surface no frame callbacks | Plan 03 close (human) |
-| Human live checks for T5: with glassd --fake the scene sways continuously (screen-plane fixed, depth layers opposite); mouse moves the eye; wheel changes depth; M toggles source; R recenters; title HUD updates | locked session renders exactly one frame (no Wayland frame callbacks), so time-varying behaviour could not be observed | Plan 03 close (human) |
+| ~~Live-tracking check of the illusion (real head, not `--fake`/mouse)~~ | DONE (user, 2026-12-17, during Plan 04 T8): live tracking gives the window effect with `mirrored = false`; the per-axis sign record stays with Plan 04 T8 | — |
+| ~~Human on-display checks: fullscreen shows the scene (not just --capture), Esc exits, F toggles fullscreen~~ | DONE (2026-12-17): fullscreen screenshots at close; the user confirmed Esc and F. F crashed under X11 — fixed in c97c218 (deferred Suboptimal reconfigure), user-confirmed | — |
+| ~~Human live checks for T5: with glassd --fake the scene sways continuously (screen-plane fixed, depth layers opposite); mouse moves the eye; wheel changes depth; M toggles source; R recenters; title HUD updates~~ | DONE (2026-12-17): two fullscreen screenshots 1.5 s apart show the sway with the front edges pinned; the user confirmed mouse + wheel, M, R and the title HUD | — |
 | ~~Ruler check of --debug-grid (10 cells = 10.0 cm ± 2 mm) and the measured visible panel size into glass.example.toml (+ distilled.md)~~ | DONE (T6, 2026-12-17): the user's ruler check passed; the spec size is kept (panel edges not measured) | — |
 | ~~T7 measurements: glassd --fake + `glass-window --bench 20` ×3 default, ×3 --no-shadows, ×3 --msaa 1 (cold and after 5 min warm), into Evidence; then harvest frame-time results into distilled.md/README~~ | DONE (T7, 2026-12-17): 9 consecutive runs over ~3.3 min, no drift; a separate 5-min-warm set was not run | — |
 | GPU render time per frame (timestamp queries) | `--bench` measures CPU encode + present cadence; at 60 Hz vsync every variant hits 16.67 ms, so GPU cost and headroom are invisible | a later client/perf plan |

@@ -21,7 +21,6 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
 - **Plan 04** — Face, eye and 6DoF head tracking: in progress, 7/10 tasks done; T8 coded — left/right settled by the user's A/B (e10e48b, unmirrored default); up/down/near/far still to record. ⚠ landmarks 5.6 ms on real input > G2 p50 5 ms (OQ1).
-- **Plan 03** — Demo client (glass-window): all 8 tasks done — ready for `/hands-plan close 03`.
 
 ## Plans <!-- hp:plans -->
 
@@ -31,7 +30,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 |------|-------|-----------|--------|-------|
 | 01 | Workspace, packet protocol and Unix-socket IPC | — | done | Done 2026-12-16: packet v1, glassd --fake, glass-cat, Rust + C clients; gate 1–5 green; 278-pkt stall buffer, p50 ~30 µs. |
 | 02 | V4L2 webcam capture (fastest mode, drain-to-newest) | 01 | done | Done 2026-12-17: own MMAP drain-to-newest ring, glass-probe, glassd camera mode; apple-isp 29.29 fps lit (G1 −2.4 %), mirrored, no controls. |
-| 03 | Demo client: a window into a lit 3D box room | 01 | in-progress | wgpu+winit, Kooima off-axis, shadowed PBR-lite scene, socket/mouse eye source. |
+| 03 | Demo client: a window into a lit 3D box room | 01 | done | Done 2026-12-17: wgpu/Kooima lit room, 60 Hz steady (CPU 0.09 ms/frame), ruler-checked screen size; X11 toggle crash fixed; Wayland preferred. |
 | 04 | Face, eye and 6DoF head tracking in glassd | 01, 02 | in-progress | ort CPU EP (no prebuilt XNNPACK); Qualcomm BlazeFace + PINTO FaceMeshV2 478-pt ONNX; EPnP+LM; One Euro. |
 
 ## Dependency Chain

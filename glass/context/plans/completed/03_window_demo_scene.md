@@ -1,6 +1,6 @@
 # Plan 03 — Demo client: a window into a lit 3D box room
 
-> **Status**: in-progress
+> **Status**: done
 > **Created**: 2026-12-16
 > **Depends on**: Plan 01
 > **Goal**: `glass-window`, a wgpu + winit client that renders a box room full of good-looking lit objects behind (and in front of) the screen through a Kooima off-axis projection. The eye position comes from the glass socket, or from the mouse when no tracker is running, so the monitor reads as a pane of glass.
@@ -294,16 +294,16 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 
 ## Open Questions / Risks
 
-1. **Is the effect above noise?** Frame-time variant comparisons need 3 runs each; deltas inside
+1. **Is the effect above noise?** — ANSWERED (T7): present interval within noise across variants; CPU p50 −15 µs without shadows/MSAA is outside the spread. Frame-time variant comparisons need 3 runs each; deltas inside
    the spread are "within noise".
-2. **Does it survive a restart?** GPU clocks/thermal state on the fanless M2 change frame time;
+2. **Does it survive a restart?** — DEFERRED: 9 consecutive bench runs (~3.3 min) showed no drift; a separate cold vs 5-min-warm set was not run. GPU clocks/thermal state on the fanless M2 change frame time;
    re-run T7's default variant cold and after 5 min warm, record both.
-3. **Risk: wgpu picks llvmpipe instead of the Asahi GPU.** *Mitigation*: T1 logs the adapter;
+3. **Risk: wgpu picks llvmpipe instead of the Asahi GPU.** — RESOLVED (T1): Honeykrisp on the M2 GPU. *Mitigation*: T1 logs the adapter;
    force `HighPerformance` + Vulkan backend; if still software, stop and record (SERIES constraint).
-4. **Risk: Mailbox not offered on Asahi/Wayland → Fifo adds up to a frame of latency.**
+4. **Risk: Mailbox not offered on Asahi/Wayland → Fifo adds up to a frame of latency.** — RESOLVED (T1): Mailbox offered and used.
    *Mitigation*: log the capability list; prediction (`est_present_delay`) compensates; record which
    mode was used in Evidence.
-5. **Risk: wrong physical screen size makes the world "swim".** *Mitigation*: T6 ruler check with
+5. **Risk: wrong physical screen size makes the world "swim".** — RESOLVED (T6): ruler check passed on the spec size. *Mitigation*: T6 ruler check with
    the on-glass cm grid.
 6. **Question: mono only — which eye?** `viewpoint` (eye midpoint) per README. Dominant-eye offset —
    deferred — revisit once live tracking exists.
@@ -322,6 +322,6 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 - [x] T6: debug grid matches a ruler within ±2 mm per 10 cm; measured panel size committed in `glass.example.toml` — 2026-12-17: user ruler check, 10 cm lines = 10 cm; the spec size is kept with a 'checked' note (**'measured panel size' as written: done indirectly**, see tracker Notes)
 - [x] T7: Evidence has frame time + present interval p50/p99 for 3 runs × variants — 2026-12-17: 9 runs, present p99 17.0–17.2 ms, CPU p99 ≤ 0.16 ms
 - [x] T8: README commands run as written; `-p window` gone
-- [ ] All: the project gate (Rule A) passes on the final commit (steps 1–5 and 7)
-- [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
-- [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
+- [x] All: the project gate (Rule A) passes on the final commit (steps 1–5 and 7) — 4f2116e: 109 tests, C ABI, IPC check ok, fullscreen screenshot on Wayland
+- [x] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read (wgpu.md, distilled.md, pitfalls.md; T8 + T6/T7 + the T1 crash fix)
+- [x] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
