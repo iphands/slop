@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-None in progress — next up: Plan 05 (inference performance on the M2; `/hands-plan new` to write it — only its SERIES row exists).
+None in progress — next up: Plan 05 (`/hands-plan resume 05`).
 
 ## Plans <!-- hp:plans -->
 
@@ -32,7 +32,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 02 | V4L2 webcam capture (fastest mode, drain-to-newest) | 01 | done | Done 2026-12-17: own MMAP drain-to-newest ring, glass-probe, glassd camera mode; apple-isp 29.29 fps lit (G1 −2.4 %), unmirrored, no controls. |
 | 03 | Demo client: a window into a lit 3D box room | 01 | done | Done 2026-12-17: wgpu/Kooima lit room, 60 Hz steady (CPU 0.09 ms/frame), ruler-checked screen size; X11 toggle crash fixed; Wayland preferred. |
 | 04 | Face, eye and 6DoF head tracking in glassd | 01, 02 | done | Done 2026-12-17: live FE tracking, all axis signs verified; G2 refuted on M2 (p50 9.1–9.4 ms pinned: landmarks at schedutil clocks); jitter inconclusive. |
-| 05 | Inference performance on the M2 (meet G2) | 04 | pending | Pin to P-cores by default; keep clocks up per frame (uclamp.min); then XNNPACK/tract/fp16/PReLU rewrite for the ~9 ms landmark model. |
+| 05 | Inference performance on the M2 (meet G2) | 04 | pending | Wave 1: uclamp.min (probe: 9.1 → 5.6 ms, unprivileged) + P-core placement; Wave 2: per-op profile, XNNPACK source build, tract, model rewrites. |
 | 06 | Calibration: intrinsics, face scale, accuracy, static-target jitter | 04 | pending | FOV/intrinsics, canonical-face vs real user, depth/lateral accuracy (tape), G3 jitter with a static target. Plan 04 tracker Follow-ups. |
 
 ## Dependency Chain
