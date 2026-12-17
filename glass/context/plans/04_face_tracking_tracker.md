@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 10% complete (1/10 tasks)
+- Status: 20% complete (2/10 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/04_face_tracking.md`
 - Evidence: `captures/` (gitignored): `frame_<date>_<pose>_640x480.nv12` dumps, `p4_*` overlays,
@@ -28,7 +28,7 @@
 
 - ~~Landmark model I/O names, flat layout, coordinate units, input value range (T1).~~ RESOLVED (T1): input `input_12 [1,3,256,256]`; outputs `Identity [1,1,1,1434]` (478×3), `Identity_1 [1,1,1,1]` presence logit, `Identity_2 [1,1]` (1.0, unknown). Coordinate units and input range: T5 (needs a real face).
 - Detector score activation and box units (T4).
-- Which iris block is the user's left (T5); whether the camera image is mirrored (T2, T8).
+- ~~Which iris block is the user's left (T5); whether the camera image is mirrored (T2, T8).~~ PARTLY RESOLVED (T2): the camera image is **not mirrored** — it is the camera's view (user's right hand appears on the image left; moving to the user's left moves the face to the image right; up is up). README camera frame (+X = user's right) therefore needs x_cam = −(u − cx) scaling. Iris sides: still T5.
 - Whether `ort`'s run allocates per frame (T8).
 
 ## Progress
@@ -36,7 +36,7 @@
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
 | 1 | T1: glass-track crate, ort CPU backend, fetch_models.sh, inference smoke | `crates/glass-track/`, `tools/fetch_models.sh` | done | fetch_models.sh: 4 files fetched, 2nd run all cached, hashes = pins; a wrong existing file → exit 1, untouched. ort rc.15 builds with tls-rustls (tls-native needs OpenSSL headers, absent), ORT 1.31 CPU static-linked from ~/.cache/ort.pyke.io. I/O recorded in ort.md. Landmarks p50 7.14 ms @1 thread, 4.5 @2, 3.35 @4 (spin) → expected ≤3 ms **refuted** at 1 thread; G2 p50 still plausible at 4 threads (OQ1 updated). |
-| 2 | T2: glass-probe --dump-nv12 + pose set | `tools/glass-probe/src/main.rs` | in-progress | `--dump-nv12` done: tight NV12 (stride padding dropped, unit test), 460 800 B for 640x480, converts to a correct colour image via ffmpeg (looked at: `captures/frame_2026-12-17_test_640x480.nv12`, user centred). Errors unless the mode is NV12. Waiting on the human pose set + mirroring check. |
+| 2 | T2: glass-probe --dump-nv12 + pose set | `tools/glass-probe/src/main.rs` | done | `--dump-nv12`: tight NV12 (unit test), 460 800 B. Pose set captured by the user (`captures/frame_2026-12-17_{centre,left,right,up,down,near,far,righthand,noface}_640x480.nv12`), all 460 800 B, contact sheet looked at: every pose as asked; noface has only a shoulder. **Not mirrored**: the user's left → image right, raised right hand → image left; up → image up (no vertical flip). |
 | 3 | T3: NV12 rotated-ROI warp | `crates/glass-track/src/warp.rs` | pending | |
 | 4 | T4: detector decode + NMS | `crates/glass-track/src/detect.rs` | pending | |
 | 5 | T5: landmarks + detect-on-loss tracker | `crates/glass-track/src/{landmarks,tracker}.rs` | pending | |
@@ -63,6 +63,7 @@ the last three always carry a reason in the row's Notes cell.
 ## Notes / Deviations
 - **T1 expected observation refuted at 1 thread (2026-12-17):** the landmark model takes 7.14 ms p50 on one P-core with the prebuilt CPU EP (README budget 1–3 ms, plan threshold 5 ms). It scales to 4.5 ms (2 threads) and 3.3 ms (4 threads, spinning). G2's p50 < 5 ms is therefore reachable only with ~4 intra-op threads and little headroom; Open Question 1 updated. Not a stop: Wave 2 proceeds, T9 decides with the real loop.
 - **Deviations in T1:** `models/` was already in `.gitignore` (no edit). `ort` needs a TLS feature for `download-binaries`; the plan's feature list omitted it → `tls-rustls` (OpenSSL headers absent for `tls-native`). ONNX Runtime allows one environment per process → shared `OnceLock` env. No unit test for the backend: the only meaningful check needs the models (the `infer` example is the verification; a model-gated test would silently pass on a fresh checkout).
+- **Mirroring settled (T2, 2026-12-17):** apple-isp delivers the camera's own view, not a selfie mirror. T7's camera-frame conversion must negate image x to get README's +X = user's right; T8's live sign check confirms it end to end.
 
 ## Follow-ups
 
