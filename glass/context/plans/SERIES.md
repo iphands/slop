@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-None in progress — next up: Plan 05 (`/hands-plan resume 05`).
+- **Plan 05** — Inference performance on the M2 (meet G2): in progress, 0/10 tasks done; next T1 (scheduling helper + duty-cycle matrix).
 
 ## Plans <!-- hp:plans -->
 
@@ -32,7 +32,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 02 | V4L2 webcam capture (fastest mode, drain-to-newest) | 01 | done | Done 2026-12-17: own MMAP drain-to-newest ring, glass-probe, glassd camera mode; apple-isp 29.29 fps lit (G1 −2.4 %), unmirrored, no controls. |
 | 03 | Demo client: a window into a lit 3D box room | 01 | done | Done 2026-12-17: wgpu/Kooima lit room, 60 Hz steady (CPU 0.09 ms/frame), ruler-checked screen size; X11 toggle crash fixed; Wayland preferred. |
 | 04 | Face, eye and 6DoF head tracking in glassd | 01, 02 | done | Done 2026-12-17: live FE tracking, all axis signs verified; G2 refuted on M2 (p50 9.1–9.4 ms pinned: landmarks at schedutil clocks); jitter inconclusive. |
-| 05 | Inference performance on the M2 (meet G2) | 04 | pending | Wave 1: uclamp.min (probe: 9.1 → 5.6 ms, unprivileged) + P-core placement; Wave 2: per-op profile, XNNPACK source build, tract, model rewrites. |
+| 05 | Inference performance on the M2 (meet G2) | 04 | in-progress | Wave 1: uclamp.min (probe: 9.1 → 5.6 ms, unprivileged) + P-core placement; Wave 2: per-op profile, XNNPACK source build, tract, model rewrites. |
 | 06 | Calibration: intrinsics, face scale, accuracy, static-target jitter | 04 | pending | FOV/intrinsics, face scale, depth/lateral accuracy, G3 static-target jitter (Plan 04 Follow-ups). Baseline: 2026-12-17 tape check in distilled.md (range ±6.5 %, angle ≤ 3°). |
 | 07 | Debug world view: dummy user + laptop, view switching and PiP in glass-window | 03, 04 | done | Done 2026-12-17: world view (dummy, laptop with live view, frustum, webcam cone) + PiP via 1/2/P/Tab; user-confirmed live; real path unchanged, world/pip +0.05 ms, 60 Hz. |
 

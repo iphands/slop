@@ -8,5 +8,6 @@ pub mod frames;
 pub mod landmarks;
 pub mod pipeline;
 pub mod pose;
+pub mod sched;
 pub mod tracker;
 pub mod warp;

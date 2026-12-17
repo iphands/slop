@@ -3,7 +3,7 @@
 ## Overview
 
 - Status: 0% complete (0/10 tasks)
-- Start date: — (set when T1 starts)
+- Start date: 2026-12-17
 - Plan: `context/plans/05_inference_perf_m2.md`
 - Evidence: `captures/p05_*` (gitignored) + the Evidence table below. M2 Air, Asahi aarch64,
   tuned `balanced` (schedutil) unless a row says otherwise. Pre-plan probe:
@@ -29,7 +29,7 @@
 
 ## Open Unknowns
 
-- `sched_setattr` in rustix 1.1? (T1)
+- ~~`sched_setattr` in rustix 1.1? (T1)~~ RESOLVED (T1): not in rustix 1.1.6 (only `sched_setaffinity`, `rustix-1.1.6/src/thread/sched.rs:127`); `libc::syscall(SYS_sched_setattr)` with our own VER1 struct.
 - EAS keeps `uclamp.min`=1024 threads on the P-cores without pinning? (T1)
 - p99 worse with uclamp 1024 in the probe — real or noise? (T1, plan Open Question 2)
 - ORT source tag for `api-31`, build prerequisites, python 3.15 acceptance (T6)
@@ -38,7 +38,7 @@
 
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
-| 1 | T1: scheduling helper + duty-cycle matrix | `glass-track/src/sched.rs`, `examples/lm_timing.rs` | pending | |
+| 1 | T1: scheduling helper + duty-cycle matrix | `glass-track/src/sched.rs`, `examples/lm_timing.rs` | in-progress | Code done + verified: 6 `sched` tests pass (fake-sysfs parse, unprivileged round trip, thread inheritance); `lm_timing --uclamp-min 1024` → `uclamp.min 1024 (effective 1024)`; with 768, main + 3 ORT pool threads all read 768/768. Matrix not run: tuned was `throughput-performance` (governor `performance`), not `balanced` — asked the user. |
 | 2 | T2: glassd sets `uclamp.min` by default | `glassd/src/main.rs` | pending | |
 | 3 | T3: P-core placement by default (conditional) | `glassd/src/main.rs` | pending | |
 | 4 | T4: live measurement after Wave 1 | tracker Evidence | pending | human: face in view |
@@ -59,6 +59,11 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-17 | Pre-plan probe: `taskset -c 4-7 [uclamp_exec MIN] lm_timing $F --threads 4 --gap-ms 25`, release @ 3da494f tree, tuned `balanced`; `captures/p05_probe_2026-12-17/` | none: p50 9.06–9.14 ms; 1024: p50 5.63–5.66 ms; 512: p50 8.91–10.30 ms | 2 per setting | p99 noisy (1024: 12.6–13.3; one 512 run 44 ms) — not yet a P1-grade result; T1 repeats it |
 
 ## Notes / Deviations
+
+- **T1, Key Fact correction:** the plan says `libc` has no `sched_attr` struct. libc 0.2.191 does have one (`src/unix/linux_like/linux/mod.rs:970`), but it is the 48-byte VER0 layout, with no `sched_util_min/max` fields, so the plan's own 56-byte `#[repr(C)]` struct is still needed. libc supplies `SYS_sched_setattr` and the `SCHED_FLAG_*` constants.
+- **T1, Key Fact confirmed:** every cgroup level from `user.slice` down to the tmux scope under `user@1000.service/app.slice` has `cpu.uclamp.min` = 0.00 and `cpu.uclamp.max` = `max` (2026-12-17); nothing caps the clamp.
+- **T1, environment:** at 14:33 on 2026-12-17 `tuned-adm active` reported `throughput-performance` (both policies governor `performance`, P-cluster at 3204 MHz), not the user's normal `balanced`. Under that governor uclamp has nothing to fix, so the matrix waits for `balanced`. Not changed by this session.
+- **Gate note:** glassd's banner read `5fb3e64` (no `-dirty`) with unstaged edits. This is known (`distilled.md`, build.rs reruns only on HEAD/index/ref changes). T1 does not change glassd; for T2, stage before building so the banner proves the build.
 
 ## Follow-ups
 

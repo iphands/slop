@@ -29,6 +29,7 @@ clap = { version = "4.6", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
+libc = "0.2"
 signal-hook = "0.4"
 v4l = "0.14"
 wgpu = "31"

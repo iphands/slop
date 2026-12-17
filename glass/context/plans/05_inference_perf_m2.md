@@ -1,6 +1,6 @@
 # Plan 05 — Inference performance on the M2 (meet G2)
 
-> **Status**: pending
+> **Status**: in-progress
 > **Created**: 2026-12-17
 > **Depends on**: Plan 04
 > **Goal**: Bring glassd's live capture→publish latency on the M2 to G2 (p50 < 5 ms, p99 < 8 ms) under the user's normal tuned `balanced` profile.

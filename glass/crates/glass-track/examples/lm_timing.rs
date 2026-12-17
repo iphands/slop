@@ -2,6 +2,8 @@
 //! faster than any real or random image, so benchmarks must use real crops.
 //!
 //!   cargo run --release -p glass-track --example lm_timing -- captures/frame_..._centre_640x480.nv12 --threads 4
+//!
+//! `--gap-ms 25` reproduces glassd's 30 fps duty cycle; `--uclamp-min N` sets a clock floor (Plan 05).
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -26,6 +28,10 @@ struct Args {
     /// cores idle between frames and schedutil lowers their clock (Plan 04 T9).
     #[arg(long, default_value_t = 0)]
     gap_ms: u64,
+    /// Set this thread's `uclamp.min` (0..=1024) before the session loads, so ORT's pool threads
+    /// inherit it (Plan 05). Unset = leave the scheduler alone.
+    #[arg(long)]
+    uclamp_min: Option<u32>,
 }
 
 fn main() -> Result<()> {
@@ -34,6 +40,11 @@ fn main() -> Result<()> {
     let [cx, cy, size, angle] = r[..] else {
         anyhow::bail!("--roi cx,cy,size,angle")
     };
+    if let Some(v) = a.uclamp_min {
+        glass_track::sched::set_uclamp_min(v).context("sched_setattr(UTIL_CLAMP_MIN)")?;
+        let (req, eff) = glass_track::sched::uclamp_min()?;
+        println!("uclamp.min {req} (effective {eff})");
+    }
     let opts = OrtOptions {
         intra_threads: a.threads,
         spinning: true,
