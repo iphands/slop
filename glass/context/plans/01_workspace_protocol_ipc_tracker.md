@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 78% complete (7/9 tasks)
+- Status: 89% complete (8/9 tasks)
 - Start date: 2026-12-16
 - Plan: `context/plans/01_workspace_protocol_ipc.md`
 - Evidence: `glass-cat --stats` and `cargo test --test ipc -- --nocapture` output; raw text in `captures/` (gitignored). Dev box: M2 Air, Asahi, aarch64.
@@ -26,7 +26,7 @@
 | 5 | T5: `glassd` bin `--fake` + SHA banner | `crates/glassd/src/{main,fake}.rs`, `build.rs` | done | Socket created (srwx) while running, unlinked after SIGTERM (exit 0); banner `glassd 0.1.0 (bf749e3-dirty)` vs HEAD bf749e3 + uncommitted work. 3 fake-path unit tests. Signals via signal-hook 0.4 flag. |
 | 6 | T6: IPC integration tests | `crates/glassd/tests/ipc.rs` | done | 3 passed. Stalled client: max publish 34–233 µs (debug, 3 runs), absorbed 278 pkts before EAGAIN (3/3), live client 20000/20000, 0 gaps. Pacing ~20 kHz (see Notes). |
 | 7 | T7: `glass-cat` | `tools/glass-cat` | done | --count 1200 --check --stats ×3 vs glassd --fake: check ok, 120.00 Hz, 0 gaps, exit 0; missing socket → exit 1 with hint. 2 unit tests (percentiles, flags). |
-| 8 | T8: C header, client, example | `include/glass.h`, `clients/c/` | pending | |
+| 8 | T8: C header, client, example | `include/glass.h`, `clients/c/` | done | gcc + clang -Werror build; header parses as C++17; corrupted copy (double confidence) fails size + offset asserts. Live: 60 packets, 0 gaps; seq 61 = (80.4, 50.2, 627.5) mm, identical to glass-cat's seq 61. |
 | 9 | T9: Gate, docs, context | `README.md`, `context/distilled.md` | pending | |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
@@ -38,6 +38,7 @@ the last three always carry a reason in the row's Notes cell.
 |------|------------------------------------|--------|------|----------------|
 | 2026-12-16 | `cargo test -p glassd --test ipc stalled -- --nocapture` (debug build, M2 Air, 20 000 pkts, 2 clients, one never reads) | max single publish: 34.0 / 233.1 / 76.0 µs; stalled client absorbed 278 pkts before first EAGAIN; drops [19722 or 19723, 0]; live 20000/20000, 0 gaps | 3 | max-publish spread is wide (debug build, scheduler noise) but all < 1 ms bound; absorbed count identical in all runs |
 | 2026-12-16 | release `glassd --fake` (120 Hz) + `glass-cat --count 1200 --check --stats --quiet`; `captures/glasscat_2026-12-16_fake120_{1,2,3}.txt` | publish→recv p50 23.8 / 30.5 / 30.1 µs; p99 247.9 / 490.4 / 444.7 µs; max 3.98 / 3.64 / 4.53 ms; rate 120.00 Hz, 0 gaps | 3 | p99 spread ~250 µs; ms-scale max = client wake-up under desktop load (glass-cat not RT/pinned). capture→publish ≈ 1.00 ms is the synthetic offset --fake sets, not a measurement |
+| 2026-12-16 | `target/glass_c_example 60` vs release `glassd --fake` | 60 packets, 0 seq gaps, 0 decode errors; x ∈ [80, 119] mm, z ∈ [627, 651] mm; seq 61 decodes to the same viewpoint as glass-cat's seq 61 | 1 | functional check, not a measurement |
 
 ## Notes / Deviations
 - **T1+T2 one commit** (plan Open Question 6 realised): `cargo metadata` with `members = ["crates/*", "tools/*"]` and no crates → `failed to read .../crates/*/Cargo.toml: No such file or directory`. Globs that match nothing are an error, so members are listed explicitly and each task adds its crate.
