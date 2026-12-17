@@ -1,6 +1,6 @@
 # Plan 08 — Recorded-frame replay source: tracking tests without a human at the camera
 
-> **Status**: pending
+> **Status**: in-progress
 > **Created**: 2026-12-17
 > **Depends on**: Plan 02, Plan 04
 > **Goal**: `glass-probe --record` writes a looping-safe NV12 clip once, and `glassd --replay <clip> --replay-fps N` tracks it through the same hot path as the camera, so latency and axis-sign checks run unattended.
@@ -261,7 +261,7 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 
 ## Verification Checklist
 
-- [ ] T1: a 60-frame recording is 27 648 064 B, decodes, with 0 gaps / 0 drained; rec tests pass
+- [x] T1: a 60-frame recording is 27 648 064 B, decodes, with 0 gaps / 0 drained; rec tests pass
 - [ ] T2: `glassd --no-track` on the camera: `check: ok`, ~29 Hz, same log format; glassd tests pass
 - [ ] T3: replay at 30/60/120 fps: rate within 1 %, `check: ok`, 0 seq gaps, `FE--` packets
 - [ ] T4: both clips recorded with 0 gaps/drained; sha256 + frame counts in Evidence

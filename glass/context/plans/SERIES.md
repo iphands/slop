@@ -21,7 +21,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
 - **Plan 05** — Inference performance on the M2 (meet G2): in progress, 3/10 tasks done; T4 **blocked on Plan 08** (replay source). Wave 2's T5 and T7 do not need it.
-- **Plan 08** — Recorded-frame replay source: next up, 0/6 tasks; next T1 (`.glassrec` + `glass-probe --record`).
+- **Plan 08** — Recorded-frame replay source: in progress, 1/6 tasks done; next T2 (extract `FrameLoop`).
 
 ## Plans <!-- hp:plans -->
 
@@ -36,7 +36,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 05 | Inference performance on the M2 (meet G2) | 04, 08 | in-progress | Wave 1: uclamp.min (probe: 9.1 → 5.6 ms, unprivileged) + P-core placement; Wave 2: per-op profile, XNNPACK source build, tract, model rewrites. |
 | 06 | Calibration: intrinsics, face scale, accuracy, static-target jitter | 04 | pending | FOV/intrinsics, face scale, depth/lateral accuracy, G3 static-target jitter (Plan 04 Follow-ups). Baseline: 2026-12-17 tape check in distilled.md (range ±6.5 %, angle ≤ 3°). |
 | 07 | Debug world view: dummy user + laptop, view switching and PiP in glass-window | 03, 04 | done | Done 2026-12-17: world view (dummy, laptop with live view, frustum, webcam cone) + PiP via 1/2/P/Tab; user-confirmed live; real path unchanged, world/pip +0.05 ms, 60 Hz. |
-| 08 | Recorded-frame replay source: tracking tests without a human at the camera | 02, 04 | pending | `glass-probe --record` (still 90 s + prompted moves clips), `glassd --replay --replay-fps N` (ping-pong, drain on overrun), replay-vs-live parity, replay gate step 6. |
+| 08 | Recorded-frame replay source: tracking tests without a human at the camera | 02, 04 | in-progress | `glass-probe --record` (still 90 s + prompted moves clips), `glassd --replay --replay-fps N` (ping-pong, drain on overrun), replay-vs-live parity, replay gate step 6. |
 
 ## Dependency Chain
 ```text

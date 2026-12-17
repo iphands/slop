@@ -2,6 +2,7 @@
 //!
 //! * [`list_devices`] / [`auto_device`]: find capture nodes (`VIDEO_CAPTURE` + `STREAMING`).
 //! * [`mode`]: enumerate what a device offers and pick the fastest small raw mode (GOALS G1).
+//! * [`rec`]: the `.glassrec` recorded-clip format (`glass-probe --record`, `glassd --replay`).
 //!
 //! Device, format and control handling use the `v4l` crate. Streaming uses our own MMAP ring
 //! (`ring`), because `v4l::io::mmap::Stream` cannot drain to the newest frame
@@ -10,6 +11,7 @@
 pub mod controls;
 pub mod frame;
 pub mod mode;
+pub mod rec;
 pub mod ring;
 
 use std::path::{Path, PathBuf};
@@ -17,6 +19,7 @@ use std::path::{Path, PathBuf};
 pub use controls::{Exposure, ExposureOutcome, apply_exposure, list_controls};
 pub use frame::{Frame, PlaneLayout, plane_layout};
 pub use mode::{Mode, Prefs, enumerate_modes, parse_mode, select_mode};
+pub use rec::{Clip, RecHeader, RecWriter};
 pub use ring::{Capture, Negotiated, TimestampSource};
 
 /// Whether a `/dev/video*` node can be used by glass.

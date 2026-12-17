@@ -1,6 +1,10 @@
 //! glass-probe: list cameras and modes, dump controls, stream N frames and report delivered fps,
 //! inter-frame jitter, sequence gaps, drains and DQBUF latency. Exit 1 when the delivered fps is
 //! more than 2% off the selected mode's nominal rate (GOALS G1, mechanical); exit 2 on error.
+//!
+//! `--record <file>` writes every streamed frame to a `.glassrec` clip for `glassd --replay`
+//! (Plan 08). It exits 0 only if the clip is continuous (no seq gaps, nothing drained), whatever
+//! the G1 verdict.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -10,8 +14,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::Parser;
 use glass_capture::{
-    Capture, Exposure, Mode, Prefs, Support, apply_exposure, enumerate_modes, list_controls,
-    list_devices, parse_mode, select_mode,
+    Capture, Exposure, Mode, Prefs, RecWriter, Support, apply_exposure, enumerate_modes,
+    list_controls, list_devices, parse_mode, select_mode,
 };
 
 #[derive(Parser, Debug)]
@@ -47,6 +51,56 @@ struct Args {
     /// MMAP buffers.
     #[arg(long, default_value_t = 3)]
     buffers: u32,
+    /// Record every streamed frame (after a 2 s warm-up) to a `.glassrec` clip (NV12 only).
+    #[arg(long)]
+    record: Option<PathBuf>,
+    /// Cues printed while recording: `still` (sit still), or `moves` (a timed head-move sequence,
+    /// also written to `<record>.cues` as `frame_index cue` lines).
+    #[arg(long, requires = "record", value_parser = ["still", "moves"])]
+    prompts: Option<String>,
+}
+
+/// Frames streamed but not recorded at the start, so auto-exposure settles (~2 s at 30 fps).
+const RECORD_WARMUP: u32 = 60;
+
+/// The `--prompts moves` sequence: (seconds into the clip, cue, what to tell the person).
+const MOVES: [(u32, &str, &str); 12] = [
+    (0, "centre", "face the screen, centred, ~60 cm"),
+    (5, "left", "move your head to YOUR left"),
+    (10, "centre", "back to centre"),
+    (15, "right", "move your head to YOUR right"),
+    (20, "centre", "back to centre"),
+    (25, "up", "raise your head (sit up / lean up)"),
+    (30, "centre", "back to centre"),
+    (35, "down", "lower your head (slouch down)"),
+    (40, "centre", "back to centre"),
+    (45, "near", "lean in towards the screen"),
+    (50, "centre", "back to centre"),
+    (55, "far", "lean back, away from the screen"),
+];
+
+/// Cues for a clip of `frames` frames at `fps`: (frame index, cue, message).
+fn cues(kind: &str, fps: f64, frames: u32) -> Vec<(u32, &'static str, String)> {
+    let at = |s: u32| (s as f64 * fps).round() as u32;
+    match kind {
+        "moves" => MOVES
+            .iter()
+            .map(|&(s, cue, msg)| (at(s), cue, msg.to_string()))
+            .filter(|&(i, ..)| i < frames)
+            .collect(),
+        _ => (0..)
+            .map(|k| k * 15)
+            .map(|s| {
+                let left = (frames as f64 / fps - s as f64).max(0.0);
+                (
+                    at(s),
+                    "still",
+                    format!("sit still, face the screen ({left:.0} s left)"),
+                )
+            })
+            .take_while(|&(i, ..)| i < frames)
+            .collect(),
+    }
 }
 
 /// Percentile (nearest-rank) of a sorted slice.
@@ -269,9 +323,35 @@ fn run(args: Args) -> Result<bool> {
         anyhow::bail!("--dump-nv12 needs an NV12 mode, negotiated {}", neg.mode);
     }
     let mut nv12 = Vec::with_capacity((neg.mode.width * neg.mode.height * 3 / 2) as usize);
+    let mut rec = match &args.record {
+        Some(p) => {
+            if &neg.mode.fourcc != b"NV12" {
+                anyhow::bail!("--record needs an NV12 mode, negotiated {}", neg.mode);
+            }
+            let w = RecWriter::create(
+                p,
+                neg.mode.width,
+                neg.mode.height,
+                (neg.mode.fps() * 1000.0).round() as u32,
+            )
+            .with_context(|| format!("create {}", p.display()))?;
+            eprintln!(">>> warming up for {RECORD_WARMUP} frames (auto-exposure), then recording");
+            Some(w)
+        }
+        None => None,
+    };
+    let cue_list = match (&args.record, args.prompts.as_deref()) {
+        (Some(_), Some(kind)) => cues(kind, neg.mode.fps(), args.frames),
+        _ => Vec::new(),
+    };
+    let warmup = if rec.is_some() { RECORD_WARMUP } else { 0 };
     let mut mono = true;
-    for i in 0..args.frames {
+    for k in 0..warmup + args.frames {
         let f = cap.next_newest(Duration::from_secs(2))?;
+        if k < warmup {
+            continue;
+        }
+        let i = k - warmup;
         mono &= f.ts_from_driver;
         samples.push(Sample {
             t_ns: f.t_ns,
@@ -288,6 +368,21 @@ fn run(args: Args) -> Result<bool> {
                 f.height as usize,
                 &mut luma,
             );
+        }
+        if let Some(w) = rec.as_mut() {
+            if let Some((_, cue, msg)) = cue_list.iter().find(|(at, ..)| *at == i) {
+                eprintln!(">>> [{:5.1} s] {cue:>6}: {msg}", i as f64 / neg.mode.fps());
+            }
+            let uv = f.uv.context("NV12 frame without a chroma plane")?;
+            pack_nv12(
+                f.y,
+                uv,
+                f.stride as usize,
+                f.width as usize,
+                f.height as usize,
+                &mut nv12,
+            );
+            w.push(&nv12)?;
         }
         if args.dump_nv12.is_some() && i + 1 == args.frames {
             let uv = f.uv.context("NV12 frame without a chroma plane")?;
@@ -352,6 +447,36 @@ fn run(args: Args) -> Result<bool> {
     }
     let ok = fps_ok(r.fps, neg.mode.fps());
     println!("G1 fps check (±2%): {}", if ok { "PASS" } else { "FAIL" });
+    if let (Some(w), Some(p)) = (rec, &args.record) {
+        let h = w
+            .finish()
+            .with_context(|| format!("finish {}", p.display()))?;
+        println!(
+            "recording:  {} ({} frames, {}x{}, {} bytes)",
+            p.display(),
+            h.frames,
+            h.width,
+            h.height,
+            h.file_len()
+        );
+        if args.prompts.as_deref() == Some("moves") {
+            let cp = PathBuf::from(format!("{}.cues", p.display()));
+            let text: String = cue_list
+                .iter()
+                .map(|(at, cue, _)| format!("{at} {cue}\n"))
+                .collect();
+            write_bytes(&cp, text.as_bytes())?;
+            println!("cues:       {} ({} cues)", cp.display(), cue_list.len());
+        }
+        if r.seq_gaps > 0 || r.drained > 0 {
+            anyhow::bail!(
+                "recording is NOT continuous ({} seq gaps, {} drained): record again",
+                r.seq_gaps,
+                r.drained
+            );
+        }
+        return Ok(true);
+    }
     Ok(ok)
 }
 
@@ -425,6 +550,24 @@ mod tests {
         assert_eq!(r.seq_gaps, 2);
         assert_eq!(r.drained, 2);
         assert!(analyse(&s[..1]).is_none());
+    }
+
+    #[test]
+    fn record_cues() {
+        let m = cues("moves", 30.0, 1800);
+        assert_eq!(m.len(), 12);
+        assert_eq!((m[1].0, m[1].1), (150, "left"));
+        assert_eq!((m[11].0, m[11].1), (1650, "far"));
+        assert_eq!(
+            cues("moves", 30.0, 300).len(),
+            2,
+            "cues past the clip end are dropped"
+        );
+        let s = cues("still", 30.0, 2700);
+        assert_eq!(
+            s.iter().map(|c| c.0).collect::<Vec<_>>(),
+            [0, 450, 900, 1350, 1800, 2250]
+        );
     }
 
     #[test]

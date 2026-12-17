@@ -2,8 +2,8 @@
 
 ## Overview
 
-- Status: 0% complete (0/6 tasks)
-- Start date: — (set when T1 starts)
+- Status: 17% complete (1/6 tasks)
+- Start date: 2026-12-17
 - Plan: `context/plans/08_replay_source.md`
 - Evidence: `captures/rec_*` (clips) and `captures/p08_*` (gitignored) + the Evidence table below.
   M2 Air, Asahi aarch64, tuned `balanced`, on AC unless a row says otherwise.
@@ -25,14 +25,14 @@
 
 ## Open Unknowns
 
-- Does glass-probe sustain 29.3 fps while writing ~13.5 MB/s? (T1/T4)
+- ~~Does glass-probe sustain 29.3 fps while writing ~13.5 MB/s? (T1/T4)~~ RESOLVED (T1) for 300 frames to `captures/` on the NVMe: 0 gaps, 0 drained, interval p99 34.19 ms. T4's 2700-frame run re-checks it.
 - Replay vs live landmark time and capture→publish? (T5)
 
 ## Progress
 
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
-| 1 | T1: `.glassrec` format + `glass-probe --record` | `glass-capture/src/rec.rs`, `glass-probe` | pending | |
+| 1 | T1: `.glassrec` format + `glass-probe --record` | `glass-capture/src/rec.rs`, `glass-probe` | done | `rec.rs`: `RecHeader`, `RecWriter` (count patched at finish), `Clip::load` (whole file in RAM, size checked); 4 tests. glass-probe `--record`, `--prompts still\|moves` (+ `.cues`), 60-frame warm-up not recorded; record mode exits 0 only if continuous. 60 frames → 27 648 064 B, header `GLASSREC`/v1/NV12/640×480/30 000, 0 gaps. |
 | 2 | T2: extract `FrameLoop` | `glassd/src/camera.rs` | pending | |
 | 3 | T3: `glassd --replay` | `glassd/src/replay.rs`, `main.rs` | pending | |
 | 4 | T4: record the two clips | `captures/rec_*` | pending | human, once |
@@ -46,8 +46,12 @@ the last three always carry a reason in the row's Notes cell.
 
 | Date | What ran (command / build / input) | Result | Runs | Spread / notes |
 |------|------------------------------------|--------|------|----------------|
+| 2026-12-17 | T1: `glass-probe --record <scratch tmpfs>/t.glassrec --frames 60 --prompts moves`, build 4f8d86a + T1 changes, apple-isp | 27 648 064 B (= 64 + 60 × 460 800), 29.284 fps delivered, 0 seq gaps, 0 drained, exit 0 (G1 FAIL, as known) | 1 | functional check |
+| 2026-12-17 | T1: `glass-probe --record captures/rec_test_300.glassrec --frames 300` (NVMe; deleted after) | 138 240 064 B, interval mean 34.149 / p99 34.189 ms, 0 gaps, 0 drained | 1 | write-throughput check |
 
 ## Notes / Deviations
+
+- **T1, additions beyond the plan text:** a 60-frame (~2 s) warm-up is streamed but not recorded, so auto-exposure settles before frame 0. In record mode, glass-probe exits 0 when the clip is continuous even if G1 fails: apple-isp's 29.28 fps fails G1 by design (Plan 02), and that must not mark a good clip bad.
 
 ## Follow-ups
 
