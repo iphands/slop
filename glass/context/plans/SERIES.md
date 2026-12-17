@@ -20,8 +20,8 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 04** — Face, eye and 6DoF head tracking: in progress, 7/10 tasks done; T8 coded, waiting on the user's live sign check (left/right fix in 821bf08). ⚠ landmarks 5.6 ms on real input > G2 p50 5 ms (OQ1).
-- **Plan 03** — Demo client (glass-window): 6/8 done; T6 (ruler check) + T7 (bench runs) blocked on a human at an unlocked screen — code for both is committed. Closes after those two.
+- **Plan 04** — Face, eye and 6DoF head tracking: in progress, 7/10 tasks done; T8 coded — left/right settled by the user's A/B (e10e48b, unmirrored default); up/down/near/far still to record. ⚠ landmarks 5.6 ms on real input > G2 p50 5 ms (OQ1).
+- **Plan 03** — Demo client (glass-window): 7/8 done; T7 measured (60 Hz, no missed frames). T6 (ruler check of --debug-grid) blocked on a person with a ruler — code committed. Closes after it.
 
 ## Plans <!-- hp:plans -->
 

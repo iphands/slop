@@ -55,7 +55,10 @@ section**, which always stays last. Keep it dense.
   accepted. Source: `glass-window` start-up log (`captures/window_2026-12-17_t1.log`).
 - The sRGB path is exact: clearing to linear (0.05, 0.09, 0.16) reads back as sRGB (63, 85, 111),
   1 unique colour over 2559x1599 (`--capture`, Plan 03 T1).
-- Frame-time numbers: **not measured yet** (Plan 03 T7 blocked: session locked) — see Open Questions.
+- Frame time, fullscreen 2559x1599, Mailbox, `glassd --fake` input [LIVE 2026-12-17] (Plan 03 T7, 3 runs ×
+  3 variants, `captures/window_2026-12-17_*`): present interval p50 16.666 ms, p99 17.0–17.2 ms (60 Hz
+  panel, no missed frames in any variant); CPU frame (acquire → present returned) p50 0.088 ms default,
+  0.074 ms with `--no-shadows` or `--msaa 1`, p99 ≤ 0.16 ms. GPU time is hidden by vsync (unmeasured).
 
 ## A locked Wayland session renders one frame and screenshots show the lock colour [LIVE 2026-12-17]
 
@@ -149,5 +152,3 @@ section**, which always stays last. Keep it dense.
 
 - **Physical visible size of the M2 Air panel** — spec-derived 290.3 x 181.4 mm is in use
   (`glass.example.toml`, labelled unmeasured). Needs a ruler + `glass-window --debug-grid` (Plan 03 T6).
-- **glass-window frame time / present interval on the M2** at 2559x1599, default vs `--no-shadows`
-  vs `--msaa 1` (Plan 03 T7) — needs an unlocked session.

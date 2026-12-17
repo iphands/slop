@@ -127,7 +127,7 @@ the "window" turns into a "screen showing a video of a window".
 | PnP + eyes + filter | < 0.2 ms | ~100 points, a few LM iterations |
 | Encode + send | < 0.05 ms | 128-byte packet per client |
 | **Capture → publish** | **< 8 ms p99 (M2), < 5 ms p99 (x86 + NVIDIA)** | Measured from the V4L2 timestamp to the socket send |
-| Client render + present | 1 frame of the display | Use Mailbox/Immediate present plus prediction |
+| Client render + present | 1 frame of the display | Use Mailbox/Immediate present plus prediction. glass-window on the M2 (2559x1599, Mailbox): CPU 0.09 ms/frame, steady 60 Hz present, p99 17.2 ms (measured 2026-12-17) |
 
 Every packet carries `t_capture_ns` (the V4L2 timestamp, `CLOCK_MONOTONIC`) and
 `t_publish_ns`, so any client can measure the tracker's latency and its own.
