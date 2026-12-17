@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 04** — Face, eye and 6DoF head tracking: in progress, 5/10 tasks done; next T6 (EPnP + LM head pose). ⚠ landmarks 5.6 ms on real input > G2 p50 5 ms (OQ1).
+- **Plan 04** — Face, eye and 6DoF head tracking: in progress, 6/10 tasks done; next T7 (eyes, camera→screen, One Euro). ⚠ landmarks 5.6 ms on real input > G2 p50 5 ms (OQ1).
 - **Plan 03** — Demo client (glass-window): 6/8 done; T6 (ruler check) + T7 (bench runs) blocked on a human at an unlocked screen — code for both is committed. Closes after those two.
 - **Plan 02** — V4L2 webcam capture: **blocked** at 4/7 — T4 Verify + T5 need a lit room (dark room → camera returns video black, AE 15 fps); T7 after them. Code is complete; only live measurements remain.
 

@@ -468,7 +468,7 @@ grep -n "TODO" context/ort.md          # → no hit, or each remaining one names
 - [x] T3: warp tests pass; crop PPM looked at — right region, rotation and colours
 - [x] T4: every face dump gets one box with sensible keypoints, the no-face dump none (overlays looked at)
 - [x] T5: 478-point overlays sit on the face in all poses; iris sides named; loss → detector re-runs
-- [ ] T6: synthetic round trip within 1 % depth / 1°; axis-flip mutation fails the tests
+- [x] T6: synthetic round trip within 1 % depth / 1°; axis-flip mutation fails the tests
 - [ ] T7: transform, filter and velocity tests pass; README *Configuration* updated
 - [ ] T8: live — flags `FE` with a face, every `viewpoint` axis has the README sign, `glass-window` follows the head (looked at)
 - [ ] T9: G2 latency and rest jitter recorded, 3 runs per setting, verdict written against the targets

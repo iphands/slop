@@ -9,6 +9,7 @@ rust-version = "1.92"
 
 [dependencies]
 ort.workspace = true
+nalgebra.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 

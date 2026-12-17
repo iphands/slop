@@ -87,6 +87,21 @@ section**, which always stays last. Keep it dense.
   left in apple-isp's unmirrored view), 473–477 = person's left; 33/263 = outer eye corners, image
   left/right (Plan 04 T5 overlays, `captures/p4_lm/`).
 
+## MediaPipe canonical face + stable basis; EPnP+LM head pose costs ~15 µs cold, ~4 µs warm [LIVE 2026-12-17][REPO]
+
+- `canonical_face_model.obj`: 468 `v` lines in **cm**; axes +x = person's **left** (vertex 33, outer
+  corner of the person's right eye, at x −4.45), +y up (chin 152 at y −9.4), +z out of the face (nose
+  tip 1 at z +7.48). Facing an OpenCV camera (x right, y down, z forward) = 180° about x.
+- Stable fit set = `procrustes_landmark_basis` in
+  `mediapipe/modules/face_geometry/data/geometry_pipeline_metadata_landmarks.pbtxt`: 33 ids (eyes,
+  nose, cheekbones, forehead; no lips/jaw), 15 symmetric pairs + 3 midline, weights 0.005–0.12.
+  Copied into `glass-track/src/canonical.rs`.
+- `glass-track/src/pose.rs`: weighted EPnP (PCA control points, 12x12 null vector, scale from control
+  distances, Kabsch) → LM on (ω, t), left-multiplied rotation update, Cholesky on 6x6. Release on M2:
+  cold 14–20 µs, warm 3.8–5.1 µs (4 iters). Real dumps fit to 0.7–3.7 px RMS (near frames worst).
+- nalgebra pitfall: `Rotation3::euler_angles()` returns rotations about **(x, y, z)** — in a camera
+  frame that is (pitch, yaw, roll), not (roll, pitch, yaw) as the names suggest.
+
 ## Open Questions
 
 <!-- Things we believe but have not confirmed. Check here before trusting a related assumption;
