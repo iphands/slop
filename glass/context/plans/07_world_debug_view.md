@@ -479,7 +479,7 @@ Expected: README matches the behaviour T7/T8 observed. Every finding the tracker
 - [x] T3: `cargo test -p glass-window config_camera` → example file gives 70°, (0, 96.7 mm, 0), 0° — 3 pass + start-up log (2026-12-17)
 - [x] T4: `cargo test -p glass-window world_` → frustum through corners, cone apex/tilt sign, nose faces screen, eyes exact, observer sees head + laptop, no reallocation — 10 pass (2026-12-17); no-realloc holds by fixed arrays (tracker note)
 - [ ] T5: `--view pip` capture shows a top-right 25 % bordered inset (pixel scan ±1 px); real-only bench within noise of the pre-T5 baseline (3 + 3 runs in Evidence) — *capture + pixel scan done (exact, 2026-12-17); bench deferred by the user to T8, so unticked*
-- [ ] T6: two `--view world` captures 1.5 s apart show the laptop with the live room on its screen, frustum to the corners, the cone, and the dummy moved/yawed between them
+- [x] T6: two `--view world` captures 1.5 s apart show the laptop with the live room on its screen, frustum to the corners, the cone, and the dummy moved/yawed between them — `captures/window_2026-12-17_p7_world_{a,b}.ppm`, looked at
 - [ ] T7: captures of real / world / pip / pip-swapped look right; the user confirms 1/2/P/Tab live; RULES gate step 7 names the views
 - [ ] T8: per-layout bench ×3 in Evidence with present p99 vs 18.3 ms stated; live sign check of 8 motions + cone exit recorded
 - [ ] T9: README keys/`--view`/World view present and matching T7/T8; findings harvested

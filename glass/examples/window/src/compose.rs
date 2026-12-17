@@ -149,6 +149,12 @@ impl Compositor {
         target.as_ref().expect("just ensured")
     }
 
+    /// The texture + sampler layout of [`ViewTarget::bind`] (the world view's laptop screen
+    /// samples the real view through it).
+    pub fn bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.bgl
+    }
+
     /// Draw `main` over the whole surface and, if given, `inset` into `(content, border)`.
     pub fn compose(
         &self,

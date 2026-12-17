@@ -1,0 +1,24 @@
+# Design patterns — glass
+
+Short, reusable patterns with where they are used. Provenance tags per `context/AGENTS.md`.
+
+## Picture-in-picture without minification: render each view at its rect's size [REPO][LIVE 2026-12-17]
+
+- Each view renders into its own offscreen texture **sized to the rect it occupies** (full window, or
+  the inset), then a compose pass blits 1:1 with `set_viewport` + `set_scissor_rect` (fullscreen
+  triangle per rect; the border is the same draw with a solid-colour fragment over a 2 px larger rect).
+- An off-axis (Kooima) projection depends on the physical screen + eye, not on pixel count, so the
+  inset-sized render with the fullscreen projection *is* the scaled copy — properly MSAA'd, no 4×
+  linear minification aliasing, and 1/16 the pixels.
+- Keep the common layout on its old direct-to-surface path so it pays nothing for the feature.
+- Offscreen targets use the **surface format** + `RENDER_ATTACHMENT | TEXTURE_BINDING`: the existing
+  tonemap pipeline targets them unchanged; sampling sRGB → linear → sRGB surface is colour-exact.
+- Used in: `examples/window/src/compose.rs`, `main.rs` (`App::render`), Plan 07 T5.
+
+## Lines that must stay visible behind opaque geometry: x-ray pass + normal pass [REPO][LIVE 2026-12-17]
+
+- Draw the line list twice with depth writes off: first `depth_compare: Always` at ~0.45× intensity,
+  then `LessEqual` at full intensity. Hidden segments read as dim "through the wall", visible ones as
+  bright — no transparency sorting needed.
+- Used in: glass-window world view (frustum continuing behind the laptop lid into the virtual room),
+  `examples/window/src/render_world.rs`, `shaders/lines.wgsl`, Plan 07 T6.

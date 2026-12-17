@@ -190,9 +190,10 @@ pub enum Part {
     PupilR,
     Neck,
     Torso,
+    Desk,
 }
 
-pub const PART_COUNT: usize = 12;
+pub const PART_COUNT: usize = 13;
 
 /// A line-list vertex (screen-frame lines are already in the display frame).
 #[repr(C)]
@@ -230,6 +231,7 @@ const fn material(c: [f32; 3], roughness: f32, metallic: f32) -> Material {
 }
 
 const ALUMINIUM: Material = material([0.62, 0.64, 0.68], 0.35, 0.9);
+const DESK: Material = material([0.28, 0.20, 0.13], 0.75, 0.0);
 const KEYS: Material = material([0.06, 0.06, 0.07], 0.7, 0.0);
 const LID: Material = material([0.05, 0.05, 0.06], 0.4, 0.2);
 const WEBCAM: Material = Material {
@@ -346,6 +348,17 @@ pub fn build_world(
         Mat4::from_scale_rotation_translation(base * 0.5, Quat::IDENTITY, base_c),
         ALUMINIUM,
     );
+    let desk_half = Vec3::new(0.60, 0.01, 0.38) * k;
+    set(
+        Part::Desk,
+        WorldMesh::Slab,
+        Mat4::from_scale_rotation_translation(
+            desk_half,
+            Quat::IDENTITY,
+            hinge + Vec3::new(0.0, -base.y - desk_half.y, 0.13 * k),
+        ),
+        DESK,
+    );
     let keys_half = Vec3::new(base.x * 0.42, 0.0006, base.z * 0.22);
     set(
         Part::Keyboard,
@@ -418,9 +431,9 @@ pub fn build_world(
         Part::Torso,
         WorldMesh::Slab,
         Mat4::from_scale_rotation_translation(
-            Vec3::new(0.20, 0.13, 0.10),
+            Vec3::new(0.18, 0.08, 0.09),
             Quat::from_rotation_y(yaw * 0.5),
-            neck_bottom + Vec3::new(0.0, -0.11, 0.02),
+            neck_bottom + Vec3::new(0.0, -0.06, 0.02),
         ),
         UNTRACKED,
     );
@@ -498,7 +511,7 @@ impl Observer {
     pub fn for_screen(screen: Screen) -> Self {
         let k = screen.w_m / 0.2903;
         Self {
-            eye: Vec3::new(-0.75, 0.55, 1.25) * k,
+            eye: Vec3::new(-0.85, 0.62, 1.40) * k,
             target: Vec3::new(0.0, -0.02, 0.25) * k,
             fovy_rad: 45f32.to_radians(),
         }

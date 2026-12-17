@@ -446,7 +446,7 @@ forces X11. The start-up log always names the backend.
 | `M` | toggle mouse ↔ auto (tracker when `glassd` runs, reconnecting every 2 s) |
 | `R` | recenter: the current eye position becomes straight ahead |
 | `F` | toggle borderless fullscreen |
-| `1` / `2` | real (window) view / world view (third-person debug: dummy user + laptop) fullscreen — *Plan 07 in progress: the world view is not drawn yet, only the layout changes (title HUD)* |
+| `1` / `2` | real (window) view / world view fullscreen. World view = a fixed third-person look at a dummy user (head at the tracked pose; neck/torso untracked, grey) and a dummy laptop showing the live real view, with the projection frustum (yellow) and the webcam's FOV cone (cyan) |
 | `P` | picture-in-picture on (real main, world inset top-right) / off |
 | `Tab` | swap main ↔ inset while PiP is on |
 | `Esc` | quit |

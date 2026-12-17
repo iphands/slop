@@ -21,6 +21,7 @@ full before writing or executing a plan.
 | `v4l2.md` | V4L2 low-latency capture recipe, exposure vs fps, formats, our camera's modes | Touching capture |
 | `ort.md` | ONNX Runtime / `ort`: EP plan, latency rules, models | Touching inference |
 | `wgpu.md` | wgpu 31 / winit 0.30 / glam 0.34 API drift and Wayland behaviour (glass-window) | Touching the renderer or a window client |
+| `patterns.md` | Design patterns (PiP at rect size, x-ray lines) with where used | Designing render/compose code |
 | `../../context/` | slop-wide knowledge: `high_level.md` (dependency choices incl. glass's), `algo.md` (Kooima, One Euro, EPnP), `pitfalls.md` | Choosing a dependency or algorithm |
 
 ## Where Findings Go <!-- hp:context-routing -->
