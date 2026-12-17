@@ -321,7 +321,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 - [x] T5: with `glassd --fake`, screen-plane objects stay fixed while depth layers parallax in opposite directions; mouse fallback works without glassd
 - [ ] T6: debug grid matches a ruler within ±2 mm per 10 cm; measured panel size committed in `glass.example.toml`
 - [ ] T7: Evidence has frame time + present interval p50/p99 for 3 runs × variants
-- [ ] T8: README commands run as written; `-p window` gone
+- [x] T8: README commands run as written; `-p window` gone
 - [ ] All: the project gate (Rule A) passes on the final commit (steps 1–5 and 7)
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
 - [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

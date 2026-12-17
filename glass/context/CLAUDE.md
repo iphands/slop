@@ -20,6 +20,7 @@ full before writing or executing a plan.
 | `pitfalls.md` | Bugs and gotchas, especially multi-attempt fixes | Before new work; after any fight with a bug |
 | `v4l2.md` | V4L2 low-latency capture recipe, exposure vs fps, formats, our camera's modes | Touching capture |
 | `ort.md` | ONNX Runtime / `ort`: EP plan, latency rules, models | Touching inference |
+| `wgpu.md` | wgpu 31 / winit 0.30 / glam 0.34 API drift and Wayland behaviour (glass-window) | Touching the renderer or a window client |
 | `../../context/` | slop-wide knowledge: `high_level.md` (dependency choices incl. glass's), `algo.md` (Kooima, One Euro, EPnP), `pitfalls.md` | Choosing a dependency or algorithm |
 
 ## Where Findings Go <!-- hp:context-routing -->

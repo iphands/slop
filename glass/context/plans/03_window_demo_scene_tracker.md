@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 62% complete (5/8 tasks)
+- Status: 75% complete (6/8 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/03_window_demo_scene.md`
 - Evidence: screenshots (`grim`) and `--bench` output in `captures/window_<date>_<variant>_<run>.*` (gitignored). Display: M2 Air eDP-1 2560x1600, Wayland, Asahi Vulkan.
@@ -33,7 +33,7 @@
 | 5 | T5: Eye source, prediction, mouse, HUD | `examples/window/src/input.rs` | done | Socket path: with glassd --fake → 'connected', source=glass, eye (0.103,0.059,0.638) m on the Lissajous path; without glassd → mouse at (0,0,0.6); --mouse forces mouse. Window invariant LOOKed via --eye ±0.12 captures: front edges pinned to the frame border, back wall/deep objects follow the eye, pop-outs move opposite. 4 eye tests (mouse map/clamp, scroll, stale/recenter, EMA). Continuous sway, live mouse, M/R keys: pending human (locked → 1 frame). |
 | 6 | T6: Screen config + cm grid check | `examples/window/src/config.rs`, `glass.example.toml` | blocked | Code complete + gate green: [screen] from --screen-mm > --config > ./glass.toml > XDG; uncalibrated → WARN; bad --config → error. --debug-grid geometry verified on the capture: red 10 cm lines exactly 881.5 px apart (= 10.00 cm at 290.3 mm), centred. 3 config tests. BLOCKED on a human: ruler check (±2 mm / 10 cm) and the measured panel size for glass.example.toml (currently spec-derived 290.3 x 181.4, labelled unmeasured). |
 | 7 | T7: Frame-time measurements | tracker Evidence | blocked | Code complete + gate green: --bench N (fullscreen, exit after N s) prints adapter/present mode/size/variant + CPU frame and present-interval p50/p99/max from pre-allocated samples (stats unit test); logs moved to stderr so stdout is clean for tee. BLOCKED on an unlocked session: under swaylock Wayland sends no frame callbacks → 1 frame, 0 present intervals — no valid measurement possible (and not the P1 environment). |
-| 8 | T8: Docs + harvest | `README.md`, `context/` | pending | |
+| 8 | T8: Docs + harvest | `README.md`, `context/` | done | README: status line, Configuration ([screen] implemented, rest planned, uncalibrated warning + ruler check), layout (glass.example.toml/glass-capture/glass-probe/glass-window real), Building and running (glass-probe, glassd camera, glass-window + controls table; every flag checked against --help); no '-p window'. New context/wgpu.md (wgpu 31/winit 0.30/glam 0.34 facts) + map row; distilled.md: adapter/present mode, locked-session behaviour; 2 Open Questions (panel size, frame time). Deferred with T6/T7: measured panel size + frame-time results. |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
 the last three always carry a reason in the row's Notes cell.

@@ -47,7 +47,32 @@ section**, which always stays last. Keep it dense.
 
 ---
 
+## glass-window on the M2: Vulkan/Honeykrisp, Mailbox available, frame latency 1 [LIVE 2026-12-17]
+
+- wgpu picks **Apple M2 (G14G B0), Vulkan, driver Honeykrisp, Mesa 26.2.8**, `IntegratedGpu`
+  (not llvmpipe) with `Backends::VULKAN` + `HighPerformance`. Surface present modes
+  **[Mailbox, Fifo, Immediate]** → Mailbox; format `Bgra8UnormSrgb`; `desired_maximum_frame_latency = 1`
+  accepted. Source: `glass-window` start-up log (`captures/window_2026-12-17_t1.log`).
+- The sRGB path is exact: clearing to linear (0.05, 0.09, 0.16) reads back as sRGB (63, 85, 111),
+  1 unique colour over 2559x1599 (`--capture`, Plan 03 T1).
+- Frame-time numbers: **not measured yet** (Plan 03 T7 blocked: session locked) — see Open Questions.
+
+## A locked Wayland session renders one frame and screenshots show the lock colour [LIVE 2026-12-17]
+
+- Under `swaylock -c 220033` (spawned by `swayidle` after 300 s idle) `grim` returns (34, 0, 51)
+  everywhere, i.e. the lock surface, whatever the app draws; winit delivers no further
+  `RedrawRequested` (no frame callbacks), so the app renders exactly one frame.
+- Meaning: on-display checks (gate step 7 "look at it") and frame-time benches need an unlocked,
+  visible session. `glass-window --capture f.ppm --capture-at 0` (copy of the presented swapchain
+  image) is the way to look at render output while locked — it verifies pixels, not presentation.
+- Details: `context/wgpu.md` § winit 0.30 on Wayland.
+
 ## Open Questions
 
 <!-- Things we believe but have not confirmed. Check here before trusting a related assumption;
      move an item up (with its tag) once it is confirmed, or into pitfalls.md if it bit. -->
+
+- **Physical visible size of the M2 Air panel** — spec-derived 290.3 x 181.4 mm is in use
+  (`glass.example.toml`, labelled unmeasured). Needs a ruler + `glass-window --debug-grid` (Plan 03 T6).
+- **glass-window frame time / present interval on the M2** at 2559x1599, default vs `--no-shadows`
+  vs `--msaa 1` (Plan 03 T7) — needs an unlocked session.

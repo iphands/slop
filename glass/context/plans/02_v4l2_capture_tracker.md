@@ -53,6 +53,7 @@ the last three always carry a reason in the row's Notes cell.
 - **T3 finding:** apple-isp exposes **no** V4L2 controls (ENOTTY), so the dim-light 30→15 fps drop seen in T2 cannot be fixed by locking exposure on this camera. The code path is still right for UVC cameras (unit-tested, not live-tested — no UVC camera here).
 - **T4 blocked (environment):** at ~midnight the room is dark enough that the camera returns video black (Y≈16) — confirmed by an independent ffmpeg capture — so AE runs at 15 fps and the snapshot has nothing to look at. Unblock: light the room (or daylight), rerun the T4 Verify, LOOK at the PGM. T5 needs the same.
 - **T6:** the publish−capture tail is entirely the driver-timestamp → DQBUF-return stage (glassd log: dqbuf p99 0.75–1.6 ms while build p99 ≤ 1.4 µs, publish p99 ≤ 66 µs). Candidates: wakeup latency on an idle little core vs `--cpu` pinning to a P-core — untested; fold into T5 once there is light. Device-unplug (ENODEV/HUP) exit is code-reviewed only.
+- **Docs moved ahead (2026-12-17, Plan 03 T8):** README *Building and running* already lists the real `glass-probe` / `glassd --device` commands and the layout marks glass-capture/glass-probe as built (so the README stays true). Plan 02 T7 still owns: the measured-camera *Platforms* line, v4l2.md `[TODO]` resolution, and the distilled.md harvest.
 
 ## Follow-ups
 

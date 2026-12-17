@@ -11,10 +11,11 @@ left and you see around the right edge of the "window frame", lean in and the wo
 This is *head-coupled perspective* (a.k.a. fish-tank VR, popularised by Johnny Lee's 2007
 Wii-remote demo), done with nothing but the camera already on your laptop or monitor.
 
-> Status: **early build.** The wire protocol, the socket layer, `glassd --fake`, `glass-cat` and
-> the Rust and C client libraries exist and are tested. Camera capture, tracking and the demo
-> scene are in progress. Sections or items marked *(planned)* do not exist yet. Anything not yet
-> measured is labelled as an estimate or a target.
+> Status: **early build.** The wire protocol, the socket layer, `glassd --fake`, `glass-cat`, the
+> Rust and C client libraries, V4L2 camera capture (`glassd --device`, `glass-probe`) and the demo
+> scene (`glass-window`) exist. Tracking does not yet: in camera mode `glassd` publishes
+> capture-timestamped packets with no pose. Sections or items marked *(planned)* do not exist yet.
+> Anything not yet measured is labelled as an estimate or a target.
 
 ---
 
@@ -311,7 +312,9 @@ physical screen size must be right — a wrong size makes the world feel like it
 
 ## Configuration
 
-`glass.toml` *(planned; example in `glass.example.toml`)*:
+`glass.toml` (looked up as `--config <path>`, then `./glass.toml`, then
+`$XDG_CONFIG_HOME/glass/glass.toml`; example in `glass.example.toml`). **Implemented today:
+`[screen] width_mm` / `height_mm`**, read by `glass-window`. Everything else below is *(planned)*.
 
 ```toml
 [camera]
@@ -322,8 +325,8 @@ exposure = "locked"      # "auto" | "locked" | microseconds
 hfov_deg = 70.0          # used until a checkerboard calibration exists
 
 [screen]
-width_mm = 302.0         # visible area
-height_mm = 196.0
+width_mm = 290.3         # visible area (implemented). Check: glass-window --debug-grid + a ruler
+height_mm = 181.4        # (implemented)
 camera_offset_mm = [0.0, 107.0, 0.0]   # camera optical centre relative to screen centre
 camera_pitch_deg = 0.0
 
@@ -334,6 +337,12 @@ beta = 0.02              # One Euro: higher = less lag when moving
 [output]
 socket = "auto"          # $XDG_RUNTIME_DIR/glass/track.sock
 ```
+
+Without a `[screen]` section (or `--screen-mm W H`) `glass-window` warns **UNCALIBRATED** and uses
+the M2 Air 13.6" spec size (290.3 x 181.4 mm, from 2560x1600 px at 224 ppi). The window effect is
+only right at the true size — a wrong one makes the world swim against your head — so measure the
+visible area and check it with `--debug-grid`: its 1 cm cells (yellow every 5 cm, red every 10 cm)
+must match a ruler held to the screen.
 
 ---
 
@@ -360,18 +369,18 @@ Other latency knobs the daemon will expose:
 
 ```
 glass/
-  README.md  GOALS.md  Cargo.toml (workspace)  glass.example.toml (planned)
+  README.md  GOALS.md  Cargo.toml (workspace)  glass.example.toml
   crates/glass-proto     packet definition, constants, encode/decode; depends only on bytemuck
-  crates/glass-capture   V4L2 mode probe/select, frame interval + exposure control, frame borrow API  (planned)
+  crates/glass-capture   V4L2 mode probe/select, own MMAP ring with drain-to-newest, exposure control
   crates/glass-track     Backend trait (ort), detector, landmarker, ROI warp, PnP, One Euro, prediction  (planned)
   crates/glass-client    Rust subscriber library
   crates/glassd          the daemon (+ --fake synthetic head path for client development)
-  tools/glass-probe      list camera modes; measure real fps and inter-frame jitter  (planned)
+  tools/glass-probe      list cameras/modes/controls; measure delivered fps, jitter, gaps, latency
   tools/glass-cat        print packets; --stats for latency histograms
   tools/fetch_models.sh  download + convert models, verify sha256 (models are never committed)  (planned)
   include/glass.h        C ABI for the packet + client helpers
   clients/c/             tiny C client library + example
-  examples/window        wgpu "window into a box room" demo scene  (planned)
+  examples/window        glass-window: wgpu "window into a lit box room" demo client
   context/               project knowledge base and plans
 ```
 
@@ -394,13 +403,41 @@ glassd --version                              # shows the git SHA the binary was
 `glassd` stops cleanly on Ctrl-C / SIGTERM and removes its socket; a socket left by a crashed
 daemon is detected as stale and replaced.
 
+Camera (no tracking yet — packets carry the frame's capture time, `flags` 0):
+
+```bash
+target/release/glass-probe --list             # video nodes, modes, the auto-selected mode
+target/release/glass-probe /dev/video1 --frames 300 --snapshot captures/probe.pgm
+                                              # delivered fps / jitter / gaps / latency; exit 1 if fps is >2% off
+target/release/glassd                         # camera mode (--device auto|/dev/videoN, --mode WxH@fps, --cpu N)
+```
+
+The demo client:
+
+```bash
+target/release/glassd --fake &                # or the camera daemon; without either, the mouse drives the eye
+target/release/glass-window                   # fullscreen; --windowed, --mouse, --no-predict
+target/release/glass-window --debug-grid --screen-mm 290.3 181.4   # check the screen size with a ruler
+target/release/glass-window --bench 20        # frame-time / present-interval stats, then exit
+```
+
+| Key / input | Action |
+|---|---|
+| mouse | eye x/y over ±15 cm (mouse source) |
+| wheel | eye distance 0.3–1.2 m (mouse source) |
+| `M` | toggle mouse ↔ auto (tracker when `glassd` runs, reconnecting every 2 s) |
+| `R` | recenter: the current eye position becomes straight ahead |
+| `F` | toggle borderless fullscreen |
+| `Esc` | quit |
+
+The title bar is the HUD: `fps | CPU frame ms | pose age | source`. `--msaa 1` and `--no-shadows`
+are the cheaper rendering variants; `--eye X Y Z` fixes the eye (metres) and `--capture f.ppm`
+reads a rendered frame back to a file.
+
 *(planned)*:
 
 ```bash
 tools/fetch_models.sh                         # once
-cargo run --release -p glass-probe -- /dev/video1
-cargo run --release -p glassd                 # real camera
-cargo run --release -p window                 # the demo scene
 cargo build --release -p glassd --features tensorrt   # x86 + NVIDIA
 ```
 
