@@ -67,9 +67,13 @@ Detector (Plan 04 T4, real faces): sigmoid the logits; coords are offsets in 256
 | 4, spinning off | 2.55–2.56 (2.9–7.7) | 3.46–4.25 (4.9–5.5) |
 
 - Pinning to the P-cores (`taskset -c 4-7`; cores 0–3 are E-cores, capacity 571 vs 1024) changes
-  nothing at 1 or 2 threads → the scheduler already places the hot thread on a P-core.
-- Back-to-back runs keep spinning workers hot; at 30 fps there are ~30 ms idle gaps, so the real
-  loop must be measured (Plan 04 T9). Raw: `captures/infer_2026-12-17_*.txt`.
+  nothing at 1 or 2 threads **in a back-to-back benchmark**. *Corrected 2026-12-17 (Plan 04 T8/T9):
+  that does not carry over to glassd — its hot thread, idle between frames, wakes on an E-core;
+  unpinned tracked latency is 17.4 ms vs 9.3 ms pinned.*
+- Back-to-back runs keep the cores busy and at full clock; at 30 fps there are ~25 ms idle gaps and
+  schedutil (tuned `balanced`) drops the P-cluster to ~1.7 GHz. Measured (Plan 04 T9) [LIVE
+  2026-12-17]: real-crop landmarks 5.6 ms back to back vs 8.6–8.9 ms with `lm_timing --gap-ms 25`,
+  8.75–9.03 ms live in glassd. Raw: `captures/infer_2026-12-17_*.txt`, `captures/t9_2026-12-17/`.
 
 **Content-dependent cost (Plan 04 T5) [LIVE 2026-12-17]:** the table above used a *constant*
 input. Real crops are ~1.7× slower — landmarks at 4 threads: constant 3.22–3.42 ms, real face
@@ -80,8 +84,10 @@ nothing. Suspect PReLU (69 of the model's ops). **Benchmark with real crops.**
 
 ## Latency rules
 - Create the session and the input/output buffers once; write the input in place (glass-track
-  `Backend::input_mut`). True zero-allocation runs need IoBinding with pre-allocated outputs —
-  open (Plan 04 T8).
+  `Backend::input_mut`). Zero allocation is not reachable through the safe API: `run` makes 8 heap
+  allocations (~1 KB) per call, `run_binding` 4 — both build a `SessionOutputs` (Plan 04 T8,
+  `examples/alloc_check`) [LIVE 2026-12-17]. glass keeps plain `run`; IoBinding was not adopted.
 - Graph optimisation level All; fixed batch 1, static shapes (the backend rejects dynamic dims).
-- Pin thread counts explicitly; spinning on for the tail.
+- Pin thread counts explicitly (4 beats 2 by ~2.6 ms live on the M2); spinning on for the tail.
+- Pin the process to the performance cores and benchmark at the real duty cycle (`--gap-ms`).
 - Run 10+ warm-up inferences before reporting latency.

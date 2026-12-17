@@ -93,6 +93,13 @@ section**, which always stays last. Keep it dense.
   473–477 the image-right one; 33/263 = outer eye corners, image
   left/right (Plan 04 T5 overlays, `captures/p4_lm/`).
 
+## BlazeFace 256 detector (Qualcomm export): logit scores, offsets in 256-px units, input 0..1 [LIVE 2026-12-17][REPO]
+
+- 896 anchors, fixed size (16²×2 + 8²×6); scores are **logits → sigmoid**; box and 6 keypoints are
+  offsets in 256-px model units from the anchor centres (`crates/glass-track/src/detect.rs`).
+- Input range **0..1** (wider face/no-face margin than −1..1; matches the Qualcomm metadata).
+  Model I/O names and shapes: `context/ort.md`. Runs only on track loss in glassd.
+
 ## MediaPipe canonical face + stable basis; EPnP+LM head pose costs ~15 µs cold, ~4 µs warm [LIVE 2026-12-17][REPO]
 
 - `canonical_face_model.obj`: 468 `v` lines in **cm**; axes +x = person's **left** (vertex 33, outer

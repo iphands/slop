@@ -37,12 +37,19 @@ fixed in space rather than following them.
 
 - **Throughput:** the tracker processes every frame at the camera's full rate whenever the camera
   delivers 60 fps or more. Count dropped frames from V4L2 sequence numbers.
+- **Measured 2026-12-17 (Plan 04 T9), M2, ORT CPU EP, tuned `balanced`: fails.** Pinned to the
+  P-cores, 4 threads: p50 9.1–9.4 ms, p99 9.6–9.9 ms (3 × 1000 frames; unpinned 17.4 ms). The
+  landmark model is ~9 ms of it because schedutil clocks the cores down between 30 fps frames
+  (5.6 ms at full clock, so ~6 ms p50 at best). Every frame processed (29.3 fps camera, 0 gaps).
 
 ### G3 — 6DoF head pose and 3D eye positions
 - Head rotation and translation, and the left eye, right eye and viewpoint (eye midpoint) in
   metres, in the screen frame.
 - **Jitter target:** viewpoint RMS jitter under 1 mm after filtering, with the head still at
   60 cm (measured over 10 s).
+  **Measured 2026-12-17 (Plan 04 T9): inconclusive.** Frame-to-frame noise is 0.02–0.13 mm, but a
+  person "holding still" sways: 7 of 27 ten-second windows were under 1 mm on all axes (depth worst,
+  0.3–3.7 mm). Separating tracker drift from body sway needs a static target.
 - **Accuracy target:** viewpoint depth within ±5% at 40, 60 and 90 cm, checked with a tape measure.
   Lateral error under 1 cm at 60 cm.
 - **Range target:** tracking holds through ±35° yaw, ±25° pitch and 35–120 cm distance.

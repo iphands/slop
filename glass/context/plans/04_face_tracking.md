@@ -475,7 +475,7 @@ grep -n "TODO" context/ort.md          # → no hit, or each remaining one names
 - [x] T7: transform, filter and velocity tests pass; README *Configuration* updated
 - [x] T8: live — flags `FE` with a face, every `viewpoint` axis has the README sign, `glass-window` follows the head (looked at) — 2026-12-17: guided axis check, all six directions correct; loss/reacquire clean; 29.30 Hz, 0 gaps
 - [x] T9: G2 latency and rest jitter recorded, 3 runs per setting, verdict written against the targets — 2026-12-17: 9 runs; verdict G2 refuted (p50 9.1–9.4 ms), G3 jitter inconclusive (body sway)
-- [ ] T10: `ort.md` has no unresolved TODO; README documents fetch/run/config
+- [x] T10: `ort.md` has no unresolved TODO; README documents fetch/run/config — 2026-12-17: ort.md TODO-free (legend only); README commands checked against --help
 - [ ] All: the project gate (Rule A) passes on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
 - [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

@@ -11,11 +11,13 @@ left and you see around the right edge of the "window frame", lean in and the wo
 This is *head-coupled perspective* (a.k.a. fish-tank VR, popularised by Johnny Lee's 2007
 Wii-remote demo), done with nothing but the camera already on your laptop or monitor.
 
-> Status: **early build.** The wire protocol, the socket layer, `glassd --fake`, `glass-cat`, the
-> Rust and C client libraries, V4L2 camera capture (`glassd --device`, `glass-probe`) and the demo
-> scene (`glass-window`) exist. Tracking does not yet: in camera mode `glassd` publishes
-> capture-timestamped packets with no pose. Sections or items marked *(planned)* do not exist yet.
-> Anything not yet measured is labelled as an estimate or a target.
+> Status: **working end to end on the M2 (2026-12-17).** The wire protocol, the socket layer,
+> `glassd --fake`, `glass-cat`, the Rust and C client libraries, V4L2 capture (`glass-probe`), the
+> demo scene (`glass-window`) and **live tracking** (face detection, 478 landmarks with iris, EPnP
+> head pose, eyes, One Euro filter — `glassd` in camera mode) exist. Measured on the M2:
+> capture→publish p50 9.1–9.4 ms when pinned to the performance cores, above the 5 ms goal (see
+> GOALS G2). Sections or items marked *(planned)* do not exist yet. Anything not yet measured is
+> labelled as an estimate or a target.
 
 ---
 
@@ -123,10 +125,10 @@ the "window" turns into a "screen showing a video of a window".
 | Driver → DQBUF | < 0.5 ms | V4L2 buffer timestamp marks the start of the pipeline |
 | ROI warp + normalise | < 0.3 ms | Small crop only, SIMD-friendly |
 | Detector | ~0 ms (amortised) | Runs only on track loss |
-| Landmark model | 1–3 ms (estimate) | CPU with XNNPACK on arm64; MLAS or TensorRT on x86 |
+| Landmark model | 1–3 ms (estimate) | **Measured on the M2 (ORT CPU EP, 4 threads): 8.8–9.0 ms live, 5.6 ms at full clock** — schedutil runs the cores at ~1.7 GHz between 30 fps frames. MLAS or TensorRT on x86 |
 | PnP + eyes + filter | < 0.2 ms | ~100 points, a few LM iterations |
 | Encode + send | < 0.05 ms | 128-byte packet per client |
-| **Capture → publish** | **< 8 ms p99 (M2), < 5 ms p99 (x86 + NVIDIA)** | Measured from the V4L2 timestamp to the socket send |
+| **Capture → publish** | **< 8 ms p99 (M2), < 5 ms p99 (x86 + NVIDIA)** | Measured from the V4L2 timestamp to the socket send. **M2 today: p50 9.1–9.4 ms, p99 9.6–9.9 ms** pinned with `taskset -c 4-7` (17.4 ms unpinned), tuned `balanced` — Plan 04 T9 |
 | Client render + present | 1 frame of the display | Use Mailbox/Immediate present plus prediction. glass-window on the M2 (2559x1599, Mailbox): CPU 0.09 ms/frame, steady 60 Hz present, p99 17.2 ms (measured 2026-12-17) |
 
 Every packet carries `t_capture_ns` (the V4L2 timestamp, `CLOCK_MONOTONIC`) and
@@ -209,7 +211,7 @@ down −Z). Identity means "upright, looking straight at the screen".
 | 72 | `f32[3]` | `eye_r` | User's right eye centre, screen frame (m) |
 | 84 | `f32[3]` | `viewpoint` | Midpoint of the eyes, screen frame (m) — **use this for mono** |
 | 96 | `f32[3]` | `viewpoint_vel` | d(viewpoint)/dt (m/s), for client-side prediction |
-| 108 | `f32[2]` | `gaze_yaw_pitch` | Combined gaze direction relative to the head (rad); 0,0 = straight ahead *(low accuracy; see GOALS)* |
+| 108 | `f32[2]` | `gaze_yaw_pitch` | Combined gaze direction relative to the head (rad); 0,0 = straight ahead; +yaw = looking toward the user's **left**, +pitch = looking **up** (right-handed about the head's +Y / +X) *(low accuracy; see GOALS)* |
 | 116 | `f32` | `confidence` | 0..1 |
 | 120 | `u32` | `cam_fps_milli` | Actual camera rate × 1000, for clients' info |
 | 124 | `u32` | `reserved` | 0 |
@@ -360,14 +362,15 @@ must match a ruler held to the screen.
 |---|---|---|
 | OS | Linux | Linux (dev machine: Apple M2 under Asahi) |
 | Capture | V4L2 (UVC webcams) | V4L2 (`apple-isp` built-in camera: raw NV12, 30 fps nominal — **measured 29.29 fps in a lit room, 15 fps in a dark one**, unmirrored, no controls; 2026-12-17; or UVC) |
-| Inference default | ONNX Runtime CPU (MLAS, AVX2/AVX-512) | ONNX Runtime + XNNPACK (NEON) |
+| Inference default | ONNX Runtime CPU (MLAS, AVX2/AVX-512) | ONNX Runtime CPU (MLAS, NEON) — XNNPACK has no prebuilt Linux ORT build |
 | Inference optional | `--features cuda`, `--features tensorrt` (NVIDIA, first-class); `openvino`, `rocm` (later) | — |
 | Client GPU | Vulkan (wgpu) | Vulkan (wgpu on Mesa Honeykrisp) |
 
 Other latency knobs the daemon will expose:
 - pin the hot thread to a performance core (`--cpu N`, implemented). On the M2, a reader left to
   the scheduler wakes on an efficiency core: DQBUF p99 ~0.5 ms vs 70–80 µs with `taskset -c 4-7`
-  (Plan 02 T5), and inference runs several times slower (Plan 04 T8)
+  (Plan 02 T5), and tracked capture→publish doubles: p50 17.4 ms vs 9.3 ms pinned (Plan 04 T9).
+  Until glassd pins itself, run it as `taskset -c 4-7 target/release/glassd`
 - `SCHED_FIFO` when permitted (`--rt`)
 - V4L2 buffer count (default 3: one with the driver filling, one in flight, one spare)
 - exposure lock and, on UVC cameras, `exposure_dynamic_framerate=0` so the camera cannot lower
@@ -382,7 +385,7 @@ glass/
   README.md  GOALS.md  Cargo.toml (workspace)  glass.example.toml
   crates/glass-proto     packet definition, constants, encode/decode; depends only on bytemuck
   crates/glass-capture   V4L2 mode probe/select, own MMAP ring with drain-to-newest, exposure control
-  crates/glass-track     Backend trait + ort CPU backend; detector, landmarker, ROI warp, PnP, One Euro (in progress)
+  crates/glass-track     Backend trait + ort CPU backend; detector, landmarker, ROI warp, PnP, eyes, One Euro
   crates/glass-client    Rust subscriber library
   crates/glassd          the daemon (+ --fake synthetic head path for client development)
   tools/glass-probe      list cameras/modes/controls; measure delivered fps, jitter, gaps, latency
@@ -449,11 +452,17 @@ The title bar is the HUD: `fps | CPU frame ms | pose age | source`. `--msaa 1` a
 are the cheaper rendering variants; `--eye X Y Z` fixes the eye (metres) and `--capture f.ppm`
 reads a rendered frame back to a file.
 
-Tracking models (used by the tracker, which is in progress — Plan 04):
+Live tracking (Plan 04):
 
 ```bash
 tools/fetch_models.sh                         # once: detector, 478-point landmarks, canonical face → models/
-cargo run --release -p glass-track --example infer -- --threads 4   # model I/O + inference timing
+taskset -c 4-7 target/release/glassd          # camera + tracking; pin to the P-cores (M2: cpu4-7)
+target/release/glassd --threads 2             # intra-op threads per model (default 4)
+target/release/glassd --models /path/to/dir   # models elsewhere (default ./models)
+target/release/glassd --mirrored true         # only for a camera that mirrors its frames (default false)
+target/release/glassd --no-track              # camera without tracking: capture-timestamped packets only
+target/release/glass-cat                      # FE-- = face + eyes; ---- = no face
+cargo run --release -p glass-track --example lm_timing -- <frame.nv12> --gap-ms 25   # landmark timing at a 30 fps duty cycle
 ```
 
 The first build of `glass-track` downloads a prebuilt ONNX Runtime (CPU, statically linked) into

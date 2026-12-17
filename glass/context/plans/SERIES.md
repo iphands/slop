@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 04** — Face, eye and 6DoF head tracking: in progress, 9/10 tasks done; next T10 (docs + harvest). T9: G2 refuted on the M2 (p50 9.1–9.4 ms; landmarks at schedutil clocks) — follow-ups recorded.
+- **Plan 04** — Face, eye and 6DoF head tracking: all 10 tasks done — ready for `/hands-plan close 04`.
 
 ## Plans <!-- hp:plans -->
 
