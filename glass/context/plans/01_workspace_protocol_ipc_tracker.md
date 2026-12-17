@@ -2,8 +2,8 @@
 
 ## Overview
 
-- Status: 0% complete (0/9 tasks)
-- Start date: — (set when T1 starts)
+- Status: 22% complete (2/9 tasks)
+- Start date: 2026-12-16
 - Plan: `context/plans/01_workspace_protocol_ipc.md`
 - Evidence: `glass-cat --stats` and `cargo test --test ipc -- --nocapture` output; raw text in `captures/` (gitignored). Dev box: M2 Air, Asahi, aarch64.
 
@@ -19,8 +19,8 @@
 
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
-| 1 | T1: Workspace skeleton | `Cargo.toml` | pending | |
-| 2 | T2: `glass-proto` packet v1 | `crates/glass-proto` | pending | |
+| 1 | T1: Workspace skeleton | `Cargo.toml` | done | Explicit `members` list instead of `crates/*`/`tools/*` globs (cargo errors on a glob matching nothing). Landed with T2 (empty workspace can't load). |
+| 2 | T2: `glass-proto` packet v1 | `crates/glass-proto` | done | 11 unit tests; deliberately wrong offset (viewpoint==88) fails the build with E0080. |
 | 3 | T3: `glassd` server lib | `crates/glassd/src/server.rs` | pending | |
 | 4 | T4: `glass-client` subscriber | `crates/glass-client` | pending | |
 | 5 | T5: `glassd` bin `--fake` + SHA banner | `crates/glassd/src/{main,fake}.rs`, `build.rs` | pending | |
@@ -38,6 +38,7 @@ the last three always carry a reason in the row's Notes cell.
 |------|------------------------------------|--------|------|----------------|
 
 ## Notes / Deviations
+- **T1+T2 one commit** (plan Open Question 6 realised): `cargo metadata` with `members = ["crates/*", "tools/*"]` and no crates → `failed to read .../crates/*/Cargo.toml: No such file or directory`. Globs that match nothing are an error, so members are listed explicitly and each task adds its crate.
 
 ## Follow-ups
 

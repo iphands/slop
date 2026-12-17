@@ -1,6 +1,6 @@
 # Plan 01 — Workspace, packet protocol and Unix-socket IPC
 
-> **Status**: pending
+> **Status**: in-progress
 > **Created**: 2026-12-16
 > **Depends on**: N/A
 > **Goal**: A Cargo workspace where `glassd --fake` streams v1 pose packets over a `SOCK_SEQPACKET` socket, and Rust (`glass-cat`, `glass-client`) and C (`include/glass.h` + `clients/c/`) consumers read them. The project gate runs green for the first time.
@@ -372,8 +372,8 @@ grep -n '(planned)' README.md   # → only sections still unbuilt (capture, trac
 
 ## Verification Checklist
 
-- [ ] T1: `cargo metadata` shows workspace root `glass/` with shared deps/lints
-- [ ] T2: `cargo test -p glass-proto` → all pass incl. size/offset/round-trip/bad-magic/version tests; a deliberately wrong offset breaks the build
+- [x] T1: `cargo metadata` shows workspace root `glass/` with shared deps/lints
+- [x] T2: `cargo test -p glass-proto` → all pass incl. size/offset/round-trip/bad-magic/version tests; a deliberately wrong offset breaks the build
 - [ ] T3: server unit tests pass (stale cleanup, non-socket refusal, double-bind refusal)
 - [ ] T4: `glass-client` tests pass; `latest()` returns newest of several queued packets
 - [ ] T5: `glassd --fake` creates the socket, logs a SHA equal to `git rev-parse --short HEAD`, removes the socket on SIGTERM

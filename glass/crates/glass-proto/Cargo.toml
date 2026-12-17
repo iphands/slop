@@ -1,0 +1,17 @@
+[package]
+name = "glass-proto"
+description = "glass wire protocol: the fixed 128-byte v1 pose packet shared by glassd and every client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+bytemuck.workspace = true
+
+[lints]
+workspace = true
