@@ -130,10 +130,15 @@ no `glassd`), that step is `N/A — <reason>` in the tracker, never silently ski
    The header's `_Static_assert`s on size/offsets are what this step really checks.
 
 **When the area is touched:**
-5. **Protocol / IPC** (`glass-proto`, `glassd`, `glass-client`, `include/`, `clients/c/`):
-   start `glassd --fake` in the background, then `glass-cat --count 120 --check` → 120 packets,
-   magic + length valid, `seq` strictly increasing; and `target/glass_c_example` prints ≥ 60 packets
-   from the same daemon. Stop the daemon you started (by its pid) afterwards.
+5. **Protocol / IPC** (`glass-proto`, `glassd`, `glass-client`, `glass-cat`, `include/`, `clients/c/`):
+   ```bash
+   cargo build -q --release -p glassd -p glass-cat      # its own statement — see pitfalls.md
+   target/release/glassd --fake & GP=$!; sleep 0.5
+   target/release/glass-cat --count 120 --check --stats --quiet   # → "check: ok", exit 0, ~120 Hz
+   timeout 10 target/glass_c_example 60 | tail -1                  # → "ok: 60 packets, 0 seq gaps, 0 decode errors"
+   kill $GP; wait $GP                                              # stop only the daemon you started
+   ```
+   `glassd`'s first log line / `glassd --version` must show the current SHA (see *Build actually loaded*).
 6. **Capture / tracking** (`glass-capture`, `glass-track`, the hot loop): live `glassd` on the real
    camera + `glass-cat --stats --count 1000` with a face in view → record p50/p99 capture→publish,
    delivered fps and dropped-frame count in the tracker Evidence table (Rule P1: ≥ 3 runs).

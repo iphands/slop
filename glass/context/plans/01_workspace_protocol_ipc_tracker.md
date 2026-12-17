@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 89% complete (8/9 tasks)
+- Status: 100% complete (9/9 tasks)
 - Start date: 2026-12-16
 - Plan: `context/plans/01_workspace_protocol_ipc.md`
 - Evidence: `glass-cat --stats` and `cargo test --test ipc -- --nocapture` output; raw text in `captures/` (gitignored). Dev box: M2 Air, Asahi, aarch64.
@@ -27,7 +27,7 @@
 | 6 | T6: IPC integration tests | `crates/glassd/tests/ipc.rs` | done | 3 passed. Stalled client: max publish 34–233 µs (debug, 3 runs), absorbed 278 pkts before EAGAIN (3/3), live client 20000/20000, 0 gaps. Pacing ~20 kHz (see Notes). |
 | 7 | T7: `glass-cat` | `tools/glass-cat` | done | --count 1200 --check --stats ×3 vs glassd --fake: check ok, 120.00 Hz, 0 gaps, exit 0; missing socket → exit 1 with hint. 2 unit tests (percentiles, flags). |
 | 8 | T8: C header, client, example | `include/glass.h`, `clients/c/` | done | gcc + clang -Werror build; header parses as C++17; corrupted copy (double confidence) fails size + offset asserts. Live: 60 packets, 0 gaps; seq 61 = (80.4, 50.2, 627.5) mm, identical to glass-cat's seq 61. |
-| 9 | T9: Gate, docs, context | `README.md`, `context/distilled.md` | pending | |
+| 9 | T9: Gate, docs, context | `README.md`, `context/distilled.md` | done | README: status, protocol source-of-truth, back-pressure note, real client snippets, Building and running; unbuilt items marked (planned). distilled.md +3 entries, pitfalls.md +1; RULES gate step 5 now exact commands. Full gate 1–5 pass. |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
 the last three always carry a reason in the row's Notes cell.

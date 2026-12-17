@@ -43,3 +43,20 @@ socket tests under `timeout 120 cargo test …` until they are known to terminat
 
 ## Sources
 - glass: `crates/glassd/tests/ipc.rs` (`stalled_client_never_blocks_publisher_or_starves_others`)
+
+# `cargo build && ./daemon &` backgrounds the build too
+
+## Problem
+[OBSERVED 2026-12-16] In bash, `&` binds looser than `&&`: `cargo build -q -p glassd &&
+target/release/glassd --fake & sleep 1.5; ./client` runs the *build and the daemon* in the
+background, so the client starts while cargo is still building or relinking and fails with
+`glass_connect: No such file or directory (is glassd running?)`. It first appeared while writing
+Plan 01's Verify commands and then actually bit in Plan 01 T8; it looks like a daemon or socket bug.
+
+## How to avoid
+Build in its own statement, then start the daemon: `cargo build -q --release -p glassd;
+target/release/glassd --fake & GP=$!; sleep 0.5; …; kill $GP`. Keep `$!` and kill exactly that
+pid (never `pkill` broadly). Gate step 5 commands in RULES follow this shape.
+
+## Sources
+- glass: `context/plans/01_workspace_protocol_ipc.md` (T7 Verify), Plan 01 T8 live check

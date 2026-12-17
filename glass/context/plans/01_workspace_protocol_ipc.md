@@ -380,7 +380,7 @@ grep -n '(planned)' README.md   # → only sections still unbuilt (capture, trac
 - [x] T6: `--test ipc` 3 passed; max publish < 1 ms with a stalled client; absorbed-packet count recorded
 - [x] T7: `glass-cat --count 120 --check --stats` exit 0, rate ≈ 120 Hz, p50/p99 printed
 - [x] T8: C example compiles with `-Werror` and prints 60 packets from the daemon
-- [ ] T9: README protocol/build sections match the code; distilled.md entries present (re-read)
-- [ ] All: the project gate (Rule A) steps 1–5 pass on the final commit
+- [x] T9: README protocol/build sections match the code; distilled.md entries present (re-read)
+- [x] All: the project gate (Rule A) steps 1–5 pass on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
 - [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

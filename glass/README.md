@@ -11,9 +11,10 @@ left and you see around the right edge of the "window frame", lean in and the wo
 This is *head-coupled perspective* (a.k.a. fish-tank VR, popularised by Johnny Lee's 2007
 Wii-remote demo), done with nothing but the camera already on your laptop or monitor.
 
-> Status: **design stage.** This README and [GOALS.md](GOALS.md) describe what is being built.
-> Sections marked *(planned)* do not exist yet. Measured numbers will replace estimates as they
-> land; anything not yet measured is labelled as an estimate or a target.
+> Status: **early build.** The wire protocol, the socket layer, `glassd --fake`, `glass-cat` and
+> the Rust and C client libraries exist and are tested. Camera capture, tracking and the demo
+> scene are in progress. Sections or items marked *(planned)* do not exist yet. Anything not yet
+> measured is labelled as an estimate or a target.
 
 ---
 
@@ -30,7 +31,7 @@ Wii-remote demo), done with nothing but the camera already on your laptop or mon
 9. [Configuration](#configuration)
 10. [Platforms and acceleration](#platforms-and-acceleration)
 11. [Repository layout](#repository-layout)
-12. [Building and running](#building-and-running) *(planned)*
+12. [Building and running](#building-and-running)
 13. [Roadmap](#roadmap)
 14. [References](#references)
 
@@ -211,13 +212,19 @@ screen".
 | 120 | `u32` | `cam_fps_milli` | Actual camera rate × 1000, for clients' info |
 | 124 | `u32` | `reserved` | 0 |
 
-The exact table is fixed when `glass-proto` lands; [`include/glass.h`](include/glass.h)
-*(planned)* and `crates/glass-proto` are the source of truth, and both statically assert every
-offset above.
+The source of truth is [`crates/glass-proto/src/lib.rs`](crates/glass-proto/src/lib.rs) and its C
+mirror [`include/glass.h`](include/glass.h); both assert the size and every offset above at compile
+time.
 
 **Compatibility rules.** `magic` changes only for an incompatible layout. `version` increments
 when fields are added in reserved space; old clients ignore them. Clients must check `magic`
-and the packet length and must ignore unknown flag bits. The camera frame raw values are
+and the packet length (receive into a buffer larger than 128 bytes so an over-long message is
+detected, not truncated) and must ignore unknown flag bits.
+
+**Back-pressure.** The daemon never waits for a client. A client whose socket buffer is full
+misses packets (it sees a `seq` gap) while every other client is unaffected; a client that
+disconnects is dropped. Measured on the dev box: a client that never reads absorbs 278 packets
+(~2.3 s at 120 Hz) before it starts missing them. The camera frame raw values are
 available through a later packet type rather than by growing v1.
 
 **Prediction.** To render at display time `t_disp` (a `CLOCK_MONOTONIC` estimate):
@@ -231,20 +238,25 @@ eye = viewpoint + viewpoint_vel * dt
 
 ## Writing a client
 
-### Rust *(planned API)*
+### Rust (`crates/glass-client`)
 
 ```rust
-let mut sub = glass_client::Subscriber::connect_default()?; // non-blocking
+use glass_client::{Subscriber, flags, now_monotonic_ns};
+
+let mut sub = Subscriber::connect_default()?;
 loop {
-    if let Some(p) = sub.latest() {           // drains the socket, returns the newest packet
-        let eye = p.predict_viewpoint(now_monotonic_ns() + frame_time_ns);
-        camera.set_eye(eye);
+    // Non-blocking: drains whatever queued since the last call, returns the newest packet.
+    if let Some(p) = sub.latest()? {
+        if p.has(flags::FACE) {
+            let eye = p.predict_viewpoint(now_monotonic_ns() + frame_time_ns);
+            camera.set_eye(eye);
+        }
     }
     render();
 }
 ```
 
-### C *(planned API)*
+### C (`include/glass.h` + `clients/c/glass_client.c`)
 
 ```c
 #include "glass.h"
@@ -257,7 +269,12 @@ for (;;) {
     }
     render();
 }
+glass_close(gc);
 ```
+
+`glass_latest` returns 1 (new packet), 0 (nothing new) or `-errno`; `glass_recv` blocks;
+`glass_fd` exposes the socket for a host's own `poll` loop. `clients/c/example.c` is a complete
+program. The header also compiles as C++.
 
 Integrating into an existing 3D program (an emulator, a game) usually means three things:
 
@@ -343,31 +360,46 @@ Other latency knobs the daemon will expose:
 
 ```
 glass/
-  README.md  GOALS.md  Cargo.toml (workspace)  glass.example.toml
+  README.md  GOALS.md  Cargo.toml (workspace)  glass.example.toml (planned)
   crates/glass-proto     packet definition, constants, encode/decode; depends only on bytemuck
-  crates/glass-capture   V4L2 mode probe/select, frame interval + exposure control, frame borrow API
-  crates/glass-track     Backend trait (ort), detector, landmarker, ROI warp, PnP, One Euro, prediction
+  crates/glass-capture   V4L2 mode probe/select, frame interval + exposure control, frame borrow API  (planned)
+  crates/glass-track     Backend trait (ort), detector, landmarker, ROI warp, PnP, One Euro, prediction  (planned)
   crates/glass-client    Rust subscriber library
   crates/glassd          the daemon (+ --fake synthetic head path for client development)
-  tools/glass-probe      list camera modes; measure real fps and inter-frame jitter
+  tools/glass-probe      list camera modes; measure real fps and inter-frame jitter  (planned)
   tools/glass-cat        print packets; --stats for latency histograms
-  tools/fetch_models.sh  download + convert models, verify sha256 (models are never committed)
+  tools/fetch_models.sh  download + convert models, verify sha256 (models are never committed)  (planned)
   include/glass.h        C ABI for the packet + client helpers
   clients/c/             tiny C client library + example
-  examples/window        wgpu "window into a box room" demo scene
+  examples/window        wgpu "window into a box room" demo scene  (planned)
   context/               project knowledge base and plans
 ```
 
 ---
 
-## Building and running *(planned)*
+## Building and running
+
+Works today:
+
+```bash
+cargo build --release
+target/release/glassd --fake                  # synthetic head path at 120 Hz (--rate N), no camera
+target/release/glass-cat                      # one line per packet
+target/release/glass-cat --count 1200 --check --stats   # validate + rate/latency percentiles
+cc -std=c11 -Wall -Wextra -Werror -Iinclude clients/c/*.c -o target/glass_c_example
+target/glass_c_example 60                     # the C client reading the same stream
+glassd --version                              # shows the git SHA the binary was built from
+```
+
+`glassd` stops cleanly on Ctrl-C / SIGTERM and removes its socket; a socket left by a crashed
+daemon is detected as stale and replaced.
+
+*(planned)*:
 
 ```bash
 tools/fetch_models.sh                         # once
 cargo run --release -p glass-probe -- /dev/video1
 cargo run --release -p glassd                 # real camera
-cargo run --release -p glassd -- --fake       # synthetic head path, no camera
-cargo run --release -p glass-cat -- --stats
 cargo run --release -p window                 # the demo scene
 cargo build --release -p glassd --features tensorrt   # x86 + NVIDIA
 ```
