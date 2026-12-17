@@ -6,8 +6,8 @@
 # 10 grid cells must measure 10.0 cm.
 #
 # M2 MacBook Air 13.6" (eDP-1, 2560x1600): the values below come from the panel spec
-# (2560x1600 px at 224 ppi). They have NOT yet been ruler-measured; replace with the measured
-# visible area and note the date here.
+# (2560x1600 px at 224 ppi). Checked 2026-12-17: with them, --debug-grid's 10 cm lines measure
+# 10 cm against a ruler held to the screen. On another display, measure its visible area.
 [screen]
 width_mm = 290.3
 height_mm = 181.4

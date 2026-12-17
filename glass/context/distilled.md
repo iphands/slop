@@ -55,6 +55,8 @@ section**, which always stays last. Keep it dense.
   accepted. Source: `glass-window` start-up log (`captures/window_2026-12-17_t1.log`).
 - The sRGB path is exact: clearing to linear (0.05, 0.09, 0.16) reads back as sRGB (63, 85, 111),
   1 unique colour over 2559x1599 (`--capture`, Plan 03 T1).
+- Visible panel size [LIVE 2026-12-17]: the spec 290.3 x 181.4 mm (2560x1600 at 224 ppi) is right —
+  `--debug-grid` 10 cm lines measure 10 cm against a ruler (user check, Plan 03 T6).
 - Frame time, fullscreen 2559x1599, Mailbox, `glassd --fake` input [LIVE 2026-12-17] (Plan 03 T7, 3 runs ×
   3 variants, `captures/window_2026-12-17_*`): present interval p50 16.666 ms, p99 17.0–17.2 ms (60 Hz
   panel, no missed frames in any variant); CPU frame (acquire → present returned) p50 0.088 ms default,
@@ -150,5 +152,3 @@ section**, which always stays last. Keep it dense.
 <!-- Things we believe but have not confirmed. Check here before trusting a related assumption;
      move an item up (with its tag) once it is confirmed, or into pitfalls.md if it bit. -->
 
-- **Physical visible size of the M2 Air panel** — spec-derived 290.3 x 181.4 mm is in use
-  (`glass.example.toml`, labelled unmeasured). Needs a ruler + `glass-window --debug-grid` (Plan 03 T6).

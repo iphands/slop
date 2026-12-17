@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 88% complete (7/8 tasks)
+- Status: 100% complete (8/8 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/03_window_demo_scene.md`
 - Evidence: screenshots (`grim`) and `--bench` output in `captures/window_<date>_<variant>_<run>.*` (gitignored). Display: M2 Air eDP-1 2560x1600, Wayland, Asahi Vulkan.
@@ -20,7 +20,7 @@
 - Which adapter wgpu picks on Asahi (Asahi GPU vs llvmpipe)? (T1)
 - Is `Mailbox` offered? (T1)
 - Does winit 0.30 `outer_position()` work on this Wayland compositor? (T1)
-- Physical visible size of the panel? (T6)
+- ~~Physical visible size of the panel? (T6)~~ RESOLVED (T6): the spec size 290.3 x 181.4 mm (2560x1600 at 224 ppi) is right; the --debug-grid 10 cm lines measure 10 cm against a ruler (user, 2026-12-17)
 
 ## Progress
 
@@ -31,7 +31,7 @@
 | 3 | T3: Procedural meshes + scene | `examples/window/src/{mesh,scene}.rs` | done | 6 mesh/scene tests: unit normals + valid indices (5 generators); per-triangle winding == vertex normals (caught 4 orientation bugs, see pitfalls.md); room front edges == screen rect, depth 0.5; rounded box within half extents; scene objects inside room or ≤ +0.12 m in front, some pop out, some deep; animation moves ≥3 instances, normal matrices finite. |
 | 4 | T4: Lighting pipeline | `examples/window/src/render.rs`, `shaders/` | done | Renders on Apple M2 / Honeykrisp: lit room, PCF shadows under/behind objects, 5 cm wall/floor grid, pop-outs in front. LOOKed at --capture readback (captures/window_2026-12-17_lit.png + 1:1 crop): no acne, no peter-panning, smooth MSAA edges. v1 gold read olive → added env reflection, knot 0.034→0.027 (v2). --no-shadows / --msaa 1 variants render correctly. On-display LOOK pending human (locked). |
 | 5 | T5: Eye source, prediction, mouse, HUD | `examples/window/src/input.rs` | done | Socket path: with glassd --fake → 'connected', source=glass, eye (0.103,0.059,0.638) m on the Lissajous path; without glassd → mouse at (0,0,0.6); --mouse forces mouse. Window invariant LOOKed via --eye ±0.12 captures: front edges pinned to the frame border, back wall/deep objects follow the eye, pop-outs move opposite. 4 eye tests (mouse map/clamp, scroll, stale/recenter, EMA). Continuous sway, live mouse, M/R keys: pending human (locked → 1 frame). |
-| 6 | T6: Screen config + cm grid check | `examples/window/src/config.rs`, `glass.example.toml` | blocked | Code complete + gate green: [screen] from --screen-mm > --config > ./glass.toml > XDG; uncalibrated → WARN; bad --config → error. --debug-grid geometry verified on the capture: red 10 cm lines exactly 881.5 px apart (= 10.00 cm at 290.3 mm), centred. 3 config tests. BLOCKED on a human: ruler check (±2 mm / 10 cm) and the measured panel size for glass.example.toml (currently spec-derived 290.3 x 181.4, labelled unmeasured). |
+| 6 | T6: Screen config + cm grid check | `examples/window/src/config.rs`, `glass.example.toml` | done | Code complete earlier (see the previous note: [screen] from --screen-mm > --config > ./glass.toml > XDG; uncalibrated → WARN; --debug-grid 10 cm lines 881.5 px apart on the capture). Ruler check by the user 2026-12-17 with glass.example.toml: 'the red lines are 10cm' → spec-derived 290.3 x 181.4 mm confirmed. Plan item 'ruler-measure the visible area' done INDIRECTLY: the grid check, not a measurement of the panel edges (deviation recorded). |
 | 7 | T7: Frame-time measurements | tracker Evidence | done | 9 runs (3 × default / --no-shadows / --msaa 1, 20 s fullscreen each, glassd --fake on a private socket, every run 'connected' source=glass, 0 skipped). Default: present interval p50 16.666 ms, p99 17.19–17.23 ms; CPU frame p99 0.13–0.15 ms → CONFIRMS (p99 ≤ 18.3 ms, CPU < 4 ms). No missed frames in any variant; present interval within noise across variants; CPU p50 0.088 → 0.074 ms without shadows or MSAA (encode cost only). GPU render time is hidden by vsync — unmeasured (Follow-up). No drift across the 9 consecutive runs (~3.3 min). |
 | 8 | T8: Docs + harvest | `README.md`, `context/` | done | README: status line, Configuration ([screen] implemented, rest planned, uncalibrated warning + ruler check), layout (glass.example.toml/glass-capture/glass-probe/glass-window real), Building and running (glass-probe, glassd camera, glass-window + controls table; every flag checked against --help); no '-p window'. New context/wgpu.md (wgpu 31/winit 0.30/glam 0.34 facts) + map row; distilled.md: adapter/present mode, locked-session behaviour; 2 Open Questions (panel size, frame time). Deferred with T6/T7: measured panel size + frame-time results. |
 
@@ -46,6 +46,7 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-17 ~07:50 local | `glassd --fake` (private socket) + `glass-window --bench 20` ×3, default (MSAA 4, shadows on), fullscreen 2559x1599, Mailbox, Apple M2/Honeykrisp; e10e48b; load 0.35–0.73, on AC; `captures/window_2026-12-17_default_{1,2,3}.txt` | CPU frame (acquire→present returned) p50 0.087–0.090 ms, p99 0.128–0.152 ms; present interval p50 16.666 ms, p99 17.19–17.23 ms, max 17.7–20.9 ms; ~1190 frames, 0 skipped, source=glass | 3 | CONFIRMS: present p99 ≤ 1.1 × 16.67 = 18.3 ms; CPU p99 ≪ 4 ms |
 | 2026-12-17 | same, `--no-shadows` (`noshadows_{1,2,3}`) | CPU p50 0.073–0.074 ms, p99 0.107–0.149; present p50 16.666–16.667, p99 17.15–17.20, max 19.1–27.2 ms | 3 | present: within noise of default; CPU p50 −15 µs (outside spread — the shadow pass's encode cost) |
 | 2026-12-17 | same, `--msaa 1` (`msaa1_{1,2,3}`) | CPU p50 0.073–0.076 ms, p99 0.123–0.163; present p50 16.666–16.667, p99 17.01–17.17, max 19.1–19.3 ms | 3 | present: within noise of default; CPU p50 −13 µs (outside spread). GPU time not measured: vsync-bound at 60 Hz in every variant |
+| 2026-12-17 ~08:00 local | user: `glass-window --config glass.example.toml --debug-grid` (290.3 x 181.4 mm), ruler held to the M2 Air screen | user report: 'the red lines are 10cm' — the 10 cm grid matches the ruler within what they could read (the T6 bar is ±2 mm) | 1 (human check) | spec size confirmed for this panel; a direct ruler measurement of the lit area was not taken |
 
 ## Notes / Deviations
 - **Scope drift (no re-scope):** T1 said `members += examples/*`; the workspace uses an explicit list since Plan 01 (a glob matching nothing is a hard error), so `"examples/window"` was added explicitly.
@@ -54,6 +55,7 @@ the last three always carry a reason in the row's Notes cell.
 - **Key Fact correction (T4):** glam 0.34 *does* ship an off-axis frustum — `glam::camera::rh::proj::directx::frustum` (z ∈ [0,1], Y up = wgpu). The 2026-12-16 grep only looked for `Mat4::frustum_rh` (removed in 0.34; camera fns moved to `glam::camera::{rh,lh}::{proj::{opengl,vulkan,directx},view}`). Kept our hand-written matrix; new test `frustum_matches_glam_directx` proves they are equal.
 - T4 design notes: the room shell is excluded from the shadow pass (it encloses the light; its ceiling would shade everything); shadow bind group is a separate group so the map is never bound while it is the depth attachment; wgpu 31 `TextureDescriptor` needs `texture_binding_view_dimension` (None = infer).
 - T6: winit reports the monitor as **2559x1599** (same as the fullscreen surface) while DRM lists 2560x1600; px→mm uses winit's size, error ≤ 0.04 % (~0.1 mm across the panel) — negligible, recorded.
+- **T6 deviation:** the plan asked for the visible area to be ruler-measured and committed. The user instead ran the --debug-grid ruler check against the spec-derived size and the 10 cm lines measured 10 cm; that confirms the spec size, so it stays in `glass.example.toml` with a dated 'checked' note rather than a new measured number.
 
 ## Follow-ups
 
@@ -62,7 +64,7 @@ the last three always carry a reason in the row's Notes cell.
 | Live-tracking check of the illusion (real head, not `--fake`/mouse) | needs the tracking plan | tracking plan |
 | Human on-display checks: fullscreen shows the scene (not just --capture), Esc exits, F toggles fullscreen | session was locked for the whole autonomous run; Wayland gives a hidden surface no frame callbacks | Plan 03 close (human) |
 | Human live checks for T5: with glassd --fake the scene sways continuously (screen-plane fixed, depth layers opposite); mouse moves the eye; wheel changes depth; M toggles source; R recenters; title HUD updates | locked session renders exactly one frame (no Wayland frame callbacks), so time-varying behaviour could not be observed | Plan 03 close (human) |
-| Ruler check of --debug-grid (10 cells = 10.0 cm ± 2 mm) and the measured visible panel size into glass.example.toml (+ distilled.md) | needs a person with a ruler at the screen | Plan 03 T6 (human), then tick T6 |
+| ~~Ruler check of --debug-grid (10 cells = 10.0 cm ± 2 mm) and the measured visible panel size into glass.example.toml (+ distilled.md)~~ | DONE (T6, 2026-12-17): the user's ruler check passed; the spec size is kept (panel edges not measured) | — |
 | ~~T7 measurements: glassd --fake + `glass-window --bench 20` ×3 default, ×3 --no-shadows, ×3 --msaa 1 (cold and after 5 min warm), into Evidence; then harvest frame-time results into distilled.md/README~~ | DONE (T7, 2026-12-17): 9 consecutive runs over ~3.3 min, no drift; a separate 5-min-warm set was not run | — |
 | GPU render time per frame (timestamp queries) | `--bench` measures CPU encode + present cadence; at 60 Hz vsync every variant hits 16.67 ms, so GPU cost and headroom are invisible | a later client/perf plan |
 

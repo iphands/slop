@@ -346,7 +346,8 @@ socket = "auto"          # $XDG_RUNTIME_DIR/glass/track.sock
 ```
 
 Without a `[screen]` section (or `--screen-mm W H`) `glass-window` warns **UNCALIBRATED** and uses
-the M2 Air 13.6" spec size (290.3 x 181.4 mm, from 2560x1600 px at 224 ppi). The window effect is
+the M2 Air 13.6" spec size (290.3 x 181.4 mm, from 2560x1600 px at 224 ppi; ruler-checked on an M2 Air
+with `--debug-grid`, 2026-12-17). The window effect is
 only right at the true size — a wrong one makes the world swim against your head — so measure the
 visible area and check it with `--debug-grid`: its 1 cm cells (yellow every 5 cm, red every 10 cm)
 must match a ruler held to the screen.

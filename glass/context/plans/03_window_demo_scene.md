@@ -319,7 +319,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 - [x] T3: mesh tests pass (unit normals, room edges == screen rect)
 - [x] T4: screenshot shows lit room with shadows + wall grid; inspected (file in `captures/`)
 - [x] T5: with `glassd --fake`, screen-plane objects stay fixed while depth layers parallax in opposite directions; mouse fallback works without glassd
-- [ ] T6: debug grid matches a ruler within ±2 mm per 10 cm; measured panel size committed in `glass.example.toml`
+- [x] T6: debug grid matches a ruler within ±2 mm per 10 cm; measured panel size committed in `glass.example.toml` — 2026-12-17: user ruler check, 10 cm lines = 10 cm; the spec size is kept with a 'checked' note (**'measured panel size' as written: done indirectly**, see tracker Notes)
 - [x] T7: Evidence has frame time + present interval p50/p99 for 3 runs × variants — 2026-12-17: 9 runs, present p99 17.0–17.2 ms, CPU p99 ≤ 0.16 ms
 - [x] T8: README commands run as written; `-p window` gone
 - [ ] All: the project gate (Rule A) passes on the final commit (steps 1–5 and 7)
