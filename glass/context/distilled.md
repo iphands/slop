@@ -67,6 +67,16 @@ section**, which always stays last. Keep it dense.
   image) is the way to look at render output while locked — it verifies pixels, not presentation.
 - Details: `context/wgpu.md` § winit 0.30 on Wayland.
 
+## NV12 rotated-ROI warp on the M2: 281 µs for 256² with fixed point + nearest chroma [LIVE 2026-12-17][REPO]
+
+- `glass-track::warp::warp_nv12`, 640x480 NV12 → 256x256 planar RGB f32, 3 runs: p50 281.5–281.8 µs
+  on a P-core (`captures/warp_2026-12-17_fixedpoint.txt`). The float version with bilinear luma
+  *and* chroma took 927 µs; bilinear chroma alone doubled the cost (Plan 04 tracker Notes).
+- The same single-threaded loop on an E-core (cpus 0–3, capacity 571 vs 1024) takes ~2.0 ms — 7×.
+  Unpinned runs landed on P-cores here, but the hot thread's placement matters.
+- apple-isp luma spans 17–237 in lit frames (limited range) → BT.601 limited conversion.
+
+
 ## Open Questions
 
 <!-- Things we believe but have not confirmed. Check here before trusting a related assumption;

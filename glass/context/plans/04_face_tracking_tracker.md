@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 20% complete (2/10 tasks)
+- Status: 30% complete (3/10 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/04_face_tracking.md`
 - Evidence: `captures/` (gitignored): `frame_<date>_<pose>_640x480.nv12` dumps, `p4_*` overlays,
@@ -27,7 +27,7 @@
 ## Open Unknowns
 
 - ~~Landmark model I/O names, flat layout, coordinate units, input value range (T1).~~ RESOLVED (T1): input `input_12 [1,3,256,256]`; outputs `Identity [1,1,1,1434]` (478×3), `Identity_1 [1,1,1,1]` presence logit, `Identity_2 [1,1]` (1.0, unknown). Coordinate units and input range: T5 (needs a real face).
-- Detector score activation and box units (T4).
+- ~~Detector score activation and box units (T4).~~ PARTLY (T1): scores are logits (−843…−2 on a flat input). Box units: T4.
 - ~~Which iris block is the user's left (T5); whether the camera image is mirrored (T2, T8).~~ PARTLY RESOLVED (T2): the camera image is **not mirrored** — it is the camera's view (user's right hand appears on the image left; moving to the user's left moves the face to the image right; up is up). README camera frame (+X = user's right) therefore needs x_cam = −(u − cx) scaling. Iris sides: still T5.
 - Whether `ort`'s run allocates per frame (T8).
 
@@ -37,7 +37,7 @@
 |---|------|---------------|--------|-------|
 | 1 | T1: glass-track crate, ort CPU backend, fetch_models.sh, inference smoke | `crates/glass-track/`, `tools/fetch_models.sh` | done | fetch_models.sh: 4 files fetched, 2nd run all cached, hashes = pins; a wrong existing file → exit 1, untouched. ort rc.15 builds with tls-rustls (tls-native needs OpenSSL headers, absent), ORT 1.31 CPU static-linked from ~/.cache/ort.pyke.io. I/O recorded in ort.md. Landmarks p50 7.14 ms @1 thread, 4.5 @2, 3.35 @4 (spin) → expected ≤3 ms **refuted** at 1 thread; G2 p50 still plausible at 4 threads (OQ1 updated). |
 | 2 | T2: glass-probe --dump-nv12 + pose set | `tools/glass-probe/src/main.rs` | done | `--dump-nv12`: tight NV12 (unit test), 460 800 B. Pose set captured by the user (`captures/frame_2026-12-17_{centre,left,right,up,down,near,far,righthand,noface}_640x480.nv12`), all 460 800 B, contact sheet looked at: every pose as asked; noface has only a shoulder. **Not mirrored**: the user's left → image right, raised right hand → image left; up → image up (no vertical flip). |
-| 3 | T3: NV12 rotated-ROI warp | `crates/glass-track/src/warp.rs` | pending | |
+| 3 | T3: NV12 rotated-ROI warp | `crates/glass-track/src/warp.rs` | done | `warp.rs`: Roi (to/from frame), Nv12 view, BT.601 limited YCbCr→RGB, `warp_nv12` into planar NCHW: 16.16 fixed-point interior (bilinear luma, **nearest chroma**), clamped float edge path, black outside. 5 tests (solid colours, 90° rotation turns a ramp, ROI round trip, outside = black, fixed-point vs float sampler < 3/255 — a half-pixel mutation fails it). Crops looked at (`captures/p4_crop_*.ppm`): right region, rotation sense, colours, black corners. 256² warp p50 281.5–281.8 µs (budget 0.3 ms). |
 | 4 | T4: detector decode + NMS | `crates/glass-track/src/detect.rs` | pending | |
 | 5 | T5: landmarks + detect-on-loss tracker | `crates/glass-track/src/{landmarks,tracker}.rs` | pending | |
 | 6 | T6: EPnP + LM head pose | `crates/glass-track/src/{pose,canonical}.rs` | pending | |
@@ -59,11 +59,13 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-17 | same, `--threads 4` (`p4` pinned, `u4` unpinned) | detector p50 2.59–2.85 / p99 2.64–3.00; landmarks p50 3.25–3.56 / p99 3.29–3.61 | 3+3 | back-to-back runs keep spinning workers hot; T9 measures the 30 fps loop |
 | 2026-12-17 | same, `--threads 4 --no-spin` (`u4nospin`) | detector p50 2.55–2.56 / p99 2.9–7.7; landmarks p50 3.46–4.25 / p99 4.9–5.5 | 3 | spinning off: p50 similar, tail clearly worse |
 | 2026-12-17 | `glass-probe /dev/video1 --frames 30 --dump-nv12 captures/frame_2026-12-17_test_640x480.nv12` | 460 800 B; G1 fps check PASS (30 fps) in this run; dqbuf lat p50 82.5 / p99 97.8 µs | 1 | Plan 02 note: the user's earlier run read 29.307 fps (FAIL) |
+| 2026-12-17 | `examples/warp captures/frame_2026-12-17_centre_640x480.nv12 --roi …` 256x256, 1000 runs after 20 warm-up, release; `captures/warp_2026-12-17_fixedpoint.txt` | face crop (230 px, angle 0 / 0.5) p50 281.5–281.8 µs, p99 303–426 µs; full-frame letterbox p50 209.5–209.8 µs | 3 | first version (float, bilinear chroma) 927 µs p50 (1 run each, superseded) |
 
 ## Notes / Deviations
 - **T1 expected observation refuted at 1 thread (2026-12-17):** the landmark model takes 7.14 ms p50 on one P-core with the prebuilt CPU EP (README budget 1–3 ms, plan threshold 5 ms). It scales to 4.5 ms (2 threads) and 3.3 ms (4 threads, spinning). G2's p50 < 5 ms is therefore reachable only with ~4 intra-op threads and little headroom; Open Question 1 updated. Not a stop: Wave 2 proceeds, T9 decides with the real loop.
 - **Deviations in T1:** `models/` was already in `.gitignore` (no edit). `ort` needs a TLS feature for `download-binaries`; the plan's feature list omitted it → `tls-rustls` (OpenSSL headers absent for `tls-native`). ONNX Runtime allows one environment per process → shared `OnceLock` env. No unit test for the backend: the only meaningful check needs the models (the `infer` example is the verification; a model-gated test would silently pass on a fresh checkout).
 - **Mirroring settled (T2, 2026-12-17):** apple-isp delivers the camera's own view, not a selfie mirror. T7's camera-frame conversion must negate image x to get README's +X = user's right; T8's live sign check confirms it end to end.
+- **T3 deviation — nearest chroma, fixed point (2026-12-17):** the plan said "samples Y and UV bilinearly". Measured on a P-core (1 run per step, face crop): float bilinear everything 927 µs → interior fast path without bounds checks 724 → multiplies instead of /255 620 → chroma removed entirely (experiment) 296 → nearest chroma 433 → 16.16 fixed-point stepping + nearest chroma **281 µs**. Bilinear chroma costs ~2× for detail a half-resolution plane does not have at face-crop scale. The same single-thread loop on an E-core (cpus 0–3) takes ~2.0 ms — the hot thread must stay on a P-core (T8: consider `--cpu`).
 
 ## Follow-ups
 
