@@ -188,19 +188,21 @@ before writing a message that cites it. A wrong commit is corrected by a new com
 
 ---
 
-# `glassd --fake 2>&1 | grep -m1 …` kills the daemon: the "tested" run had no tracker behind it
+# glassd survives `| grep -m1`; a `[1]+ Done` line after the test was our own `kill`
 
 ## Problem
-[OBSERVED 2026-12-17] glassd piped into `grep -m1` to grab its version line died of SIGPIPE after
-grep's first match; the glass-window capture loop that followed ran on the mouse fallback and still
-produced plausible images. Generic lesson (why it happens, the fallback trap): slop-wide
-`../../context/pitfalls.md`, *Piping a background daemon into `grep -m1` / `head` kills it*.
+[OBSERVED 2026-12-17] With `glassd --fake 2>&1 | grep -m1 … &` ahead of a glass-window capture loop,
+a `[1]+ Done` line was read as glassd dying of SIGPIPE; the loop was rerun and a (wrong) pitfall
+written. Reproduction: glassd keeps running and serving after grep exits — Rust ignores SIGPIPE and
+`tracing-subscriber` drops EPIPE log writes. The `Done` line reported the script's own `kill`.
+Generic lesson: slop-wide `../../context/pitfalls.md`, *A `[1]+ Done` job line is not proof your
+background daemon died*.
 
 ## How to avoid
-Start glassd with its log in a file (`glassd --fake > "$SP/glassd.log" 2>&1 & GP=$!`), then prove it
-was used: `kill -0 $GP` at the end of the loop, glassd's `clients=N` line, and glass-window's
-`eye source source="glass"` (not `mouse`) for every run. The version line is in the log file
-(`glassd 0.1.0 (<sha>)`) — read it there for the *Build actually loaded* check.
+Log glassd to a file (`glassd --fake > "$SP/glassd.log" 2>&1 & GP=$!`) and prove it was used:
+`kill -0 $GP` before stopping it, glassd's `clients=N` line, and glass-window's
+`eye source source="glass"` (not `mouse`) per run. The version line for the *Build actually loaded*
+check is in the log file (`glassd 0.1.0 (<sha>)`).
 
 ## Sources
 - glass: Plan 07 T7 tracker Notes (gate step 7 capture loop)

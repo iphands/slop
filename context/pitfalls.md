@@ -1318,25 +1318,27 @@ outstanding).
 ## Sources
 - qbots: Plan 75 T26 (compgaps/navinspect piped to head; T26-c follow-up) — 2026-12-05
 
-# Piping a background daemon into `grep -m1` / `head` kills it — and the test after it passes on a fallback
+# A `[1]+ Done` job line is not proof your background daemon died — check `kill -0` before you kill it
 
-**Problem.** [OBSERVED 2026-12-17] To grab one start-up line, a daemon was launched as
-`daemon 2>&1 | grep -m1 "version" &`. `grep -m1` (like `head`, `sed q`) exits after its first match;
-the daemon's next log write hits the closed pipe and it dies of SIGPIPE (or, for a Rust binary, the
-`println!`/`eprintln!` EPIPE panic — see the entry above). The only trace was the shell's
-`[1]+ Done daemon …` job line, printed mid-loop and easy to miss. The client runs that followed
-did not fail: the client had a graceful fallback (no server → local input), so they produced
-plausible output against no server at all. A silent dead dependency plus a graceful fallback is a
-test that passes while testing nothing.
+**Problem.** [OBSERVED 2026-12-17] A daemon was started as `daemon 2>&1 | grep -m1 "version" &`,
+then a client test loop ran, then `kill $PID`. The output showed `[1]+ Done daemon …` and it was
+read as "grep -m1 exited, the daemon died of SIGPIPE, the loop ran against nothing" — the loop was
+rerun and a pitfall written saying so. A reproduction refuted it: the daemon (Rust, logging via
+`tracing` to stderr) kept running and serving clients long after grep exited. Rust ignores SIGPIPE,
+so a write to the closed pipe returns EPIPE, and `tracing-subscriber`'s fmt layer drops write errors
+silently. The `Done` line was bash reporting the script's **own** `kill`, printed asynchronously
+after it. (A daemon that logs with `println!`/`eprintln!` *would* die — the EPIPE panic in the entry
+above — so the risk is real for some tools, just not this one.)
 
-**How to avoid.** Never pipe a long-running process into a filter that can exit early. Log to a
-file and read it: `daemon > "$tmp/daemon.log" 2>&1 & PID=$!`. Before trusting the run, prove the
-dependency was really there: `kill -0 $PID` at the end, plus a positive signal from both sides
-(the server counted a client; the client logged that it used the server, not the fallback). Treat
-a fallback path as a way for a test to lie: assert which path ran.
+**How to avoid.** Don't infer process state from job-control chatter; ask the process. Check
+`kill -0 $PID` (or `pgrep`) at the end of the test, *before* your own kill, and get a positive
+signal from both sides (the server counted a client; the client logged that it used the server,
+not a fallback). Prefer logging a daemon to a file over piping it into a filter: no EPIPE question
+at all, and the full log is there afterwards. A graceful client fallback (no server → local input)
+means a run can pass on nothing — assert which path ran.
 
 ## Sources
-- glass: Plan 07 T7 (`glassd --fake | grep -m1` before a `glass-window` capture loop; captures ran on the mouse fallback) — 2026-12-17
+- glass: Plan 07 T7 (`glassd --fake | grep -m1` before a `glass-window` capture loop; misread `Done`, refuted by reproduction the same day) — 2026-12-17
 
 # A `cargo test <filter>` that matches zero tests exits 0 — the count is the assertion
 
