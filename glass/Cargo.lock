@@ -786,6 +786,8 @@ dependencies = [
  "clap",
  "nalgebra",
  "ort",
+ "serde",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]

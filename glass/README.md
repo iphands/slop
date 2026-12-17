@@ -165,7 +165,8 @@ All distances are **metres**, all angles are **radians**, all frames are **right
 
 **Camera frame** (raw, as solved):
 - origin at the camera's optical centre
-- +X to the right *as seen by the user* (the image is mirrored for this)
+- +X to the right *as seen by the user* (image x negated: the apple-isp camera delivers its own,
+  unmirrored view)
 - +Y up
 - +Z out of the camera, **toward the user**
 
@@ -181,8 +182,8 @@ screen centre, set in `glass.toml`. Typical laptop: the camera sits on the top b
 
 **Head orientation** is a unit quaternion `(x, y, z, w)` that rotates head-local axes into
 the screen frame. Head-local axes: +X toward the user's right ear, +Y up through the top of the
-head, +Z out of the face (nose direction). Identity means "upright, looking straight at the
-screen".
+head, +Z out of the **back** of the head, so the nose points along −Z (as an OpenGL camera looks
+down −Z). Identity means "upright, looking straight at the screen".
 
 ---
 
@@ -314,7 +315,9 @@ physical screen size must be right — a wrong size makes the world feel like it
 
 `glass.toml` (looked up as `--config <path>`, then `./glass.toml`, then
 `$XDG_CONFIG_HOME/glass/glass.toml`; example in `glass.example.toml`). **Implemented today:
-`[screen] width_mm` / `height_mm`**, read by `glass-window`. Everything else below is *(planned)*.
+`[screen] width_mm` / `height_mm`**, read by `glass-window`; **`[camera] hfov_deg` / `offset_mm` /
+`tilt_deg` and `[filter]`**, parsed by `glass-track` (`config.rs`) and applied by glassd's tracker
+from Plan 04 T8. Everything else below is *(planned)*.
 
 ```toml
 [camera]
@@ -322,17 +325,19 @@ device = "auto"          # or "/dev/video1"
 max_width = 640          # smallest mode at or above 320x240 with the highest fps wins
 prefer_fps = "max"
 exposure = "locked"      # "auto" | "locked" | microseconds
-hfov_deg = 70.0          # used until a checkerboard calibration exists
+hfov_deg = 70.0          # (implemented) used until a checkerboard calibration exists
+offset_mm = [0.0, 96.7, 0.0]  # (implemented) optical centre rel. screen centre, screen frame;
+                         # default (0, height_mm/2 + 6, 0); setting it marks packets SCREEN_CAL
+tilt_deg = 0.0           # (implemented) about screen X; positive tips the optical axis down
 
 [screen]
 width_mm = 290.3         # visible area (implemented). Check: glass-window --debug-grid + a ruler
 height_mm = 181.4        # (implemented)
-camera_offset_mm = [0.0, 107.0, 0.0]   # camera optical centre relative to screen centre
-camera_pitch_deg = 0.0
 
-[filter]
-min_cutoff = 1.0         # One Euro: lower = less jitter at rest
-beta = 0.02              # One Euro: higher = less lag when moving
+[filter]                 # One Euro on viewpoint + head pose, metres/seconds (implemented)
+min_cutoff = 0.5         # Hz at rest: lower = less jitter when still
+beta = 50.0              # Hz per m/s: higher = less lag when moving
+d_cutoff = 1.0           # Hz, low-pass of the speed estimate
 
 [output]
 socket = "auto"          # $XDG_RUNTIME_DIR/glass/track.sock

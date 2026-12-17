@@ -1,6 +1,10 @@
 pub mod backend;
 pub mod canonical;
+pub mod config;
 pub mod detect;
+pub mod eyes;
+pub mod filter;
+pub mod frames;
 pub mod landmarks;
 pub mod pose;
 pub mod tracker;

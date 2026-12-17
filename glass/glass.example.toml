@@ -11,3 +11,20 @@
 [screen]
 width_mm = 290.3
 height_mm = 181.4
+
+# Camera geometry, read by glassd's tracker.
+[camera]
+# Horizontal field of view used for the pinhole model until a calibration exists.
+hfov_deg = 70.0
+# Camera optical centre relative to the screen centre (mm, screen frame: +X right, +Y up, +Z toward
+# the viewer). Default when absent: centred on the top bezel, (0, height_mm/2 + 6, 0). Setting it
+# marks packets SCREEN_CAL — only set it once measured.
+# offset_mm = [0.0, 96.7, 0.0]
+# Camera tilt about the screen X axis (degrees); positive tips the optical axis down.
+# tilt_deg = 0.0
+
+# One Euro smoothing of the viewpoint and head pose (metres, seconds). Defaults shown.
+[filter]
+min_cutoff = 0.5   # Hz at rest: lower = less jitter when still
+beta = 50.0        # Hz per m/s of speed: higher = less lag when moving
+d_cutoff = 1.0     # Hz, low-pass of the speed estimate

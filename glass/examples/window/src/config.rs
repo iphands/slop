@@ -106,6 +106,13 @@ pub fn window_screen(
 mod tests {
     use super::*;
 
+    /// glass.example.toml also carries glass-track's `[camera]` / `[filter]` sections.
+    #[test]
+    fn config_example_file_parses_alongside_tracking_sections() {
+        let s = include_str!("../../../glass.example.toml");
+        assert_eq!(parse_screen_mm(s), Ok(Some((290.3, 181.4))));
+    }
+
     #[test]
     fn config_parses_screen_section() {
         let t = "# comment\n[screen]\nwidth_mm = 290.3\nheight_mm = 181.4\n";
