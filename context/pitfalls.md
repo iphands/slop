@@ -1368,3 +1368,28 @@ neighbouring layer wrong.
 - glass: `context/pitfalls.md` (same incident, project detail), `crates/glassd/src/main.rs` (default
   `mirrored = false`), `crates/glass-track/src/frames.rs` (`unmirror_pose`); commits 821bf08 (wrong
   flip), e10e48b (correction) — 2026-12-17
+
+# wgpu: reconfiguring a surface while holding its frame destroys the frame — and winit hides X11 behind a missing WAYLAND_DISPLAY
+
+A wgpu 31 client aborted on fullscreen toggles: `In Texture::create_view failed / Texture with
+'<Surface Texture>' label has been destroyed`. Its `acquire()` called `surface.configure()` inside the
+`CurrentSurfaceTexture::Suboptimal(t)` arm and returned `t`; `Surface::configure` destroys any
+acquired texture (`wgpu-core-31.0.1/src/instance.rs:880`, `take_presentation` → `texture.destroy()`).
+It only crashed on the user's machine: their tmux panes predated the Wayland session, so
+`WAYLAND_DISPLAY` was unset and winit 0.30 silently chose X11/XWayland
+(`winit-0.30.13/src/platform_impl/linux/mod.rs:734`), where Mesa reports every resize as
+Suboptimal. ~1000 scripted toggles on native Wayland never saw Suboptimal at all. XWayland also
+brought a guessed 1.58 scale factor, wrong for physical-size rendering.
+
+Never `configure` while a `SurfaceTexture` is alive: on Suboptimal keep the frame, set a flag,
+present, then reconfigure (Outdated/Lost return no frame, so reconfiguring there is fine). Log the
+windowing backend at start-up. Prefer Wayland explicitly: wayland-client needs `WAYLAND_DISPLAY`
+(`wayland-client-0.31.15/src/conn.rs:69`), so probe `$XDG_RUNTIME_DIR/wayland-*` with a connect, set
+the variable before building the event loop, and use `EventLoop::builder().with_wayland()`; fall back
+to `.with_x11()` with a logged reason. When a user's crash will not reproduce, diff environments
+first — the backend line in their log was the whole answer. Reproduce X11 with `env -u WAYLAND_DISPLAY`.
+
+## Sources
+- glass: `examples/window/src/gpu.rs` (`acquire`, `after_present`), `examples/window/src/platform.rs`
+  (`choose`); `context/wgpu.md`, `context/pitfalls.md`; commits c97c218, 4f2116e — 2026-12-17
+
