@@ -8,7 +8,7 @@ Plan status: `pending` | `in-progress` | `blocked` | `done` | `abandoned`.
 Plans further out are intentionally light: an untouched pending plan is a **hypothesis, not a
 contract** — re-read and revise it before starting (RULES.md Rule C).
 
-**Next free plan number: `01`.** <!-- hp:next-free -->
+**Next free plan number: `04`.** <!-- hp:next-free -->
 
 > **North star (user directive, 2026-12-16):** With an ordinary webcam, a person moving their head in front of the screen sees a 3D scene through it as if through a window — tracked in 6DoF (head + eyes), streamed over a local Unix socket with capture→publish p99 < 8 ms (M2) / < 5 ms (x86 + NVIDIA), consumed by an example wgpu scene first and other 3D programs (an N64 emulator, injected renderers) later. See `GOALS.md`. <!-- hp:north-star -->
 >
@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-None yet — start with `/hands-plan new <first piece of work>`.
+None in progress — next up: Plan 01 (`/hands-plan resume 01`).
 
 ## Plans <!-- hp:plans -->
 
@@ -28,6 +28,25 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 
 | Plan | Title | Depends on | Status | Notes |
 |------|-------|-----------|--------|-------|
+| 01 | Workspace, packet protocol and Unix-socket IPC | — | pending | Packet v1, glassd --fake, glass-cat, Rust + C clients; first green gate. |
+| 02 | V4L2 webcam capture (fastest mode, drain-to-newest) | 01 | pending | Own MMAP ring on v4l; glass-probe; glassd camera mode; built-in cam is 30 fps max. |
+| 03 | Demo client: a window into a lit 3D box room | 01 | pending | wgpu+winit, Kooima off-axis, shadowed PBR-lite scene, socket/mouse eye source. |
+
+## Dependency Chain
+```text
+01_workspace_protocol_ipc
+    ├── 02_v4l2_capture
+    └── 03_window_demo_scene
+```
+
+## Milestones
+- After **01**: `glassd --fake` → `glass-cat --check` and the C example both read packets; gate steps 1–5 green.
+- After **02**: `glassd --device auto` publishes capture-timestamped packets; capture→publish latency measured.
+- After **03** (MVP): the demo scene reads as a window, driven by `--fake` or the mouse.
+
+## Execution Order
+1. Plan 01 first (everything depends on it).
+2. Plans 02 and 03 may run in parallel after 01 (no shared files besides workspace `Cargo.toml` members/deps — sequence those edits).
 
 <!-- Add these sections when they earn their place:
 
@@ -53,15 +72,10 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 
 From the approved design (2026-12-16; README *Roadmap*). These are not numbered yet; each becomes
 a plan via `/hands-plan new` and takes the next free number then.
-- **Workspace + protocol + IPC.** `glass-proto` packet v1, `glassd --fake`, `glass-cat`,
-  `glass-client`, `include/glass.h` + C example. Comes first: it makes gate steps 1–5 real and lets
-  client work proceed without a camera.
-- **Capture.** `glass-capture` + `glass-probe`: fastest mode at ≥ 320x240, S_PARM min interval,
-  exposure lock, drain-to-newest. Measure what `apple-isp` actually delivers.
+- *(Workspace + protocol + IPC → Plan 01; Capture → Plan 02.)*
 - **Tracking.** Fetch models, ort backend (XNNPACK arm64; `cuda`/`tensorrt` x86), detect → ROI →
   478 landmarks → EPnP+LM → eyes → One Euro → publish; per-stage timings.
-- **Example client.** `examples/window`: box room, Kooima projection from `viewpoint`, recenter key,
-  latency HUD.
+- *(Example client → Plan 03.)*
 - **Calibration.** `glass.toml` screen geometry, FOV-default intrinsics, IPD depth sanity check.
 - **Later (roadmap only):** shm seqlock transport, N64 emulator hook, LD_PRELOAD / OpenXR-layer
   injection, stereo output, multi-camera.
