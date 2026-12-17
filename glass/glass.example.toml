@@ -12,7 +12,8 @@
 width_mm = 290.3
 height_mm = 181.4
 
-# Camera geometry, read by glassd's tracker.
+# Camera geometry, read by glassd's tracker (and by glass-window's world view, to draw the webcam and
+# its field-of-view cone where glassd assumes it is).
 [camera]
 # Horizontal field of view used for the pinhole model until a calibration exists.
 hfov_deg = 70.0

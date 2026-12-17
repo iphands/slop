@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use glam::Vec3;
 use serde::Deserialize;
 
 use crate::offaxis::Screen;
@@ -21,6 +22,104 @@ struct File {
 struct ScreenSection {
     width_mm: f32,
     height_mm: f32,
+}
+
+/// Webcam pose and field of view as glassd assumes them, for the world view's camera + FOV cone.
+///
+/// Read from the same `[camera]` keys as `glass-track` (`crates/glass-track/src/config.rs`), with
+/// the same defaults: `hfov_deg` 70 (`config.rs:17`), offset `(0, height/2 + 6 mm, 0)` on the top
+/// bezel (`frames.rs:30-43`; height = the file's `[screen] height_mm`, else 181.4 mm), tilt 0.
+/// A second reader of one file by the standing decision; unifying the parsers is Plan 06's call.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraGeom {
+    /// Horizontal field of view (degrees).
+    pub hfov_deg: f32,
+    /// Optical centre in the screen frame (m).
+    pub offset_m: Vec3,
+    /// Rotation about screen X (rad); positive tips the optical axis down.
+    pub tilt_rad: f32,
+    /// `offset_mm` was given (glassd then sets `SCREEN_CAL`).
+    pub configured: bool,
+}
+
+/// glass-track's `DEFAULT_HFOV_DEG`.
+pub const DEFAULT_HFOV_DEG: f32 = 70.0;
+/// glass-track's `DEFAULT_SCREEN_HEIGHT_MM` (used for the default offset only).
+pub const DEFAULT_SCREEN_HEIGHT_MM: f32 = 181.4;
+/// glass-track's `DEFAULT_BEZEL_MM`: camera centre above the panel's top edge.
+pub const DEFAULT_BEZEL_MM: f32 = 6.0;
+
+impl Default for CameraGeom {
+    fn default() -> Self {
+        Self::top_bezel(DEFAULT_SCREEN_HEIGHT_MM)
+    }
+}
+
+impl CameraGeom {
+    fn top_bezel(screen_height_mm: f32) -> Self {
+        Self {
+            hfov_deg: DEFAULT_HFOV_DEG,
+            offset_m: Vec3::new(0.0, (screen_height_mm / 2.0 + DEFAULT_BEZEL_MM) * 1e-3, 0.0),
+            tilt_rad: 0.0,
+            configured: false,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CamFile {
+    camera: Option<CameraSection>,
+    screen: Option<ScreenHeight>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CameraSection {
+    hfov_deg: Option<f32>,
+    offset_mm: Option<[f32; 3]>,
+    tilt_deg: Option<f32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ScreenHeight {
+    height_mm: Option<f32>,
+}
+
+/// Parse the `[camera]` geometry of a glass.toml (absent keys → glassd's defaults).
+pub fn parse_camera(text: &str) -> Result<CameraGeom, String> {
+    let f: CamFile = toml::from_str(text).map_err(|e| e.to_string())?;
+    let height = f
+        .screen
+        .and_then(|s| s.height_mm)
+        .unwrap_or(DEFAULT_SCREEN_HEIGHT_MM);
+    let cam = f.camera.unwrap_or_default();
+    let mut g = CameraGeom::top_bezel(height);
+    if let Some([x, y, z]) = cam.offset_mm {
+        g.offset_m = Vec3::new(x, y, z) * 1e-3;
+        g.configured = true;
+    }
+    g.tilt_rad = cam.tilt_deg.unwrap_or(0.0).to_radians();
+    g.hfov_deg = cam.hfov_deg.unwrap_or(DEFAULT_HFOV_DEG);
+    if !(g.hfov_deg > 1.0 && g.hfov_deg < 179.0) {
+        return Err(format!("[camera] hfov_deg {} out of range", g.hfov_deg));
+    }
+    Ok(g)
+}
+
+/// The camera geometry glassd would use: the first config file that exists (an explicit one
+/// must), parsed with [`parse_camera`], else the defaults. Same lookup as `glass-track`'s
+/// `TrackConfig::load`.
+pub fn resolve_camera(explicit: Option<&Path>) -> Result<(CameraGeom, Option<PathBuf>), String> {
+    for path in candidates(explicit) {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let g = parse_camera(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+                return Ok((g, Some(path)));
+            }
+            Err(e) if explicit.is_some() => return Err(format!("{}: {e}", path.display())),
+            Err(_) => {}
+        }
+    }
+    Ok((CameraGeom::default(), None))
 }
 
 /// Where the screen size came from.
@@ -111,6 +210,54 @@ mod tests {
     fn config_example_file_parses_alongside_tracking_sections() {
         let s = include_str!("../../../glass.example.toml");
         assert_eq!(parse_screen_mm(s), Ok(Some((290.3, 181.4))));
+    }
+
+    #[test]
+    fn config_camera_example_file_gives_glassd_defaults() {
+        let g = parse_camera(include_str!("../../../glass.example.toml")).unwrap();
+        assert!(!g.configured);
+        assert_eq!(g.hfov_deg, 70.0);
+        assert_eq!(g.tilt_rad, 0.0);
+        // 181.4 / 2 + 6 = 96.7 mm above the panel centre.
+        assert!((g.offset_m - Vec3::new(0.0, 0.0967, 0.0)).length() < 1e-6);
+        assert_eq!(parse_camera("").unwrap(), CameraGeom::default());
+    }
+
+    #[test]
+    fn config_camera_explicit_keys_and_range() {
+        let g = parse_camera(
+            "[camera]\ndevice = \"/dev/video1\"\nhfov_deg = 60\noffset_mm = [10, 100, -5]\n\
+             tilt_deg = 5\nmirrored = true\n[screen]\nwidth_mm = 300.0\nheight_mm = 200.0\n",
+        )
+        .unwrap();
+        assert!(g.configured);
+        assert_eq!(g.hfov_deg, 60.0);
+        assert!((g.offset_m - Vec3::new(0.010, 0.100, -0.005)).length() < 1e-6);
+        assert!((g.tilt_rad - 5f32.to_radians()).abs() < 1e-6);
+        // Screen height alone moves the default offset (as in glass-track) but is not "configured".
+        let h = parse_camera("[screen]\nheight_mm = 200.0\n").unwrap();
+        assert!(!h.configured);
+        assert!((h.offset_m.y - 0.106).abs() < 1e-6);
+        assert!(parse_camera("[camera]\nhfov_deg = 0.5\n").is_err());
+        assert!(parse_camera("[camera]\nhfov_deg = 180\n").is_err());
+    }
+
+    #[test]
+    fn config_camera_resolution() {
+        let dir = std::env::temp_dir().join(format!("glass-window-cam-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("g.toml");
+        std::fs::write(&f, "[camera]\ntilt_deg = -3\n").unwrap();
+        let (g, from) = resolve_camera(Some(&f)).unwrap();
+        assert_eq!(from, Some(f.clone()));
+        assert!((g.tilt_rad + 3f32.to_radians()).abs() < 1e-6);
+        assert!(resolve_camera(Some(&dir.join("missing.toml"))).is_err());
+        std::fs::write(&f, "[camera]\nhfov_deg = 500\n").unwrap();
+        assert!(
+            resolve_camera(Some(&f)).is_err(),
+            "a bad file is an error, not skipped"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -435,6 +435,16 @@ fn main() -> Result<()> {
         ),
         o => tracing::info!(?o, "screen {:.1} x {:.1} mm", panel_mm.0, panel_mm.1),
     }
+    let (camera, camera_from) =
+        config::resolve_camera(args.config.as_deref()).map_err(anyhow::Error::msg)?;
+    tracing::info!(
+        hfov_deg = camera.hfov_deg,
+        offset_mm = %(camera.offset_m * 1e3),
+        tilt_deg = camera.tilt_rad.to_degrees(),
+        configured = camera.configured,
+        from = ?camera_from,
+        "webcam geometry (world view)"
+    );
     let eye_src = input::EyeSource::new(
         if args.mouse {
             input::Mode::Mouse

@@ -476,7 +476,7 @@ Expected: README matches the behaviour T7/T8 observed. Every finding the tracker
 
 - [ ] T1: `cargo test -p glass-window view_` passes; live presses 1/2/P/Tab log the expected layout sequence, Tab in `Full` logs nothing — *tests pass (2026-12-17); live presses wait for T7's human check, so unticked*
 - [x] T2: `cargo test -p glass-window world_pose` pins face / stale-freeze / mouse branches — 4 pass; live debug log with `--fake` and without glassd (2026-12-17)
-- [ ] T3: `cargo test -p glass-window config_camera` → example file gives 70°, (0, 96.7 mm, 0), 0°
+- [x] T3: `cargo test -p glass-window config_camera` → example file gives 70°, (0, 96.7 mm, 0), 0° — 3 pass + start-up log (2026-12-17)
 - [ ] T4: `cargo test -p glass-window world_` → frustum through corners, cone apex/tilt sign, nose faces screen, eyes exact, observer sees head + laptop, no reallocation
 - [ ] T5: `--view pip` capture shows a top-right 25 % bordered inset (pixel scan ±1 px); real-only bench within noise of the pre-T5 baseline (3 + 3 runs in Evidence)
 - [ ] T6: two `--view world` captures 1.5 s apart show the laptop with the live room on its screen, frustum to the corners, the cone, and the dummy moved/yawed between them
