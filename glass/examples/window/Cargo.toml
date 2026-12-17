@@ -13,6 +13,7 @@ winit.workspace = true
 glam.workspace = true
 pollster.workspace = true
 bytemuck.workspace = true
+glass-client.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

@@ -693,6 +693,7 @@ dependencies = [
  "bytemuck",
  "clap",
  "glam",
+ "glass-client",
  "pollster",
  "tracing",
  "tracing-subscriber",

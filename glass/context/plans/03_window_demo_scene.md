@@ -318,7 +318,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 - [x] T2: `offaxis` tests 5 passed, incl. screen-plane invariance across 3 eye positions
 - [x] T3: mesh tests pass (unit normals, room edges == screen rect)
 - [x] T4: screenshot shows lit room with shadows + wall grid; inspected (file in `captures/`)
-- [ ] T5: with `glassd --fake`, screen-plane objects stay fixed while depth layers parallax in opposite directions; mouse fallback works without glassd
+- [x] T5: with `glassd --fake`, screen-plane objects stay fixed while depth layers parallax in opposite directions; mouse fallback works without glassd
 - [ ] T6: debug grid matches a ruler within ±2 mm per 10 cm; measured panel size committed in `glass.example.toml`
 - [ ] T7: Evidence has frame time + present interval p50/p99 for 3 runs × variants
 - [ ] T8: README commands run as written; `-p window` gone

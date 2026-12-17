@@ -1,0 +1,160 @@
+//! Where the eye comes from each frame: the glass socket (with prediction) or the mouse.
+
+use std::time::{Duration, Instant};
+
+use glam::Vec3;
+use glass_client::{Packet, Subscriber, flags, now_monotonic_ns};
+use glass_window::eye::{self, Recenter};
+
+const RECONNECT_EVERY: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Use the tracker when it is running, else the mouse; keep trying to connect.
+    Auto,
+    /// Mouse only (toggled with `M`).
+    Mouse,
+}
+
+/// What produced this frame's eye (for the HUD).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Glass,
+    GlassStale,
+    GlassNoFace,
+    Mouse,
+}
+
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Glass => "glass",
+            Source::GlassStale => "glass (stale)",
+            Source::GlassNoFace => "glass (no face)",
+            Source::Mouse => "mouse",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct EyeSource {
+    pub mode: Mode,
+    sub: Option<Subscriber>,
+    last_packet: Option<Packet>,
+    last_try: Option<Instant>,
+    /// Last cursor position (physical px); `None` until the first move → eye straight ahead.
+    pub cursor: Option<(f64, f64)>,
+    pub mouse_z: f32,
+    pub predict: bool,
+    recenter: Recenter,
+    last_raw: Vec3,
+}
+
+/// One frame's answer.
+#[derive(Clone, Copy, Debug)]
+pub struct EyeSample {
+    pub eye: Vec3,
+    pub source: Source,
+    /// now − t_capture of the pose used, if any.
+    pub pose_age_ns: Option<u64>,
+}
+
+impl EyeSource {
+    pub fn new(mode: Mode, predict: bool) -> Self {
+        let mut s = Self {
+            mode,
+            sub: None,
+            last_packet: None,
+            last_try: None,
+            cursor: None,
+            mouse_z: eye::Z_DEFAULT,
+            predict,
+            recenter: Recenter::default(),
+            last_raw: Vec3::new(0.0, 0.0, eye::Z_DEFAULT),
+        };
+        s.try_connect();
+        s
+    }
+
+    fn try_connect(&mut self) {
+        self.last_try = Some(Instant::now());
+        match Subscriber::connect_default() {
+            Ok(sub) => {
+                tracing::info!("connected to glassd");
+                self.sub = Some(sub);
+            }
+            Err(e) => tracing::debug!("glassd not available: {e}"),
+        }
+    }
+
+    pub fn toggle_mouse(&mut self) {
+        self.mode = match self.mode {
+            Mode::Auto => Mode::Mouse,
+            Mode::Mouse => Mode::Auto,
+        };
+        tracing::info!(mode = ?self.mode, "eye source mode");
+    }
+
+    pub fn recenter(&mut self) {
+        self.recenter.set(self.last_raw);
+        tracing::info!(offset = %self.last_raw, "recentered");
+    }
+
+    /// The eye for a frame expected on screen `present_delay_ns` from now.
+    pub fn sample(&mut self, window_size: (u32, u32), present_delay_ns: u64) -> EyeSample {
+        let now = now_monotonic_ns();
+        let mut out = None;
+        if self.mode == Mode::Auto {
+            if self.sub.is_none() && self.last_try.is_none_or(|t| t.elapsed() >= RECONNECT_EVERY) {
+                self.try_connect();
+            }
+            if let Some(sub) = self.sub.as_mut() {
+                match sub.latest() {
+                    Ok(Some(p)) => self.last_packet = Some(p),
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::warn!("glassd went away: {e}");
+                        self.sub = None;
+                        self.last_packet = None;
+                    }
+                }
+            }
+            if self.sub.is_some()
+                && let Some(p) = &self.last_packet
+            {
+                let age = now.saturating_sub(p.t_capture_ns);
+                let (raw, source) = if !p.has(flags::FACE) {
+                    (self.last_raw, Source::GlassNoFace)
+                } else if eye::is_stale(now, p.t_capture_ns) {
+                    (self.last_raw, Source::GlassStale)
+                } else if self.predict {
+                    (
+                        Vec3::from(p.predict_viewpoint(now + present_delay_ns)),
+                        Source::Glass,
+                    )
+                } else {
+                    (Vec3::from(p.viewpoint), Source::Glass)
+                };
+                out = Some((raw, source, Some(age)));
+            }
+        }
+        let (raw, source, pose_age_ns) = out.unwrap_or_else(|| {
+            (
+                eye::mouse_eye(
+                    self.cursor
+                        .unwrap_or((window_size.0 as f64 / 2.0, window_size.1 as f64 / 2.0)),
+                    window_size,
+                    self.mouse_z,
+                ),
+                Source::Mouse,
+                None,
+            )
+        });
+        self.last_raw = raw;
+        EyeSample {
+            eye: self.recenter.apply(raw),
+            source,
+            pose_age_ns,
+        }
+    }
+}

@@ -7,16 +7,18 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use clap::Parser;
 use glam::Vec3;
+use glass_window::eye::{self as eyemath, Ema};
 use glass_window::offaxis::Screen;
 use glass_window::scene::Scene;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 mod capture;
 mod gpu;
+mod input;
 mod render;
 
 /// Uncalibrated default until `[screen]` config lands (T6): the M2 Air 13.6" panel from its
@@ -44,9 +46,15 @@ struct Args {
     /// Seconds after start at which `--capture` grabs a frame.
     #[arg(long, default_value_t = 1.0)]
     capture_at: f64,
-    /// Fixed eye position X Y Z in metres (screen frame; +Z toward the viewer).
-    #[arg(long, num_args = 3, value_names = ["X", "Y", "Z"], default_values_t = [0.0, 0.0, 0.6])]
-    eye: Vec<f32>,
+    /// Fixed eye position X Y Z in metres (screen frame; +Z toward the viewer); disables input.
+    #[arg(long, num_args = 3, value_names = ["X", "Y", "Z"], allow_negative_numbers = true)]
+    eye: Option<Vec<f32>>,
+    /// Start with the mouse as the eye source (M toggles at run time).
+    #[arg(long)]
+    mouse: bool,
+    /// Use the tracker's latest viewpoint as-is (no extrapolation to the expected present time).
+    #[arg(long)]
+    no_predict: bool,
     /// MSAA sample count (1 or 4).
     #[arg(long, default_value_t = 4, value_parser = parse_msaa)]
     msaa: u32,
@@ -61,6 +69,12 @@ struct App {
     gpu: Option<gpu::Gpu>,
     renderer: Option<render::Renderer>,
     scene: Scene,
+    eye_src: input::EyeSource,
+    last_frame: Option<Instant>,
+    frame_ema: Ema,
+    cpu_ema: Ema,
+    title_at: Instant,
+    last_source: Option<input::Source>,
     started: Instant,
     error: Option<anyhow::Error>,
     captured: bool,
@@ -71,10 +85,29 @@ impl App {
         let (Some(gpu), Some(renderer)) = (self.gpu.as_mut(), self.renderer.as_mut()) else {
             return;
         };
+        let t_start = Instant::now();
+        if let Some(prev) = self.last_frame.replace(t_start) {
+            self.frame_ema.update((t_start - prev).as_secs_f64());
+        }
         let Some(frame) = gpu.acquire() else { return };
         let t = self.started.elapsed().as_secs_f32();
         self.scene.animate(t);
-        let eye = Vec3::from_slice(&self.args.eye);
+        // Expected time until this frame is on screen: about one frame interval (Mailbox/Fifo).
+        let present_delay_ns = (self.frame_ema.get().unwrap_or(1.0 / 60.0) * 1e9) as u64;
+        let size = (gpu.config.width, gpu.config.height);
+        let sample = match &self.args.eye {
+            Some(e) => input::EyeSample {
+                eye: Vec3::from_slice(e),
+                source: input::Source::Mouse,
+                pose_age_ns: None,
+            },
+            None => self.eye_src.sample(size, present_delay_ns),
+        };
+        let eye = sample.eye;
+        if self.args.eye.is_none() && self.last_source != Some(sample.source) {
+            tracing::info!(source = sample.source.label(), %eye, "eye source");
+            self.last_source = Some(sample.source);
+        }
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -107,6 +140,22 @@ impl App {
         gpu.queue.submit([enc.finish()]);
         gpu.window.pre_present_notify();
         gpu.queue.present(frame); // wgpu 31: presentation moved to Queue
+        let cpu_ms = self.cpu_ema.update(t_start.elapsed().as_secs_f64() * 1e3);
+        if self.title_at.elapsed() >= Duration::from_millis(250) {
+            self.title_at = Instant::now();
+            let fps = self.frame_ema.get().map_or(0.0, |dt| 1.0 / dt);
+            let pose = sample
+                .pose_age_ns
+                .map_or("-".to_string(), |ns| format!("{:.1} ms", ns as f64 / 1e6));
+            let source = if self.args.eye.is_some() {
+                "fixed"
+            } else {
+                sample.source.label()
+            };
+            gpu.window.set_title(&format!(
+                "glass-window | {fps:.0} fps | {cpu_ms:.1} ms | pose {pose} | {source}"
+            ));
+        }
         if let (Some(r), Some(path)) = (readback, &self.args.capture)
             && let Err(e) = r.write_ppm(&gpu.device, path)
         {
@@ -186,6 +235,8 @@ impl ApplicationHandler for App {
                 ..
             } => match logical_key.as_ref() {
                 Key::Named(NamedKey::Escape) => event_loop.exit(),
+                Key::Character(c) if c.eq_ignore_ascii_case("m") => self.eye_src.toggle_mouse(),
+                Key::Character(c) if c.eq_ignore_ascii_case("r") => self.eye_src.recenter(),
                 Key::Character(c) if c.eq_ignore_ascii_case("f") => {
                     if let Some(g) = &self.gpu {
                         let fs = g.window.fullscreen().is_some();
@@ -195,6 +246,16 @@ impl ApplicationHandler for App {
                 }
                 _ => {}
             },
+            WindowEvent::CursorMoved { position, .. } => {
+                self.eye_src.cursor = Some((position.x, position.y));
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
+                };
+                self.eye_src.mouse_z = eyemath::scroll_z(self.eye_src.mouse_z, lines);
+            }
             WindowEvent::RedrawRequested => self.render(),
             _ => {}
         }
@@ -232,11 +293,25 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
+    let eye_src = input::EyeSource::new(
+        if args.mouse {
+            input::Mode::Mouse
+        } else {
+            input::Mode::Auto
+        },
+        !args.no_predict,
+    );
     let mut app = App {
         args,
         gpu: None,
         renderer: None,
         scene: Scene::new(DEFAULT_SCREEN),
+        eye_src,
+        last_frame: None,
+        frame_ema: Ema::new(0.1),
+        cpu_ema: Ema::new(0.1),
+        title_at: Instant::now(),
+        last_source: None,
         started: Instant::now(),
         error: None,
         captured: false,

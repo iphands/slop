@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 50% complete (4/8 tasks)
+- Status: 62% complete (5/8 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/03_window_demo_scene.md`
 - Evidence: screenshots (`grim`) and `--bench` output in `captures/window_<date>_<variant>_<run>.*` (gitignored). Display: M2 Air eDP-1 2560x1600, Wayland, Asahi Vulkan.
@@ -30,7 +30,7 @@
 | 2 | T2: Off-axis projection + invariant tests | `examples/window/src/offaxis.rs` | done | 6 tests pass (5 planned + eye-z clamp): symmetric centred frustum; eye +X → |l|>|r|; 4 screen corners → NDC ±1 and (0.03,−0.07,0) fixed for 3 eyes (1e-4); behind-glass follows eye, pop-out opposes; near→0, far→1. Mutation (flip eye.x sign in extents) → 3 fail. Module lives in a lib target (src/lib.rs) so it is not dead code before T4. |
 | 3 | T3: Procedural meshes + scene | `examples/window/src/{mesh,scene}.rs` | done | 6 mesh/scene tests: unit normals + valid indices (5 generators); per-triangle winding == vertex normals (caught 4 orientation bugs, see pitfalls.md); room front edges == screen rect, depth 0.5; rounded box within half extents; scene objects inside room or ≤ +0.12 m in front, some pop out, some deep; animation moves ≥3 instances, normal matrices finite. |
 | 4 | T4: Lighting pipeline | `examples/window/src/render.rs`, `shaders/` | done | Renders on Apple M2 / Honeykrisp: lit room, PCF shadows under/behind objects, 5 cm wall/floor grid, pop-outs in front. LOOKed at --capture readback (captures/window_2026-12-17_lit.png + 1:1 crop): no acne, no peter-panning, smooth MSAA edges. v1 gold read olive → added env reflection, knot 0.034→0.027 (v2). --no-shadows / --msaa 1 variants render correctly. On-display LOOK pending human (locked). |
-| 5 | T5: Eye source, prediction, mouse, HUD | `examples/window/src/input.rs` | pending | |
+| 5 | T5: Eye source, prediction, mouse, HUD | `examples/window/src/input.rs` | done | Socket path: with glassd --fake → 'connected', source=glass, eye (0.103,0.059,0.638) m on the Lissajous path; without glassd → mouse at (0,0,0.6); --mouse forces mouse. Window invariant LOOKed via --eye ±0.12 captures: front edges pinned to the frame border, back wall/deep objects follow the eye, pop-outs move opposite. 4 eye tests (mouse map/clamp, scroll, stale/recenter, EMA). Continuous sway, live mouse, M/R keys: pending human (locked → 1 frame). |
 | 6 | T6: Screen config + cm grid check | `examples/window/src/config.rs`, `glass.example.toml` | pending | |
 | 7 | T7: Frame-time measurements | tracker Evidence | pending | |
 | 8 | T8: Docs + harvest | `README.md`, `context/` | pending | |
@@ -56,4 +56,5 @@ the last three always carry a reason in the row's Notes cell.
 |-----------|-----|----------|
 | Live-tracking check of the illusion (real head, not `--fake`/mouse) | needs the tracking plan | tracking plan |
 | Human on-display checks: fullscreen shows the scene (not just --capture), Esc exits, F toggles fullscreen | session was locked for the whole autonomous run; Wayland gives a hidden surface no frame callbacks | Plan 03 close (human) |
+| Human live checks for T5: with glassd --fake the scene sways continuously (screen-plane fixed, depth layers opposite); mouse moves the eye; wheel changes depth; M toggles source; R recenters; title HUD updates | locked session renders exactly one frame (no Wayland frame callbacks), so time-varying behaviour could not be observed | Plan 03 close (human) |
 
