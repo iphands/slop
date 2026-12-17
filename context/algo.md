@@ -178,6 +178,16 @@ Per sample: `dx = lowpass(x - x_prev)/dt` with fixed `d_cutoff` (≈1 Hz);
 Tune: set beta=0, lower min_cutoff until still-jitter OK; then raise beta until fast motion lag OK.
 Filter each axis independently; for quaternions filter then renormalise (or filter in log space).
 Ref: Casiez, Roussel, Vogel, CHI 2012.
+- **Derivative source matters** (glass, 2026-12-17): the reference code differentiates against the
+  *filtered* previous value, which biases the speed by lag·rate on a ramp. Use the *raw* previous
+  sample: the filtered derivative is then an unbiased velocity (ramp within 2 %), good enough to
+  publish for client-side prediction.
+- **beta has units** (1/speed): tuned in pixels it does nothing in metres. For head position in m at
+  60 Hz, glass uses `min_cutoff 0.5 Hz, beta 50 /(m/s), d_cutoff 1 Hz` (5 cm step half-way in 1
+  frame; 2 mm white jitter → 0.6 mm). MediaPipe's face-landmark smoother uses 0.05 / 80 / 1.0 on its
+  own landmark units.
+- Vector form: low-pass each axis but drive the cutoff from the speed *norm* → one alpha for all axes,
+  which a quaternion slerp (short arc) can share. Sources: glass `crates/glass-track/src/filter.rs`.
 
 ### EPnP (+ LM refine)
 Pose from n≥4 3D↔2D correspondences in O(n). Express each 3D point as a weighted sum of 4 control

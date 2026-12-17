@@ -94,6 +94,14 @@
 | Accel | CUDA, TensorRT, OpenVINO, ROCm, XNNPACK EPs | NEON/AVX kernels | Vulkan/Metal via wgpu |
 | Cons | native lib to ship/link | fewer ops, slower | young, model import limits |
 - ort chosen for: `glass` (behind a Backend trait so tract can be swapped in)
+- ort facts from glass (2026-12-17): prebuilt binaries are fetched at build time (`download-binaries`,
+  ORT 1.31, static `libonnxruntime.a`); XNNPACK has **no prebuilt Linux build** (CPU EP = MLAS/NEON on
+  arm64; CUDA/TensorRT builds exist for x86_64 and aarch64). M2: FaceMeshV2 landmarks 5.6 ms at full
+  clock (4 threads, real crops; constant inputs run ~1.7× faster — benchmark with real data), ~9 ms at
+  a 30 fps duty cycle under schedutil. Safe `Session::run` allocates (~8 per call).
+- Face models used by glass (fetched by `glass/tools/fetch_models.sh`, sha256-pinned, never committed):
+  PINTO_model_zoo 410 FaceMeshV2 (478 points incl. iris, 256², Apache-2.0), Qualcomm AI Hub
+  MediaPipe-Face BlazeFace export (256², logit scores), MediaPipe canonical face mesh (468 vertices, cm).
 
 ### Webcam capture
 | | v4l (V4L2 direct) | nokhwa | GStreamer |
