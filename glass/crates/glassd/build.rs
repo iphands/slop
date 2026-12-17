@@ -14,8 +14,10 @@ fn main() {
     let sha = git(&["rev-parse", "--short", "HEAD"]);
     let version = match sha {
         Some(sha) => {
-            // Dirty = uncommitted changes anywhere under glass/ (this sub-project).
-            let dirty = git(&["status", "--porcelain", "--", ".."])
+            // Dirty = uncommitted changes anywhere under glass/ (this sub-project). Build scripts
+            // run with cwd = crates/glassd, so name the sub-project root explicitly.
+            let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+            let dirty = git(&["status", "--porcelain", "--", root])
                 .map(|s| !s.is_empty())
                 .unwrap_or(false);
             if dirty { format!("{sha}-dirty") } else { sha }

@@ -1,0 +1,17 @@
+[package]
+name = "glass-cat"
+description = "Print, validate and measure glass pose packets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+glass-proto.workspace = true
+glass-client.workspace = true
+rustix.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true

@@ -4,6 +4,7 @@ members = [
     "crates/glass-proto",
     "crates/glassd",
     "crates/glass-client",
+    "tools/glass-cat",
 ]
 
 [workspace.package]

@@ -378,7 +378,7 @@ grep -n '(planned)' README.md   # → only sections still unbuilt (capture, trac
 - [x] T4: `glass-client` tests pass; `latest()` returns newest of several queued packets
 - [x] T5: `glassd --fake` creates the socket, logs a SHA equal to `git rev-parse --short HEAD`, removes the socket on SIGTERM
 - [x] T6: `--test ipc` 3 passed; max publish < 1 ms with a stalled client; absorbed-packet count recorded
-- [ ] T7: `glass-cat --count 120 --check --stats` exit 0, rate ≈ 120 Hz, p50/p99 printed
+- [x] T7: `glass-cat --count 120 --check --stats` exit 0, rate ≈ 120 Hz, p50/p99 printed
 - [ ] T8: C example compiles with `-Werror` and prints 60 packets from the daemon
 - [ ] T9: README protocol/build sections match the code; distilled.md entries present (re-read)
 - [ ] All: the project gate (Rule A) steps 1–5 pass on the final commit
