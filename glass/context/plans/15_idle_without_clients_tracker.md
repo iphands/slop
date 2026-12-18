@@ -31,7 +31,7 @@
 | 1 | T1: Measure opening, closing and a busy camera | `crates/glass-capture/examples/reopen.rs` | done | 11 of 11 reopen; the 1.13 s is all `STREAMON`, so only a running stream is warm. T3 as planned. |
 | 2 | T2: No clients, no maths | `crates/glassd/src/{camera,replay}.rs`, `crates/glass-track/src/pipeline.rs`, `crates/glassd/src/server.rs` | done | `FrameLoop::wanted`, `Pipeline::reset`, `Server::wait_client` (came forward from T3: replay waits with it). The camera loop has the same gate; not yet run on a live camera (T3). |
 | 3 | T3: Close the camera after the grace period, wake on a client | `crates/glassd/src/{camera,server,main}.rs`, `crates/glass-track/src/config.rs` | done | Wait → open → stream → close in `camera::run`; `--idle-close-s` / `[camera] idle_close_s`, default 30; busy camera retried. A connection must last 20 ms to open the camera. |
-| 4 | T4: Latency unchanged, live check, close | `GOALS.md`, `context/` | pending | ask before the latency runs |
+| 4 | T4: Latency unchanged, live check, close | `GOALS.md`, `context/` | in-progress | GOALS G7, `distilled.md`, gate step 6 done. **Left:** latency runs (ask first) and the user's live check. |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
 the last three always carry a reason in the row's Notes cell.

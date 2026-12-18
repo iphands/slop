@@ -381,3 +381,17 @@ not a G3 verdict.
   clears it; the messages queued before the close can still be read (`glassd` `server.rs` `recv_control`, tested).
   The same error is how a client sees glassd exit with its control message unread.
 - A control message sent to a glassd that never reads just queues, then gives `EAGAIN`: send with `DONTWAIT`.
+
+## Idle without clients: only a streaming camera is worth keeping warm [LIVE 2026-12-18][REPO]
+
+- `glassd` with no client used ~99 % of a core (three ORT workers at ~27 % each, hot thread ~10 %). Now: 0.12 % while
+  it dequeues and drops frames, 0.00 % with the camera closed (Plan 15 T2/T3).
+- **What a pause costs on return:** the models nothing (stay loaded, ~65 MB), the tracker one detector run (~3 ms),
+  the camera ~1.17 s (`STREAMON`, see `v4l2.md`). Hence two states plus one timer; a "track every 10th frame"
+  tier would keep nothing warm that needs it.
+- After a pause, reset the ROI, the filters, the frame-rate average and the driver-sequence counter: the driver
+  starts `sequence` at 0 again, which reads as a gap of billions otherwise. `seq` in the packet must go on.
+- `seq` counts published packets, not camera frames, so a replay must pause with it: `tools/replay_signs.py` maps
+  `seq` to the clip frame.
+- A liveness probe (connect, then hang up) is a client for a moment: `glassd` waits 20 ms and drops peers with
+  `POLLHUP` before it opens the camera.

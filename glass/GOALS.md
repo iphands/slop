@@ -89,6 +89,14 @@ fixed in space rather than following them.
   cheap fallback when that is not possible.
 - `glassd --fake` produces a synthetic head path, so clients can be developed without a camera.
 
+### G7 — Quiet when unused
+- With no client connected, `glassd` tracks nothing, and after a grace period the camera is closed (its light
+  off, free for other programs). It can then be left running all day.
+- **Measure:** `/proc/<pid>/stat` over ≥ 3 × 8 s and `/proc/<pid>/fd`, with no client, on the real camera.
+- **Targets:** < 0.5 % of a core asleep, < 3 % in the grace period; a client's first packet within 2 s.
+- **Measured 2026-12-18 (Plan 15 T3), M2: met.** Asleep 0.00 %, grace 0.12 % (it was ~99 % before); first packet
+  1192–1232 ms from asleep and 27–33 ms in the grace period (5 + 5 connects).
+
 ## Engineering goals
 
 - **Rust everywhere** except the small C client and header for C/C++ hosts.
