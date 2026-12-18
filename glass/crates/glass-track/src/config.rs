@@ -218,12 +218,12 @@ mod tests {
     #[test]
     fn config_viewpoint_keys() {
         let t = TrackConfig::from_toml(
-            "[viewpoint]\nturn_gain = 0.3\nturn_pivot_mm = [1, 80, -100]\nz_gain = 0.5\n\
+            "[viewpoint]\nturn_gain = 0.3\nturn_pivot_mm = [1, 80, -100]\nz_gain = 0.8\n\
              z_ref_mm = 550\n",
         )
         .unwrap()
         .tuning;
-        assert_eq!((t.turn_gain, t.z_gain, t.z_ref), (0.3, 0.5, 0.55));
+        assert_eq!((t.turn_gain, t.z_gain, t.z_ref), (0.3, 0.8, 0.55));
         assert!((t.pivot_to_eyes - Vector3::new(0.001, 0.080, -0.100)).norm() < 1e-12);
         assert_eq!(
             TrackConfig::from_toml("").unwrap().tuning,

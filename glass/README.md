@@ -415,9 +415,9 @@ beta = 50.0              # Hz per m/s: higher = less lag when moving
 d_cutoff = 1.0           # Hz, low-pass of the speed estimate
 
 [viewpoint]              # corrections every client inherits (implemented); gain 1 = none
-turn_gain = 0.4          # share of the eye motion kept when the head turns or nods, 0-1
+turn_gain = 0.5          # share of the eye motion kept when the head turns or nods, 0-1
 turn_pivot_mm = [0.0, 70.0, -118.0]  # neck pivot -> eyes: right, up, back
-z_gain = 1.0             # scale of distance changes around z_ref_mm, 0-2
+z_gain = 0.5             # scale of distance changes around z_ref_mm, 0-2
 z_ref_mm = 600
 
 [output]
@@ -594,23 +594,23 @@ block has the eye without them. Set them in three ways: `[viewpoint]` in `glass.
 at once: `glass-window`'s keys, or
 
 ```bash
-target/release/glass-cat --set turn-gain=0.4   # also z-gain=…, z-ref-mm=600, z-ref-mm=here
+target/release/glass-cat --set turn-gain=0.5   # also z-gain=…, z-ref-mm=600, z-ref-mm=here
 ```
 
 glassd logs the `glass.toml` line that keeps a live change. A `glass-window` built before Plan 14
 corrects a second time on its own: rebuild it together with glassd.
 
 **`z_gain`**: the eye distance becomes `z_ref + G·(z − z_ref)`. G = 1
-(default) is the true Kooima window. Leaning in then shrinks distant scenery on the panel
+is the true Kooima window. Leaning in then shrinks distant scenery on the panel
 (on-screen size ∝ z / (z + depth)), as a real window does, but without stereo the eye reads it as
-the picture zooming out. G < 1 damps that. The cost: the screen plane is no longer exactly pinned,
+the picture zooming out. G < 1 damps that; the default is 0.5, picked live. The cost: the screen plane is no longer exactly pinned,
 so it slides slightly as you lean. x/y and side-to-side parallax are unchanged. The title bar
 shows `z gain G @ z_ref` whenever G ≠ 1. In the world view, the yellow frustum starts at the
 damped render eye, so it leaves the dummy's eyes when you lean.
 
 **`turn_gain`** (Plans 13 and 14): the eyes sit ~12 cm in front of the neck's pivot, so turning the head 25–30° carries them ~5 cm
-sideways, and the true window (G = 1) slides the scene for it. The default is 0.4, picked live: 40 % of
-that slide remains (~2 cm of eye travel). The measured eye becomes
+sideways, and the true window (G = 1) slides the scene for it. The default is 0.5, picked live: half of
+that slide remains (~2.5 cm of eye travel). The measured eye becomes
 `eye − (1 − G)·(q·o − o)`, with q = the measured head orientation and o = the pivot → eyes offset
 (`turn_pivot_mm`), and is then smoothed, so `viewpoint_vel` is right too. G = 0 leaves only real
 head movement. The cost: the perspective is slightly off while the head is turned. To measure o for

@@ -153,6 +153,7 @@ mod tests {
         assert_eq!(off.packet.viewpoint, off.raw.smooth_viewpoint);
         assert_eq!(on.raw.smooth_viewpoint, off.raw.smooth_viewpoint);
         assert!((on.packet.viewpoint[0] - off.packet.viewpoint[0]).abs() > 1e-3);
-        assert_eq!((on.raw.turn_gain, off.raw.turn_gain), (0.4, 1.0));
+        assert_eq!((on.raw.turn_gain, off.raw.turn_gain), (0.5, 1.0));
+        assert_eq!((on.raw.z_gain, off.raw.z_gain), (0.5, 1.0));
     }
 }

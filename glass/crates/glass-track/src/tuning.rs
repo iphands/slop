@@ -18,8 +18,9 @@ use crate::filter::{OneEuro3, OneEuroParams, Smoother};
 /// Neck pivot → eye midpoint, head axes (+X right ear, +Y up, +Z out of the back of the head), m.
 /// Fitted to one person's recorded turns and nods (Plan 13 T2, 2026-12-18): provisional.
 pub const PIVOT_TO_EYES: Vector3<f64> = Vector3::new(0.0, 0.070, -0.118);
-/// The user's pick after trying it live (Plan 13 T5, 2026-12-18).
-pub const DEFAULT_TURN_GAIN: f64 = 0.4;
+/// Both gains: the user's pick after trying them live (Plan 14 T5, 2026-12-18).
+pub const DEFAULT_TURN_GAIN: f64 = 0.5;
+pub const DEFAULT_Z_GAIN: f64 = 0.5;
 pub const DEFAULT_Z_REF_M: f64 = 0.6;
 
 /// The correction settings (`[viewpoint]` in `glass.toml`).
@@ -40,7 +41,7 @@ impl Default for ViewTuning {
         Self {
             turn_gain: DEFAULT_TURN_GAIN,
             pivot_to_eyes: PIVOT_TO_EYES,
-            z_gain: 1.0,
+            z_gain: DEFAULT_Z_GAIN,
             z_ref: DEFAULT_Z_REF_M,
         }
     }
@@ -340,7 +341,7 @@ mod tests {
         let mut c = Corrector::new(
             ViewTuning {
                 turn_gain: 0.0,
-                ..ViewTuning::default()
+                ..ViewTuning::OFF
             },
             OneEuroParams::default(),
         );
@@ -360,7 +361,7 @@ mod tests {
 
     #[test]
     fn tuning_reset_forgets_the_history() {
-        let mut c = Corrector::new(ViewTuning::default(), OneEuroParams::default());
+        let mut c = Corrector::new(ViewTuning::OFF, OneEuroParams::default());
         for i in 0..10 {
             c.update(i as f64 * DT, &busy(i));
         }
@@ -373,7 +374,10 @@ mod tests {
 
     #[test]
     fn tuning_messages_are_clamped_and_unknown_ones_ignored() {
-        let mut t = ViewTuning::default();
+        let mut t = ViewTuning {
+            turn_gain: 0.4,
+            ..ViewTuning::OFF
+        };
         let mut send = |op, v, z| {
             let changed = t.apply(&Control::new(op, v), z);
             (changed, t.turn_gain, t.z_gain, t.z_ref)

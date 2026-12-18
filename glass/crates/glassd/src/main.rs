@@ -87,12 +87,12 @@ struct Args {
     #[arg(long)]
     mirrored: Option<bool>,
     /// Share of the sideways / up-down eye motion kept when the head turns or nods, 0..=1: 1 = true
-    /// window, 0 = only moving the head shifts the view (default 0.4). Overrides `[viewpoint]
+    /// window, 0 = only moving the head shifts the view (default 0.5). Overrides `[viewpoint]
     /// turn_gain`. Like the next two, it changes the corrected data that every client gets.
     #[arg(long, value_name = "G")]
     turn_gain: Option<f64>,
-    /// Scale of the eye's distance change around --z-ref-mm, 0..=2: 1 = true window (the default),
-    /// less = leaning in or out zooms less. Overrides `[viewpoint] z_gain`.
+    /// Scale of the eye's distance change around --z-ref-mm, 0..=2: 1 = true window, less =
+    /// leaning in or out zooms less (default 0.5). Overrides `[viewpoint] z_gain`.
     #[arg(long, value_name = "G")]
     z_gain: Option<f64>,
     /// The eye distance (mm) that --z-gain leaves alone (default 600). Overrides `[viewpoint]
