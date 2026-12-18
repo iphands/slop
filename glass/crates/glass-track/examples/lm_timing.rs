@@ -12,6 +12,7 @@
 //! `--pin-threads` (Plan 05 T12) puts the main thread and each ORT pool worker on its own P-core.
 //! `--profile <prefix>` (Plan 05 T5) runs ORT's per-node profiler on the timed session only and
 //! prints the JSON's path; summarise it with `tools/ort_profile_summary.py`.
+//! `--backend tract` (feature `tract`, Plan 05 T7) times the same model on tract instead of ORT.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -61,6 +62,84 @@ struct Args {
     /// Single-frame mode profiles the real face crop only.
     #[arg(long)]
     profile: Option<PathBuf>,
+    /// Inference backend for the timed model: ort | tract (`tract` needs `--features tract`).
+    #[arg(long, default_value = "ort")]
+    backend: String,
+}
+
+/// The timed landmark model on the chosen backend.
+enum Timed {
+    Ort(OrtBackend),
+    #[cfg(feature = "tract")]
+    Tract(glass_track::tract_backend::TractBackend),
+}
+
+impl Timed {
+    fn inner(&self) -> &dyn Backend {
+        match self {
+            Timed::Ort(b) => b,
+            #[cfg(feature = "tract")]
+            Timed::Tract(b) => b,
+        }
+    }
+
+    fn inner_mut(&mut self) -> &mut dyn Backend {
+        match self {
+            Timed::Ort(b) => b,
+            #[cfg(feature = "tract")]
+            Timed::Tract(b) => b,
+        }
+    }
+}
+
+impl Backend for Timed {
+    fn input_info(&self) -> &glass_track::backend::TensorInfo {
+        self.inner().input_info()
+    }
+    fn output_info(&self) -> &[glass_track::backend::TensorInfo] {
+        self.inner().output_info()
+    }
+    fn input_mut(&mut self) -> &mut [f32] {
+        self.inner_mut().input_mut()
+    }
+    fn run(&mut self) -> Result<()> {
+        self.inner_mut().run()
+    }
+    fn output(&self, i: usize) -> &[f32] {
+        self.inner().output(i)
+    }
+}
+
+/// Load the timed landmark model on `--backend` (ORT with `--profile` when asked).
+fn load_timed(a: &Args, opts: OrtOptions) -> Result<Timed> {
+    let path = a.models.join(LANDMARKS_FILE);
+    match a.backend.as_str() {
+        "ort" => Ok(Timed::Ort(OrtBackend::load_profiled(
+            &path,
+            opts,
+            a.profile.as_deref(),
+        )?)),
+        #[cfg(feature = "tract")]
+        "tract" => {
+            anyhow::ensure!(a.profile.is_none(), "--profile is ORT-only");
+            let t = Instant::now();
+            let b = glass_track::tract_backend::TractBackend::load(&path, a.threads)?;
+            println!(
+                "tract: loaded + optimised in {:.1} s, {} matmul thread(s)",
+                t.elapsed().as_secs_f64(),
+                a.threads
+            );
+            Ok(Timed::Tract(b))
+        }
+        other => anyhow::bail!(
+            "--backend {other}: expected ort{}",
+            if cfg!(feature = "tract") {
+                " | tract"
+            } else {
+                " (build with --features tract for tract)"
+            }
+        ),
+    }
 }
 
 fn main() -> Result<()> {
@@ -93,8 +172,7 @@ fn main() -> Result<()> {
         return clip_mode(&a, clip, opts, plan);
     }
     let input = a.input.as_ref().expect("clap: input or --clip");
-    let mut m =
-        OrtBackend::load_profiled(&a.models.join(LANDMARKS_FILE), opts, a.profile.as_deref())?;
+    let mut m = load_timed(&a, opts)?;
     pin_main(plan)?;
     let data = std::fs::read(input).with_context(|| format!("read {}", input.display()))?;
     let f = Nv12::packed(&data, 640, 480).context("file too small for 640x480")?;
@@ -168,8 +246,8 @@ fn main() -> Result<()> {
 }
 
 /// Write the profile, if one was started, and print where it went.
-fn end_profile(a: &Args, m: &mut OrtBackend) -> Result<()> {
-    if a.profile.is_some() {
+fn end_profile(a: &Args, m: &mut Timed) -> Result<()> {
+    if let (Some(_), Timed::Ort(m)) = (&a.profile, m) {
         println!(
             "profile: {} (includes the 20 warm-up runs)",
             m.end_profiling()?
@@ -193,7 +271,7 @@ fn pin_main(plan: Option<(usize, u64)>) -> Result<()> {
 }
 
 /// One `run()`, in µs.
-fn timed_run(m: &mut OrtBackend) -> Result<f64> {
+fn timed_run(m: &mut impl Backend) -> Result<f64> {
     let t = Instant::now();
     m.run()?;
     Ok(t.elapsed().as_secs_f64() * 1e6)
@@ -237,10 +315,9 @@ fn clip_mode(a: &Args, path: &Path, opts: OrtOptions, plan: Option<(usize, u64)>
     );
     anyhow::ensure!(!rois.is_empty(), "no face tracked in {}", path.display());
 
-    let mut m =
-        OrtBackend::load_profiled(&a.models.join(LANDMARKS_FILE), opts, a.profile.as_deref())?;
+    let mut m = load_timed(a, opts)?;
     pin_main(plan)?;
-    let prepare = |m: &mut OrtBackend, k: usize| -> Result<()> {
+    let prepare = |m: &mut Timed, k: usize| -> Result<()> {
         let (i, roi) = rois[k % rois.len()];
         warp_nv12(&frame(i)?, &roi, LM_N, Norm::UNIT, m.input_mut());
         Ok(())

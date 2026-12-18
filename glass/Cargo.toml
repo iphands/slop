@@ -19,6 +19,9 @@ rust-version = "1.87"
 repository = "https://github.com/iphands/slop"
 
 [workspace.dependencies]
+# Optional pure-Rust inference backend (glass-track feature `tract`, Plan 05 T7).
+tract-onnx = "=0.23.11"
+tract-linalg = { version = "=0.23.11", features = ["multithread-mm"] }
 glass-proto = { path = "crates/glass-proto" }
 glass-client = { path = "crates/glass-client" }
 glass-capture = { path = "crates/glass-capture" }

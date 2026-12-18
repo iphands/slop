@@ -10,4 +10,6 @@ pub mod pipeline;
 pub mod pose;
 pub mod sched;
 pub mod tracker;
+#[cfg(feature = "tract")]
+pub mod tract_backend;
 pub mod warp;
