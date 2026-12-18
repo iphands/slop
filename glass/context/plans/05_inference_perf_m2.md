@@ -3,6 +3,7 @@
 > **Status**: in-progress
 > **Created**: 2026-12-17
 > **Revised**: 2026-12-17 — T4 and T9 run on `glassd --replay` of a recorded clip (Plan 08) instead of a person at the webcam (user request after T4 was stopped); Plan 05 now depends on Plan 08.
+> **Revised**: 2026-12-17 — added T12, pin the landmark-run threads to distinct P-cores (user decision after T4 found the 2.2× slow mode correlates with the main thread sharing a P-core with a pool worker).
 > **Revised**: 2026-12-17 — added T11, `lm_timing --clip` (user request): Wave 2 timings and parity run over every frame of the recorded still clip with tracker-derived ROIs, with the single-frame number kept alongside for continuity.
 > **Depends on**: Plan 04, Plan 08
 > **Goal**: Bring glassd's live capture→publish latency on the M2 to G2 (p50 < 5 ms, p99 < 8 ms) under the user's normal tuned `balanced` profile.
@@ -321,6 +322,51 @@ at `--uclamp-min 1024`, `--gap-ms 0` and `--gap-ms 25`, pinned `taskset -c 4-7` 
 
 **Commit**: `[glass][P5][T11][track] add lm_timing --clip; compare clip vs single-frame landmark timing`
 
+### T12: keep the landmark-run threads on distinct P-cores (fixes the 2.2× slow mode)
+
+*Added by revision 2026-12-17 after T4 (user decision). Runs after T11, before T5.*
+
+**Why**: T4 found the p99 breaker: whole 5 s windows with landmarks at ~12.4 ms instead of ~5.7 ms,
+correlated with glassd's main thread (ORT's caller, which runs one shard of every parallel op)
+sharing a P-core with a landmark-pool worker (4 of 4 sampled slow windows vs 1 of 94 fast). Over
+10 000 frames this alone takes p99 from ~6.5 to 12.85 ms (G2: < 8 ms).
+
+**File**: `crates/glass-track/src/backend.rs` (`OrtOptions`), `crates/glass-track/src/sched.rs`,
+`crates/glassd/src/main.rs`, `crates/glass-track/examples/lm_timing.rs`
+
+**What to do** — one candidate at a time, in this order; stop at the first that works:
+1. **Affinity (primary).** `OrtOptions.intra_affinity: Option<String>` → session config entry
+   `session.intra_op_thread_affinities` (one `;`-separated entry per pool worker, i.e.
+   `intra_threads − 1` of them). glassd `--pin-threads` (default **on** when `sched::perf_cpus()` has
+   ≥ `--threads` CPUs, else a warning and off): main thread `sched_setaffinity` to the first P-core,
+   the pool workers one each to the rest. Both sessions get the same string (detector and landmarks
+   never run at the same time). Log the plan once: `pinned main=cpu4 workers=cpu5,cpu6,cpu7`.
+   `lm_timing --pin-threads` does the same, so T11/T5+ can use it.
+2. Only if 1 fails: intra-op spinning off (`OrtOptions.spinning = false`), no pinning.
+3. Only if 1 and 2 fail: `--threads 3` (3 run threads on 4 P-cores leaves slack).
+
+**Verify**:
+```bash
+# ORT's CPU numbering (0- vs 1-based) is not trusted from memory: read the real masks.
+glassd --replay <still clip> --replay-fps 29.29 &  # private GLASS_SOCKET, stop by pid
+grep -H Cpus_allowed_list /proc/$GP/task/*/status  # → main: 4; 3 landmark + 3 detector workers: 5,6,7 one each; glass-accept: all
+# project gate 1–5; a unit test for the affinity-string builder (perf cpus [4,5,6,7], 4 threads → "6;7;8" or "5;6;7" per the checked base)
+```
+Then, **after asking the user** (`balanced`, AC): `t4_replay.sh` protocol with pinning on (3 × 1000
++ 10 000 at 29.29 fps), compared with T4's numbers (same clip, same script).
+
+**Expected observation** (written 2026-12-17, before running):
+- **Confirms** if no window has landmark p50 > 9 ms across the 4 runs (T4: 5 of 90) **and** p99 <
+  8 ms in every run, with p50 within ±0.15 ms of T4 (6.01–6.16 ms).
+- **Refutes the co-location cause** if slow windows remain while `Cpus_allowed_list` shows the
+  4 threads on distinct cores. Then try candidate 2, and the achieved-clock follow-up (root or
+  `perf`, ask the user) becomes the next lead.
+- **Watch**: pinning removes the scheduler's escape from a busy core; p99 under a desktop load
+  could get worse. Record the load average with every run.
+
+**Commit**: `[glass][P5][T12][sched] pin the landmark-run threads to distinct P-cores` (+ the
+measurement in the same task, or a second `[measure]` commit if the code lands first).
+
 ### T5: per-op profile of the landmark model
 
 **File**: `crates/glass-track/examples/lm_timing.rs`, `tools/ort_profile_summary.py` (*new*, stdlib only)
@@ -462,6 +508,7 @@ asked, not written silently.
 | `crates/glassd/src/main.rs` | `--uclamp-min`, default placement | P0 |
 | `crates/glass-track/examples/lm_timing.rs` | `--uclamp-min`, `--clip`, `--profile`, `--ep`, `--backend` | P0 |
 | `crates/glass-track/src/tracker.rs` | `Tracker::roi()` getter (T11) | P1 |
+| `crates/glass-track/src/backend.rs`, `crates/glassd/src/main.rs` | `OrtOptions.intra_affinity`, `--pin-threads` (T12) | P0 |
 | `crates/glass-track/src/backend.rs` | XNNPACK EP option (feature), tract backend (feature) | P1 |
 | `crates/glass-track/Cargo.toml`, `Cargo.toml` | features `xnnpack`, `tract`; `libc` if needed | P1 |
 | `tools/build_ort_xnnpack.sh` (*new*) | reproducible ORT source build | P1 |
@@ -507,6 +554,7 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 - [x] T3: all tracking threads on cpus 4–7 by default — or skipped with T1's placement evidence
 - [x] T4: replay 3 × 1000 + 10 000 packets with new defaults; p50/p99, stage timings and thread placement in Evidence
 - [ ] T11: `lm_timing --clip` times all clip frames with tracker ROIs; clip vs single-frame p50 recorded (3 runs each, both gaps)
+- [ ] T12: main + landmark workers pinned to distinct P-cores (masks read back); replay 3 × 1000 + 10 000 with no slow window and p99 < 8 ms, or the refutation recorded
 - [ ] T5: per-op profile summary recorded; total within 10 % of `lm_timing`
 - [ ] T6: XNNPACK build reproducible from `tools/build_ort_xnnpack.sh`; p50 and parity recorded (or `blocked` with reason)
 - [ ] T7: tract p50 and parity recorded; default build unaffected

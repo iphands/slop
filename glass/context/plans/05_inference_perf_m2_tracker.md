@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 36% complete (4/11 tasks)
+- Status: 33% complete (4/12 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/05_inference_perf_m2.md`
 - Evidence: `captures/p05_*` (gitignored) + the Evidence table below. M2 Air, Asahi aarch64,
@@ -20,7 +20,7 @@
    in the session scratchpad — the user may be running glassd on the default socket. Sample CPU
    frequency with the sampler pinned to cpu0.
 3. Ordering: Wave 1 (T1 → T2 → T3 (may skip on T1's evidence) → T4), then Wave 2 (**T11 first**:
-   the clip harness every later timing uses; then T5 — it decides T8; T6 and T7 are independent;
+   the clip harness every later timing uses; **then T12** (distinct P-cores, the p99 fix); then T5 — it decides T8; T6 and T7 are independent;
    T9 after T6–T8; T10 last). Ask the user before every measurement set; `balanced` first. T4 and T9 run on Plan 08's
    replay (no human; revised 2026-12-17). T6 and T8 need the human; ask at the start of each.
 4. Restore the system state after the session: no lingering glassd/lm_timing you started (stop by
@@ -50,6 +50,7 @@
 | 9 | T9: adopt the winner, measure on replay, G2 verdict | backend default, GOALS | pending | replay (Plan 08) |
 | 10 | T10: docs and harvest | README, GOALS, `context/` | pending | |
 | 11 | T11: `lm_timing --clip` (runs before T5) | `examples/lm_timing.rs`, `tracker.rs` | pending | Added by revision 2026-12-17 (user request) |
+| 12 | T12: distinct P-cores for the landmark-run threads (after T11, before T5) | `backend.rs`, `sched.rs`, `glassd/src/main.rs` | pending | Added by revision 2026-12-17 (user decision after T4) |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
 the last three always carry a reason in the row's Notes cell.
@@ -88,6 +89,6 @@ the last three always carry a reason in the row's Notes cell.
 | Follow-up | Why | Lands in |
 |-----------|-----|----------|
 | ~~Rule out a bimodal unpinned placement (T2's 12.7 ms run)~~ | ANSWERED (T4): not E-core placement and not a governor clock drop; correlates with main + landmark worker sharing a P-core (4/4 sampled slow windows vs 1/94 fast) | T4 (done) |
-| **Fix the slow mode: keep the 4 landmark-run threads on distinct P-cores** | It alone breaks G2's p99 (12.85 ms vs < 8 ms over 10 000 frames; 6.52 ms in r29_1000_3, whose only slow window fell before glass-cat connected). Candidates: ORT `session.intra_op_thread_affinities` with the main thread pinned to the remaining P-core; intra-op spinning off; 3 threads. One change at a time, on replay | A new Plan 05 task (revision, **user to decide**), before T9 |
+| **Fix the slow mode: keep the 4 landmark-run threads on distinct P-cores** | It alone breaks G2's p99 (12.85 ms vs < 8 ms over 10 000 frames; 6.52 ms in r29_1000_3, whose only slow window fell before glass-cat connected). Candidates: ORT `session.intra_op_thread_affinities` with the main thread pinned to the remaining P-core; intra-op spinning off; 3 threads. One change at a time, on replay | T12 (added 2026-12-17, user decision) |
 | Measure the achieved clock, not the requested one | `scaling_cur_freq` is the governor's target; `cpuinfo_cur_freq` needs root, `perf` is not installed. Matters for the unexplained 120 fps landmark slowdown (6.2–6.5 ms at a requested 3204 MHz) | Only if a later task needs it (needs the user: root or `perf` install) |
 | Battery cost of `uclamp.min` 1024 (P-cluster ≥ 2.9 GHz for 57–70 % of samples) | Plan Open Question 3; the clamp holds the clock through idle gaps | T4 Notes (power draw with/without, if the user wants it), else a later plan |
