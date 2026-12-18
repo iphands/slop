@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-None in progress — next up: Plan 09 (`/hands-plan resume 09`), then Plan 06.
+- **Plan 09** — Clock floor vs power: in progress, 1/4 tasks done; T1 done (`tools/smc_power.py`; glassd at 30 fps adds ~5.8 W system power over idle); next T2 (the matrix — tell the user first, laptop idle). Then Plan 06.
 
 ## Plans <!-- hp:plans -->
 
@@ -36,7 +36,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 06 | Calibration: intrinsics, face scale, accuracy, static-target jitter | 04 | pending | FOV/intrinsics, face scale, depth/lateral accuracy, G3 static-target jitter (Plan 04 Follow-ups). Baseline: 2026-12-17 tape check in distilled.md (range ±6.5 %, angle ≤ 3°). |
 | 07 | Debug world view: dummy user + laptop, view switching and PiP in glass-window | 03, 04 | done | Done 2026-12-17: world view (dummy, laptop with live view, frustum, webcam cone) + PiP via 1/2/P/Tab; user-confirmed live; real path unchanged, world/pip +0.05 ms, 60 Hz. |
 | 08 | Recorded-frame replay source: tracking tests without a human at the camera | 02, 04 | done | Done 2026-12-17: `glass-probe --record` clips (still 90 s, moves 60 s), `glassd --replay --replay-fps N`; replay p50 within 0.15 ms of live; gate step 6 human-free. |
-| 09 | Clock floor vs power: is `uclamp.min` 1024 still worth it after the PRelu rewrite? | 05, 08 | pending | Latency + SMC power for `--uclamp-min` 0/512/768/1024 on replay; keep or lower glassd's default (user decides). |
+| 09 | Clock floor vs power: is `uclamp.min` 1024 still worth it after the PRelu rewrite? | 05, 08 | in-progress | Latency + SMC power for `--uclamp-min` 0/512/768/1024 on replay; keep or lower glassd's default (user decides). |
 
 ## Dependency Chain
 ```text

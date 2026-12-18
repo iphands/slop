@@ -1,7 +1,8 @@
 # Plan 09 — Clock floor vs power: is `uclamp.min` 1024 still worth it after the PRelu rewrite?
 
-> **Status**: pending
+> **Status**: in-progress
 > **Created**: 2026-12-17
+> **Revised**: 2026-12-17 — T1 found "Heatpipe Power" is an instantaneous SoC snapshot (1–12.8 W swings at 30 fps) while "Total System Power" is smoothed: system power is now the primary metric, heatpipe secondary.
 > **Depends on**: Plan 05 (done: uclamp default, pinning, PRelu rewrite), Plan 08 (done: replay)
 > **Goal**: Measure capture→publish latency and SoC/system power for `--uclamp-min` 0/512/768/1024 on replay, and keep or lower glassd's default on that evidence.
 > **Agent**: implementation agent
@@ -85,7 +86,7 @@ equal load are what we need, and replay gives identical load every run without a
 | SMC power sensors | hwmon `macsmc_hwmon`: `power1` "Total System Power", `power2` "AC Input Power", `power3` "Heatpipe Power", µW | `cat /sys/class/hwmon/hwmon1/power*_label` on 2026-12-17 |
 | Sensor update rate | ~1 Hz (each value repeated over two 0.5 s reads) | 12 reads at 0.5 s, `uniq -c`, 2026-12-17 |
 | hwmon numbering | not stable across boots | general Linux behaviour; the tool finds the device by `name` |
-| "Heatpipe Power" is the SoC package power | — | unconfirmed — confirm in T1 (idle ~1 W, rises with glassd load, below system power) |
+| "Heatpipe Power" tracks SoC load but is an **instantaneous snapshot**; "Total System Power" is smoothed | idle 1.12 W (sd 0.11); glassd 1024 mean 5.26 W, sd 4.31, single reads 1.0–12.8 W, 5 reads above system power. System: idle 4.72, glassd 10.55 W, sd 0.27 both | T1, `captures/p09_t1_2026-12-17/idle_then_glassd.tsv`, 2026-12-17 |
 | Idle power, nothing of ours running | system 4.74 W, heatpipe 1.13 W (0.98–1.83) | 10 s sample, 2026-12-17 |
 | `uclamp.min` → P-cluster clock | 768 → 2568 MHz OPP, 1024 → 3204 MHz; 512 ≈ no clamp | Plan 05 T1 (`distilled.md`) |
 | Without a clamp, unpinned threads land on E-cores (22 ms) | pinning (`--pin-threads`, default on) keeps them on cpu4–7 regardless | Plan 05 T1/T12; T2 checks the `.psr` E-core count per run |
@@ -153,7 +154,7 @@ workers=[5, 6, 7]`, `PRelu rewritten at load`, and the HEAD SHA; 15 runs present
 **Expected observation** (written before running):
 - **Confirms "lower floor is viable" if**: some `U` < 1024 has p50 < 4.5 ms and p99 < 7 ms in all
   3 runs (margin under G2's 5 / 8 for live camera jitter, Plan 08 T5: replay +0.06 to +0.15 ms)
-  *and* its heatpipe power is lower than 1024's by more than the round-to-round spread.
+  *and* its system power is lower than 1024's by more than the round-to-round spread.
 - **Refutes if**: every `U` < 1024 misses that latency bar (prediction: 0 and 512 land near
   5 ms p50; 768 near 3.9 ms), or saves no power beyond the spread.
 - **Within noise if**: the power difference is inside the spread of the same setting across
@@ -236,7 +237,8 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 1. **Is the effect above noise?** System power includes the display and everything else; it read
    4.74 W idle and swung 6–19 W (SoC) while another glassd ran. *Mitigation*: the user leaves the
    laptop idle; an idle baseline in every round; rotated order; 60 s windows (~55 samples) per run;
-   heatpipe (SoC) as the primary metric. If the spread between rounds is as large as the
+   **Total System Power as the primary metric** (T1: sd 0.27 W per reading → SE ~0.04 W per 60 s
+   run); heatpipe (SoC) mean as a secondary one (sd 4.3 W per reading while tracking → SE ~0.6 W). If the spread between rounds is as large as the
    differences, the result is "within noise" (P1).
 2. **Does the SMC report an average or a snapshot?** At ~1 Hz either way; a 60 s mean is robust to
    both. Recorded as unknown, not needed for the comparison.
