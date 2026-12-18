@@ -212,11 +212,11 @@ cargo test -p glass-track filter    # pure rotation step: lag bound; still head:
 ## Open Questions / Risks
 
 1. ~~**Is the swing geometry or tracker error?**~~ RESOLVED (T2): the offset is anatomical (118 mm forward) and removing it leaves ~2 mm in x. The fit cannot fully separate them: body sway and solver leakage both land in `o` and the residual. *How we'll settle it*: T2 compares `o` with anatomy (60–130 mm). Subtracting the fitted swing helps either way; a large mismatch goes to Plan 06.
-2. **Sitting off to one side.** Facing the screen centre from the side means a constant non-zero yaw, so gain < 1 shifts the eye by a constant amount. *How we'll settle it*: T3 looks at it on replay; if it is visible, `R` also stores the neutral orientation. T3 measured it: sideways moves come out 10–14 % larger at gain 0, and the resting eye shifts by (−7, −17, −12) mm. Left as is; the user judges it in T5.
-3. **Should roll (tilting the head) be damped too?** The full quaternion includes it. *How we'll settle it*: the user, live, in T5.
+2. **Sitting off to one side.** Facing the screen centre from the side means a constant non-zero yaw, so gain < 1 shifts the eye by a constant amount. *How we'll settle it*: T3 looks at it on replay; if it is visible, `R` also stores the neutral orientation. T3 measured it: sideways moves come out 10–14 % larger at gain 0, and the resting eye shifts by (−7, −17, −12) mm. Left as is. RESOLVED (T5): the user tried it live and chose 0.4.
+3. **Should roll (tilting the head) be damped too?** The full quaternion includes it. *How we'll settle it*: the user, live, in T5. RESOLVED (T5): roll stays included; the user chose 0.4 with it and raised nothing about tilting.
 4. **Glances.** The estimated ~4 mm is not removed by `turn_gain`. *How we'll settle it*: if T2 measures > 5 mm, add a task that uses the canonical eye centres instead of the irises. RESOLVED (T2): ~8 mm at ~40°, so T6 was added.
 5. **Risk: the pivot differs per person.** *Mitigation*: `turn_pivot_mm` is configurable, and the T2 tools can measure it from any `turns` clip.
-6. **Risk: extra per-packet noise from the quaternion.** *Mitigation*: T2's CSV gives the gain-0 jitter on the still clip; compare it with gain 1 before choosing a default.
+6. **Risk: extra per-packet noise from the quaternion.** *Mitigation*: T2's CSV gives the gain-0 jitter on the still clip; compare it with gain 1 before choosing a default. RESOLVED (T2): calmer in x and z, noisier in y (0.20 vs 0.14 mm frame to frame at gain 0).
 
 ---
 
@@ -226,8 +226,8 @@ cargo test -p glass-track filter    # pure rotation step: lag bound; still head:
 - [x] T2: `turn_fit.py` prints the per-cue shifts, `o` and residual; `--selftest` passes
 - [x] T3: at gain 0 a replayed turn leaves the rendered view nearly still, and replayed moves keep their parallax; gain 1 is unchanged from today
 - [x] T4: the orientation lag is fixed with before/after numbers, or the task is skipped with T2's numbers
-- [ ] T6: a replayed glance at gain 0 leaves the view still, or the task is skipped on the user's word
-- [ ] T5: the user tried it live and chose the default
+- [ ] T6: a replayed glance at gain 0 leaves the view still, or the task is skipped on the user's word — unticked: skipped, but the user did not rule on glances explicitly (tracker Follow-ups)
+- [x] T5: the user tried it live and chose the default
 - [ ] All: the project gate (Rule A) passes on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
 - [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

@@ -359,6 +359,8 @@ not a G3 verdict.
 - One person, one sitting, uncalibrated camera (`captures/rec_2026-12-18_turns.glassrec`,
   `pose_log` + `tools/turn_fit.py`; Plan 13 tracker). **Provisional.** Turns of 24.5° / −29.9° moved x
   by −49 / +53 mm, and by +2 / −1 mm with the swing removed. Continuous ±32° shaking: 51 → 4.6 mm RMS.
+- `glass-window` removes 60 % of the swing by default (`turn_gain` 0.4, the user's live pick): a 25–30° turn
+  then moves the eye ~19 mm.
 - Nods are cancelled less well (y: +52 → +6 mm, −53 → −12 mm): the neck bends at more than one joint.
 - A ~40° glance with the head still moves the (iris-based) viewpoint by ~8 mm.
 - The filtered orientation lags the raw one by ~32 ms, the filtered viewpoint by ~20 ms, at 30 fps.

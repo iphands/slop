@@ -84,6 +84,8 @@ pub fn check_z_ref(z: f32) -> Result<f32, String> {
 /// Neck pivot → eye midpoint, head axes (+X right ear, +Y up, +Z out of the back of the head), metres.
 /// Fitted to one person's recorded turns and nods (Plan 13 T2, 2026-12-18): provisional.
 pub const PIVOT_TO_EYES: Vec3 = Vec3::new(0.0, 0.070, -0.118);
+/// Default turn gain: the user's pick after trying it live (Plan 13 T5, 2026-12-18).
+pub const TURN_GAIN_DEFAULT: f32 = 0.4;
 /// Step of the `,` / `.` keys.
 pub const TURN_GAIN_STEP: f32 = 0.1;
 /// Low-pass of the swing's speed (Hz): glassd's default `d_cutoff`, which `viewpoint_vel` went
@@ -105,7 +107,7 @@ pub struct TurnGain {
 impl Default for TurnGain {
     fn default() -> Self {
         Self {
-            gain: 1.0,
+            gain: TURN_GAIN_DEFAULT,
             pivot_to_eyes: PIVOT_TO_EYES,
         }
     }
@@ -392,7 +394,10 @@ mod tests {
     #[test]
     fn turn_gain_steps_and_range() {
         let mut g = TurnGain::default();
+        assert_eq!(g.gain, 0.4);
         g.step(1.0);
+        assert!((g.gain - 0.5).abs() < 1e-6);
+        g.step(20.0);
         assert_eq!(g.gain, 1.0);
         g.step(-7.0);
         assert!((g.gain - 0.3).abs() < 1e-6);

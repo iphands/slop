@@ -144,7 +144,7 @@ pub struct ViewTuning {
 }
 
 /// Parse the `[window]` section (glass-window's own view tuning): `z_gain`, `z_ref_mm`,
-/// `turn_gain`, `turn_pivot_mm`. Absent keys keep the defaults (gains 1 = the true window).
+/// `turn_gain`, `turn_pivot_mm`. Absent keys keep the defaults (gain 1 = the true window).
 pub fn parse_view_tuning(text: &str) -> Result<ViewTuning, String> {
     let f: WinFile = toml::from_str(text).map_err(|e| e.to_string())?;
     let w = f.window.unwrap_or_default();
@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(
             ex,
             ViewTuning::default(),
-            "the example file keeps the true window"
+            "the example file shows the defaults"
         );
         assert_eq!(parse_view_tuning("").unwrap(), ViewTuning::default());
         let t = parse_view_tuning("[window]\nturn_gain = 0.3\nturn_pivot_mm = [1, 80, -100]\n")

@@ -521,7 +521,8 @@ damped render eye, so it leaves the dummy's eyes when you lean.
 
 **`turn_gain`** (`--turn-gain G`, or `[window] turn_gain` / `turn_pivot_mm` in glass.toml; Plan 13):
 the eyes sit ~12 cm in front of the neck's pivot, so turning the head 25–30° carries them ~5 cm
-sideways, and the true window (G = 1, default) slides the scene for it. The rendered eye is
+sideways, and the true window (G = 1) slides the scene for it. The default is 0.4, picked live: 40 % of
+that slide remains (~2 cm of eye travel). The rendered eye is
 `viewpoint − (1 − G)·(q·o − o)`, with q = `head_quat` and o = the pivot → eyes offset; its velocity is
 corrected the same way for the prediction. G = 0 leaves only real head movement. The cost: the
 perspective is slightly off while the head is turned. Tracked eyes only, not the mouse. Other

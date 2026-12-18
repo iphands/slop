@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 67% complete (4/6 tasks: T1–T3 done, T4 skipped)
+- Status: 100% complete (6/6 tasks: T1, T2, T3, T5 done; T4, T6 skipped)
 - Start date: 2026-12-18
 - Plan: `context/plans/13_turn_gain.md`
 - Evidence: clips, CSVs and window captures in `captures/` (gitignored); M2 Air, apple-isp camera.
@@ -23,8 +23,8 @@
 | 2 | T2: Measure what a swivel does | `examples/pose_log.rs`, `tools/turn_fit.py` | done | **Confirmed** by the plan's criteria: ±50 mm in x for 25–30° turns, opposite signs, toward the turned side; offset 118 mm forward / 70 mm up (inside 60–130), residual 4.4 mm RMS. One sitting: the offset is provisional. |
 | 3 | T3: `turn_gain` in glass-window | `examples/window/src/`, `examples/window/examples/eye_trace.rs` | done | `--turn-gain`, `[window] turn_gain` / `turn_pivot_mm`, keys `,` / `.`, title; default 1 (unchanged). Prediction corrected too. The keys need a real press: user, T5. |
 | 4 | T4: Orientation filter (conditional) | `crates/glass-track/src/filter.rs` | skipped | T2: filtered yaw lags raw by 31.6 ms (threshold 34) and the gain-0 residual on `shake` is 4.6 mm RMS (threshold 5). Close to both; reopen if fast swivels look wobbly live. |
-| 5 | T5: Live check, default, harvest | `README.md`, `context/` | pending | Needs the user. |
-| 6 | T6: Damp glances too | `examples/window/src/eye.rs` | pending | Added after T2 (Open Question 4): a ~40° glance moves the viewpoint ~8 mm. Do it if T5 says glances still bother. |
+| 5 | T5: Live check, default, harvest | `README.md`, `context/` | done | User, 2026-12-18, after trying it live: "gain 0.4 feels best, make it the default". `TURN_GAIN_DEFAULT` = 0.4; example config and README follow. |
+| 6 | T6: Damp glances too | `examples/window/src/eye.rs` | skipped | Added after T2 (Open Question 4): a ~40° glance moves the viewpoint ~8 mm. The user was told and did not say it bothers them when picking 0.4; they did not rule on it either. See Follow-ups. |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
 the last three always carry a reason in the row's Notes cell.
@@ -44,6 +44,8 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-18 | T3: `glassd --replay <turns> --replay-fps 29.29` + `eye_trace --secs 63` (c7ec7bb + T3 changes; real `EyeSource`, 60 Hz, prediction on) → `captures/p13_eye_turns.csv`, `captures/p13_eye_2026-12-18.txt` | x vs centre, gain 1 → gain 0: turn-left −48.8 → +1.7 mm, turn-right +52.7 → −2.3; y: nod-up +51.8 → +6.1, nod-down −53.2 → −11.1; shake x RMS 53.2 → 4.9, range 132 → 27 mm | 1 pass | 1844 of 1860 clip frames covered |
 | 2026-12-18 | T3: same on the moves clip → `captures/p13_eye_moves.csv` | real moves kept at gain 0: left −119.7 → −136.5, right +182.3 → +201.4, up +121.1 → +109.7, down −97.7 → −87.2, near −303.5 → −288.8, far +431.2 → +395.5 mm | 1 pass | 1786 of 1800 frames; signs unchanged |
 | 2026-12-18 | T3: window captures `captures/window_2026-12-18_p13_*.ppm`: turns clip at 2 s (centre) and 8 s (turned left) with gain 0, at 8 s with gain 1; gate step 7 layouts with `--fake` | LOOKED: gain 0 centre and turned-left views nearly identical; gain 1 turned left: the room slides clearly. `, .` line in the key help; world/PiP/cone layouts as before. **Invalid:** `_moveleft_g0.ppm` (the window stalled and captured ~15.8 s, not the left move); moves are covered by the row above | 1 | the window stalled for seconds in some runs, so numbers come from `eye_trace` |
+| 2026-12-18 | T5: gain 0.4 from T3's `eye_trace` run (the correction is linear: 0.4 × gain 1 + 0.6 × gain 0) → `captures/p13_eye_gain04_2026-12-18.txt` | turn-left −18.5 mm x, turn-right +19.7 x, nod-up +24.4 y, nod-down −27.9 y | computed, not a new run | gain 1 was −48.8 / +52.7 / +51.8 / −53.2 |
+| 2026-12-18 | T5: project gate steps 1–4; `glass-window --windowed --mouse --exit-after 0.5` | all exit 0, 0 failed; start-up log `turn gain … gain=0.4` with the user's own `~/.config/glass/glass.toml` (no override there) | 1 | gate step 7 layouts were captured in T3; only the default changed since |
 
 ## Notes / Deviations
 
@@ -58,3 +60,6 @@ the last three always carry a reason in the row's Notes cell.
 
 | Follow-up | Why | Lands in |
 |-----------|-----|----------|
+| Damp glances (T6 as written in the plan) | ~8 mm at a ~40° glance, not covered by `turn_gain` | unplanned, if the user asks |
+| A second `turns` recording | the pivot offset comes from one sitting (P1) | Plan 06 (calibration) or on request |
+| `,` / `.` with real key presses | unit-tested and in the key help, but nobody confirmed them live | the user, with Plan 10's key check |

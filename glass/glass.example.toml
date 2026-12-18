@@ -38,8 +38,8 @@ z_gain = 1.0
 z_ref_mm = 600
 # Turning your head swings your eyes around your neck (30 degrees moves them ~5 cm sideways), and a
 # true window shows that as a sideways slide. 1.0 is the true window; 0 ignores turns and nods, so
-# only moving your head shifts the view. Keys , / . step it live.
-turn_gain = 1.0
+# only moving your head shifts the view. 0.4 felt best when tried live. Keys , / . step it live.
+turn_gain = 0.4
 # From the neck's pivot to the midpoint of the eyes, mm: [right, up, back]. Measured on one person.
 turn_pivot_mm = [0.0, 70.0, -118.0]
 

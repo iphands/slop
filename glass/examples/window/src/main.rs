@@ -110,8 +110,8 @@ struct Args {
     /// (default 600); R sets it to the current eye distance.
     #[arg(long, value_name = "MM", value_parser = parse_z_ref_mm)]
     z_ref_mm: Option<f32>,
-    /// Damp the sideways / up-down slide caused by turning or nodding the head. 1 = true window
-    /// (default), 0 = only moving the head shifts the view. Overrides `[window] turn_gain`; keys
+    /// Damp the sideways / up-down slide caused by turning or nodding the head. 1 = true window,
+    /// 0 = only moving the head shifts the view (default 0.4). Overrides `[window] turn_gain`; keys
     /// , / . step it by 0.1 at run time.
     #[arg(long, value_name = "G", value_parser = parse_turn_gain)]
     turn_gain: Option<f32>,
