@@ -1,5 +1,6 @@
 //! Track a `.glassrec` clip offline and write every frame's pose as CSV (Plan 13 T2):
-//! unfiltered and filtered viewpoint and head orientation, so filter lag is visible.
+//! measured and smoothed viewpoint and head orientation, so filter lag is visible, both before the
+//! turn and distance corrections (those are what the CSV is for), and the corrected viewpoint.
 //!
 //!   cargo run --release -p glass-track --example pose_log -- captures/rec_<date>_turns.glassrec \
 //!       --out captures/p13_pose_turns.csv
@@ -16,8 +17,7 @@ use clap::Parser;
 use glass_capture::Clip;
 use glass_track::backend::OrtOptions;
 use glass_track::config::TrackConfig;
-use glass_track::filter::OneEuroParams;
-use glass_track::pipeline::{Pipeline, Sample};
+use glass_track::pipeline::{Pipeline, Quat, Vec3};
 use glass_track::warp::Nv12;
 
 #[derive(Debug, Parser)]
@@ -37,8 +37,7 @@ struct Args {
 /// Seconds the clock jumps between takes.
 const TAKE_JUMP_S: f64 = 1000.0;
 
-fn cols(s: &Sample) -> String {
-    let (v, d, h, q) = (s.viewpoint, s.viewpoint_vel, s.head_pos, s.head_quat);
+fn cols(v: Vec3, d: Vec3, h: Vec3, q: Quat) -> String {
     let n = [
         v.x, v.y, v.z, d.x, d.y, d.z, h.x, h.y, h.z, q.i, q.j, q.k, q.w,
     ];
@@ -68,15 +67,7 @@ fn main() -> Result<()> {
         rewrite_prelu: true,
     };
     let (cfg, _) = TrackConfig::load(a.config.as_deref())?;
-    let raw_cfg = TrackConfig {
-        filter: OneEuroParams {
-            min_cutoff: 1e12,
-            ..cfg.filter
-        },
-        ..cfg
-    };
-    let mut raw = Pipeline::load(&a.models, opts, &raw_cfg, w, h)?;
-    let mut filt = Pipeline::load(&a.models, opts, &cfg, w, h)?;
+    let mut pipe = Pipeline::load(&a.models, opts, &cfg, w, h)?;
     let mut out = BufWriter::new(std::fs::File::create(&a.out)?);
     let names = "vx,vy,vz,dx,dy,dz,hx,hy,hz,qx,qy,qz,qw";
     let pre = |p: &str| {
@@ -88,7 +79,7 @@ fn main() -> Result<()> {
     };
     writeln!(
         out,
-        "frame,take,cue,t_s,{},{},gaze_yaw,gaze_pitch,conf,rms_px",
+        "frame,take,cue,t_s,{},{},gaze_yaw,gaze_pitch,conf,rms_px,c_vx,c_vy,c_vz",
         pre("r_"),
         pre("f_")
     )?;
@@ -100,19 +91,24 @@ fn main() -> Result<()> {
         }
         let t = i as f64 / fps + take as f64 * TAKE_JUMP_S;
         let f = Nv12::packed(clip.frame(i), w, h).context("clip frame too small")?;
-        match (raw.process(&f, t)?, filt.process(&f, t)?) {
-            (Some(r), Some(s)) => writeln!(
-                out,
-                "{i},{take},{cue},{t:.6},{},{},{:.5},{:.5},{:.3},{:.3}",
-                cols(&r),
-                cols(&s),
-                r.gaze_yaw_pitch[0],
-                r.gaze_yaw_pitch[1],
-                r.confidence,
-                r.rms_px
-            )?,
-            _ => lost += 1,
-        }
+        let Some(s) = pipe.process(&f, t)? else {
+            lost += 1;
+            continue;
+        };
+        let (m, e, c) = (s.measured, s.smooth, s.eyes.viewpoint);
+        writeln!(
+            out,
+            "{i},{take},{cue},{t:.6},{},{},{:.5},{:.5},{:.3},{:.3},{:.6},{:.6},{:.6}",
+            cols(m.viewpoint, Vec3::zeros(), m.head_pos, m.head_quat),
+            cols(e.viewpoint, e.viewpoint_vel, s.head_pos, s.head_quat),
+            s.gaze_yaw_pitch[0],
+            s.gaze_yaw_pitch[1],
+            s.confidence,
+            s.rms_px,
+            c.x,
+            c.y,
+            c.z
+        )?;
     }
     out.flush()?;
     println!(

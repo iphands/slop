@@ -16,9 +16,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use glass_capture::convert::{nv12_len, yuyv_to_nv12};
 use glass_capture::{Capture, Exposure, Mode, apply_exposure};
-use glass_proto::{Packet, flags};
+use glass_proto::{Full, Packet, Raw, flags, raw_flags};
 use glass_track::backend::OrtBackend;
-use glass_track::pipeline::{Pipeline, Sample};
+use glass_track::pipeline::{Pipeline, Sample, Times};
+use glass_track::tuning::ViewTuning;
 use glass_track::warp::Nv12;
 use glassd::Server;
 
@@ -120,28 +121,68 @@ fn is_gone(e: &io::Error) -> bool {
 /// The tracker, and whether the camera mount was configured (→ `SCREEN_CAL`).
 pub type Tracking<'a> = (&'a mut Pipeline<OrtBackend, OrtBackend>, bool);
 
-fn f3(v: &glass_track::pipeline::Vec3) -> [f32; 3] {
+pub fn f3(v: &glass_track::pipeline::Vec3) -> [f32; 3] {
     [v.x as f32, v.y as f32, v.z as f32]
 }
 
-/// Copy a tracked sample into the packet (screen frame, f32).
-fn fill(pkt: &mut Packet, s: &Sample, screen_cal: bool) {
+/// Copy a tracked sample into the packet and the raw block's pose fields (screen frame, f32).
+fn fill(out: &mut Full, s: &Sample, screen_cal: bool) {
+    let pkt = &mut out.packet;
     pkt.flags = flags::FACE
         | if s.eyes_valid { flags::EYES } else { 0 }
         | if screen_cal { flags::SCREEN_CAL } else { 0 };
     pkt.head_pos = f3(&s.head_pos);
     let q = s.head_quat.coords; // nalgebra stores (i, j, k, w) = (x, y, z, w)
     pkt.head_quat = [q.x as f32, q.y as f32, q.z as f32, q.w as f32];
-    pkt.eye_l = f3(&s.eye_l);
-    pkt.eye_r = f3(&s.eye_r);
-    pkt.viewpoint = f3(&s.viewpoint);
-    pkt.viewpoint_vel = f3(&s.viewpoint_vel);
+    pkt.eye_l = f3(&s.eyes.eye_l);
+    pkt.eye_r = f3(&s.eyes.eye_r);
+    pkt.viewpoint = f3(&s.eyes.viewpoint);
+    pkt.viewpoint_vel = f3(&s.eyes.viewpoint_vel);
     pkt.gaze_yaw_pitch = [s.gaze_yaw_pitch[0] as f32, s.gaze_yaw_pitch[1] as f32];
     pkt.confidence = s.confidence;
+
+    let raw = &mut out.raw;
+    raw.fit_rms_px = s.rms_px as f32;
+    raw.raw_viewpoint = f3(&s.measured.viewpoint);
+    raw.raw_eye_l = f3(&s.measured.eye_l);
+    raw.raw_eye_r = f3(&s.measured.eye_r);
+    raw.raw_head_pos = f3(&s.measured.head_pos);
+    let q = s.measured.head_quat.coords;
+    raw.raw_head_quat = [q.x as f32, q.y as f32, q.z as f32, q.w as f32];
+    raw.smooth_viewpoint = f3(&s.smooth.viewpoint);
+    raw.smooth_viewpoint_vel = f3(&s.smooth.viewpoint_vel);
+    raw.smooth_eye_l = f3(&s.smooth.eye_l);
+    raw.smooth_eye_r = f3(&s.smooth.eye_r);
+}
+
+/// The raw block's settings: always filled, face or not.
+pub fn fill_settings(raw: &mut Raw, t: &ViewTuning) {
+    raw.turn_gain = t.turn_gain as f32;
+    raw.turn_pivot = f3(&t.pivot_to_eyes);
+    raw.z_gain = t.z_gain as f32;
+    raw.z_ref = t.z_ref as f32;
+}
+
+/// The raw block's stage times.
+fn fill_times(raw: &mut Raw, deliver_ns: u64, t: &Times) {
+    let ns = |v: u64| v.min(u32::MAX as u64) as u32;
+    raw.flags = if t.step.detected {
+        raw_flags::DETECTED
+    } else {
+        0
+    };
+    raw.t_deliver_ns = ns(deliver_ns);
+    raw.t_detect_ns = ns(t.step.detect_ns);
+    raw.t_warp_ns = ns(t.step.warp_ns);
+    raw.t_landmarks_ns = ns(t.step.landmarks_ns);
+    raw.t_solve_ns = ns(t.solve_ns);
+    raw.t_filter_ns = ns(t.filter_ns);
 }
 
 /// No face: clear the flags and every tracked field.
-fn clear(pkt: &mut Packet) {
+fn clear(out: &mut Full) {
+    out.raw = Raw::new_empty();
+    let pkt = &mut out.packet;
     let e = Packet::new_empty();
     pkt.flags = 0;
     pkt.head_pos = e.head_pos;
@@ -172,7 +213,7 @@ pub struct FrameLoop<'a> {
     solve: StageRing,
     filt: StageRing,
     scratch: Vec<u64>,
-    pkt: Packet,
+    out: Full,
     fps: FpsEma,
     seq: u64,
     win_start: u64,
@@ -197,7 +238,7 @@ impl<'a> FrameLoop<'a> {
             solve: StageRing::new(RING),
             filt: StageRing::new(RING),
             scratch: Vec::with_capacity(RING),
-            pkt: Packet::new_empty(),
+            out: Full::default(),
             fps: FpsEma::default(),
             seq: 0,
             win_start: now_ns(),
@@ -230,12 +271,14 @@ impl<'a> FrameLoop<'a> {
             (Some((pipe, screen_cal)), Some(frame)) => {
                 match pipe.process(frame, t_cap as f64 * 1e-9)? {
                     Some(s) => {
-                        fill(&mut self.pkt, &s, *screen_cal);
+                        fill(&mut self.out, &s, *screen_cal);
                         self.win_faces += 1;
                     }
-                    None => clear(&mut self.pkt),
+                    None => clear(&mut self.out),
                 }
                 let tm = pipe.times;
+                fill_settings(&mut self.out.raw, pipe.tuning());
+                fill_times(&mut self.out.raw, t_dq.saturating_sub(t_cap), &tm);
                 if tm.step.detected {
                     self.det.push(tm.step.detect_ns);
                 }
@@ -251,16 +294,17 @@ impl<'a> FrameLoop<'a> {
                 }
             }
             (Some(_), None) => bail!("tracking needs a frame to track"),
-            (None, _) => self.pkt.flags = 0,
+            (None, _) => self.out.packet.flags = 0,
         }
 
         self.fps.update(t_cap);
-        self.pkt.seq = self.seq;
-        self.pkt.t_capture_ns = t_cap;
-        self.pkt.cam_fps_milli = self.fps.milli();
+        let pkt = &mut self.out.packet;
+        pkt.seq = self.seq;
+        pkt.t_capture_ns = t_cap;
+        pkt.cam_fps_milli = self.fps.milli();
         let t_built = now_ns();
-        self.pkt.t_publish_ns = t_built;
-        server.publish(&self.pkt);
+        pkt.t_publish_ns = t_built;
+        server.publish(&self.out.packet);
         let t_sent = now_ns();
 
         self.dq.push(t_dq.saturating_sub(t_cap));

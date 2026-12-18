@@ -1,5 +1,6 @@
 //! The tracking keys of `glass.toml`: `[camera] hfov_deg / offset_mm / tilt_deg`,
-//! `[screen] height_mm` (for the default camera offset) and `[filter]`. Unknown sections and keys
+//! `[screen] height_mm` (for the default camera offset), `[filter]` and `[viewpoint]` (the
+//! corrections every client inherits). Unknown sections and keys
 //! are ignored — the same file carries `glass-window`'s settings, which it parses itself
 //! (`examples/window/src/config.rs`). Two small parsers of one file format; a shared config crate
 //! is left to the Calibration plan.
@@ -12,6 +13,7 @@ use serde::Deserialize;
 
 use crate::filter::OneEuroParams;
 use crate::frames::Mount;
+use crate::tuning::ViewTuning;
 
 /// Horizontal field of view used until a calibration exists (README *Configuration*).
 pub const DEFAULT_HFOV_DEG: f64 = 70.0;
@@ -26,6 +28,19 @@ struct File {
     screen: Screen,
     #[serde(default)]
     filter: Filter,
+    #[serde(default)]
+    viewpoint: Viewpoint,
+    /// Only to notice the keys that moved to `[viewpoint]` (Plan 14).
+    #[serde(default)]
+    window: toml::Table,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Viewpoint {
+    turn_gain: Option<f64>,
+    turn_pivot_mm: Option<[f64; 3]>,
+    z_gain: Option<f64>,
+    z_ref_mm: Option<f64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -60,6 +75,8 @@ pub struct TrackConfig {
     /// (glassd then uses false).
     pub mirrored: Option<bool>,
     pub filter: OneEuroParams,
+    /// `[viewpoint]`: the corrections applied to the eye for every client.
+    pub tuning: ViewTuning,
 }
 
 impl Default for TrackConfig {
@@ -70,6 +87,7 @@ impl Default for TrackConfig {
             mount_configured: false,
             mirrored: None,
             filter: OneEuroParams::default(),
+            tuning: ViewTuning::default(),
         }
     }
 }
@@ -110,6 +128,12 @@ impl TrackConfig {
     pub fn from_toml(s: &str) -> Result<Self> {
         let f: File = toml::from_str(s).context("parse glass.toml")?;
         let d = OneEuroParams::default();
+        for k in ["turn_gain", "turn_pivot_mm", "z_gain", "z_ref_mm"] {
+            if f.window.contains_key(k) {
+                tracing::warn!("[window] {k} is ignored: it moved to the [viewpoint] section");
+            }
+        }
+        let t = ViewTuning::default();
         let height = f.screen.height_mm.unwrap_or(DEFAULT_SCREEN_HEIGHT_MM);
         let mut mount = match f.camera.offset_mm {
             Some([x, y, z]) => Mount {
@@ -129,7 +153,17 @@ impl TrackConfig {
                 beta: f.filter.beta.unwrap_or(d.beta),
                 d_cutoff: f.filter.d_cutoff.unwrap_or(d.d_cutoff),
             },
+            tuning: ViewTuning {
+                turn_gain: f.viewpoint.turn_gain.unwrap_or(t.turn_gain),
+                pivot_to_eyes: f
+                    .viewpoint
+                    .turn_pivot_mm
+                    .map_or(t.pivot_to_eyes, |mm| Vector3::from(mm) / 1000.0),
+                z_gain: f.viewpoint.z_gain.unwrap_or(t.z_gain),
+                z_ref: f.viewpoint.z_ref_mm.map_or(t.z_ref, |mm| mm / 1000.0),
+            },
         };
+        c.tuning.check().context("[viewpoint]")?;
         anyhow::ensure!(
             c.hfov_deg > 1.0 && c.hfov_deg < 179.0,
             "[camera] hfov_deg {} out of range",
@@ -155,6 +189,7 @@ mod tests {
         assert_eq!(c.mirrored, None);
         assert_eq!(c.hfov_deg, DEFAULT_HFOV_DEG);
         assert_eq!(c.filter, OneEuroParams::default());
+        assert_eq!(c.tuning, ViewTuning::default());
         assert!((c.mount.offset.y - (181.4 / 2.0 + 6.0) / 1000.0).abs() < 1e-12);
     }
 
@@ -178,5 +213,33 @@ mod tests {
         assert!((c.mount.offset.y - 0.106).abs() < 1e-12);
         assert!(TrackConfig::from_toml("[filter]\nmin_cutoff = 0\n").is_err());
         assert!(TrackConfig::from_toml("[camera]\noffset_mm = [1, 2]\n").is_err());
+    }
+
+    #[test]
+    fn config_viewpoint_keys() {
+        let t = TrackConfig::from_toml(
+            "[viewpoint]\nturn_gain = 0.3\nturn_pivot_mm = [1, 80, -100]\nz_gain = 0.5\n\
+             z_ref_mm = 550\n",
+        )
+        .unwrap()
+        .tuning;
+        assert_eq!((t.turn_gain, t.z_gain, t.z_ref), (0.3, 0.5, 0.55));
+        assert!((t.pivot_to_eyes - Vector3::new(0.001, 0.080, -0.100)).norm() < 1e-12);
+        assert_eq!(
+            TrackConfig::from_toml("").unwrap().tuning,
+            ViewTuning::default()
+        );
+        for bad in [
+            "turn_gain = 1.5",
+            "z_gain = -1",
+            "z_ref_mm = 0.6",
+            "turn_pivot_mm = [0, 70, 118]",
+        ] {
+            let e = TrackConfig::from_toml(&format!("[viewpoint]\n{bad}\n")).unwrap_err();
+            assert!(format!("{e:#}").contains("[viewpoint]"), "{bad}: {e:#}");
+        }
+        // The keys' former home is ignored (with a warning), not applied and not an error.
+        let t = TrackConfig::from_toml("[window]\nturn_gain = 0.9\n").unwrap();
+        assert_eq!(t.tuning, ViewTuning::default());
     }
 }

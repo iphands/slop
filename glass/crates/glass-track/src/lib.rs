@@ -13,4 +13,5 @@ pub mod sched;
 pub mod tracker;
 #[cfg(feature = "tract")]
 pub mod tract_backend;
+pub mod tuning;
 pub mod warp;

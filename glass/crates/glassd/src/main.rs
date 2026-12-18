@@ -13,10 +13,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use glass_capture::{Exposure, Mode, Prefs, enumerate_modes, parse_mode, select_mode};
-use glass_proto::Packet;
+use glass_proto::Full;
 use glass_track::backend::OrtOptions;
 use glass_track::config::TrackConfig;
 use glass_track::pipeline::Pipeline;
+use glass_track::tuning::ViewTuning;
 use glassd::Server;
 use rustix::time::{ClockId, Timespec, clock_gettime};
 
@@ -85,6 +86,19 @@ struct Args {
     /// false).
     #[arg(long)]
     mirrored: Option<bool>,
+    /// Share of the sideways / up-down eye motion kept when the head turns or nods, 0..=1: 1 = true
+    /// window, 0 = only moving the head shifts the view (default 0.4). Overrides `[viewpoint]
+    /// turn_gain`. Like the next two, it changes the corrected data that every client gets.
+    #[arg(long, value_name = "G")]
+    turn_gain: Option<f64>,
+    /// Scale of the eye's distance change around --z-ref-mm, 0..=2: 1 = true window (the default),
+    /// less = leaning in or out zooms less. Overrides `[viewpoint] z_gain`.
+    #[arg(long, value_name = "G")]
+    z_gain: Option<f64>,
+    /// The eye distance (mm) that --z-gain leaves alone (default 600). Overrides `[viewpoint]
+    /// z_ref_mm`.
+    #[arg(long, value_name = "MM")]
+    z_ref_mm: Option<f64>,
     /// Config file (default: ./glass.toml, then $XDG_CONFIG_HOME/glass/glass.toml).
     #[arg(long)]
     config: Option<PathBuf>,
@@ -142,23 +156,24 @@ fn set_clock_floor(value: u32) {
     }
 }
 
-fn run_fake(server: &mut Server, rate: f64, stop: &AtomicBool) {
+fn run_fake(server: &mut Server, rate: f64, tuning: ViewTuning, stop: &AtomicBool) {
     let period_ns = (1e9 / rate) as u64;
     let start = now_ns();
     let mut next = start;
-    let mut pkt = Packet::new_empty();
+    let mut out = Full::default();
     let mut seq: u64 = 0;
     let (mut win_start, mut win_count) = (start, 0u64);
 
     while !stop.load(Ordering::Relaxed) {
         let now = now_ns();
-        fake::fill(&mut pkt, (now - start) as f64 * 1e-9);
+        fake::fill(&mut out, (now - start) as f64 * 1e-9, &tuning);
+        let pkt = &mut out.packet;
         pkt.seq = seq;
         // Synthetic: pretend the "frame" was captured 1 ms ago so latency fields are non-zero.
         pkt.t_capture_ns = now.saturating_sub(1_000_000);
         pkt.cam_fps_milli = (rate * 1000.0) as u32;
         pkt.t_publish_ns = now_ns();
-        server.publish(&pkt);
+        server.publish(&out.packet);
         seq += 1;
         win_count += 1;
 
@@ -204,6 +219,19 @@ fn main() -> Result<()> {
     if !(args.replay_fps.is_finite() && args.replay_fps > 0.0 && args.replay_fps <= 1000.0) {
         bail!("--replay-fps must be in (0, 1000]");
     }
+    // `--fake` reads the config too: its path goes through the same corrections.
+    let (mut cfg, cfg_from) = TrackConfig::load(args.config.as_deref())?;
+    cfg.tuning.turn_gain = args.turn_gain.unwrap_or(cfg.tuning.turn_gain);
+    cfg.tuning.z_gain = args.z_gain.unwrap_or(cfg.tuning.z_gain);
+    cfg.tuning.z_ref = args.z_ref_mm.map_or(cfg.tuning.z_ref, |mm| mm / 1000.0);
+    cfg.tuning.check()?;
+    tracing::info!(
+        config = %cfg_from.as_deref().map_or("defaults".into(), |p| p.display().to_string()),
+        turn_gain = cfg.tuning.turn_gain,
+        z_gain = cfg.tuning.z_gain,
+        z_ref_mm = cfg.tuning.z_ref * 1e3,
+        "viewpoint corrections (gain 1 = none)"
+    );
     // Load a replay clip before binding, so a bad file fails without touching the socket.
     let clip = match &args.replay {
         Some(p) => {
@@ -274,13 +302,11 @@ fn main() -> Result<()> {
     let mut pin: Option<(usize, u64)> = None;
     let tracking = match track_size {
         Some((width, height)) => {
-            let (mut cfg, from) = TrackConfig::load(args.config.as_deref())?;
             // Unmirrored unless told otherwise: the apple-isp feed is the camera's own view (Plan 04
             // T2; confirmed by the user's live A/B, 2026-12-17).
             cfg.mirrored = Some(args.mirrored.or(cfg.mirrored).unwrap_or(false));
             tracing::info!(mirrored = cfg.mirrored, "camera orientation");
             tracing::info!(
-                config = %from.as_deref().map_or("defaults".into(), |p| p.display().to_string()),
                 hfov_deg = cfg.hfov_deg,
                 mount_configured = cfg.mount_configured,
                 filter = ?cfg.filter,
@@ -341,7 +367,7 @@ fn main() -> Result<()> {
         ),
         (None, None) => {
             tracing::info!(rate_hz = args.rate, "publishing synthetic head path");
-            run_fake(&mut server, args.rate, &stop);
+            run_fake(&mut server, args.rate, cfg.tuning, &stop);
             Ok(())
         }
         (Some((dev, mode)), None) => camera::run(

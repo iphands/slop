@@ -927,6 +927,7 @@ dependencies = [
  "anyhow",
  "clap",
  "glass-capture",
+ "glass-proto",
  "libc",
  "nalgebra",
  "ort",

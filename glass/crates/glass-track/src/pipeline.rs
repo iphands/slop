@@ -1,6 +1,6 @@
 //! One frame in, one tracking sample out: landmarks (`tracker.rs`) → head pose (`pose.rs`) → eyes
-//! and gaze (`eyes.rs`) → screen frame (`frames.rs`) → One Euro (`filter.rs`). glassd's hot loop
-//! calls [`Pipeline::process`] once per frame and copies [`Sample`] into a packet.
+//! and gaze (`eyes.rs`) → screen frame (`frames.rs`) → One Euro and the viewpoint corrections
+//! (`filter.rs`, `tuning.rs`). glassd's hot loop calls [`Pipeline::process`] once per frame and copies [`Sample`] into a packet.
 
 use std::path::Path;
 use std::time::Instant;
@@ -13,11 +13,11 @@ use crate::canonical::Canonical;
 use crate::config::TrackConfig;
 use crate::detect::Detector;
 use crate::eyes::{EyeModel, gaze_yaw_pitch};
-use crate::filter::Smoother;
 use crate::frames::{Mount, mirror_point, unmirror_pose};
 use crate::landmarks::LandmarkModel;
 use crate::pose::{Intrinsics, Pose, PoseSolver};
 use crate::tracker::{StepTimes, Tracker};
+use crate::tuning::{Corrector, Eyes, Measured, ViewTuning};
 use crate::warp::Nv12;
 
 /// Model files inside the models directory (`tools/fetch_models.sh`).
@@ -27,20 +27,21 @@ pub const CANONICAL_FILE: &str = "canonical_face_model.obj";
 
 /// The vector type of [`Sample`]'s fields (re-exported so callers need no nalgebra dependency).
 pub type Vec3 = Vector3<f64>;
+/// The orientation type of [`Sample`]'s fields.
+pub type Quat = UnitQuaternion<f64>;
 
 /// A tracked frame, screen frame (m, rad).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sample {
-    /// Smoothed eye midpoint.
-    pub viewpoint: Vector3<f64>,
-    /// Filtered d(viewpoint)/dt (m/s).
-    pub viewpoint_vel: Vector3<f64>,
+    /// Smoothed and corrected ([`ViewTuning`]): what a client renders from.
+    pub eyes: Eyes,
+    /// Smoothed, not corrected.
+    pub smooth: Eyes,
+    /// This frame's measurement, neither smoothed nor corrected.
+    pub measured: Measured,
+    /// Smoothed.
     pub head_pos: Vector3<f64>,
     pub head_quat: UnitQuaternion<f64>,
-    /// The user's left / right eye: raw placement shifted by the viewpoint's smoothing, so their
-    /// midpoint is `viewpoint`.
-    pub eye_l: Vector3<f64>,
-    pub eye_r: Vector3<f64>,
     /// Low accuracy; see [`gaze_yaw_pitch`].
     pub gaze_yaw_pitch: [f64; 2],
     /// Landmark presence score, 0..=1.
@@ -65,7 +66,7 @@ pub struct Pipeline<D: Backend, L: Backend> {
     pub tracker: Tracker<D, L>,
     solver: PoseSolver,
     eyes: EyeModel,
-    smoother: Smoother,
+    corrector: Corrector,
     mount: Mount,
     /// The camera delivers mirrored frames (`[camera] mirrored`).
     mirrored: bool,
@@ -118,12 +119,21 @@ impl<D: Backend, L: Backend> Pipeline<D, L> {
             tracker,
             solver: PoseSolver::new(canonical, intr),
             eyes: EyeModel::new(canonical),
-            smoother: Smoother::new(cfg.filter),
+            corrector: Corrector::new(cfg.tuning, cfg.filter),
             mount: cfg.mount,
             mirrored: cfg.mirrored.unwrap_or(false),
             prev: None,
             times: Times::default(),
         }
+    }
+
+    /// The correction settings; a change takes effect on the next frame.
+    pub fn tuning_mut(&mut self) -> &mut ViewTuning {
+        &mut self.corrector.tuning
+    }
+
+    pub fn tuning(&self) -> &ViewTuning {
+        &self.corrector.tuning
     }
 
     /// Track one frame captured at `t_s` (seconds, any monotonic origin). `None` = no face.
@@ -167,22 +177,24 @@ impl<D: Backend, L: Backend> Pipeline<D, L> {
             m.point_to_screen(&eyes.right),
             m.point_to_screen(&eyes.left),
         );
-        let raw_vp = (eye_r + eye_l) / 2.0;
-        let head_pos = m.point_to_screen(&pose.t);
-        let head_quat = m.head_to_screen(&pose.r);
+        let measured = Measured {
+            viewpoint: (eye_r + eye_l) / 2.0,
+            eye_l,
+            eye_r,
+            head_pos: m.point_to_screen(&pose.t),
+            head_quat: m.head_to_screen(&pose.r),
+        };
         let t1 = Instant::now();
         self.times.solve_ns = (t1 - t0).as_nanos() as u64;
 
-        let s = self.smoother.update(t_s, raw_vp, head_pos, head_quat);
-        let shift = s.viewpoint - raw_vp;
+        let c = self.corrector.update(t_s, &measured);
         self.times.filter_ns = t1.elapsed().as_nanos() as u64;
         Ok(Some(Sample {
-            viewpoint: s.viewpoint,
-            viewpoint_vel: s.viewpoint_vel,
-            head_pos: s.head_pos,
-            head_quat: s.head_quat,
-            eye_l: eye_l + shift,
-            eye_r: eye_r + shift,
+            eyes: c.eyes,
+            smooth: c.smooth,
+            measured,
+            head_pos: c.head_pos,
+            head_quat: c.head_quat,
             gaze_yaw_pitch: gaze,
             confidence,
             eyes_valid,
@@ -192,6 +204,6 @@ impl<D: Backend, L: Backend> Pipeline<D, L> {
 
     fn lost(&mut self) {
         self.prev = None;
-        self.smoother.reset();
+        self.corrector.reset();
     }
 }

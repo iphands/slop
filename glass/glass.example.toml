@@ -28,20 +28,22 @@ hfov_deg = 70.0
 # (or try `glassd --mirrored true`).
 # mirrored = false
 
-# glass-window's view tuning (glassd ignores this section).
-[window]
-# Damp the eye's distance before rendering: z' = z_ref + z_gain * (z - z_ref). 1.0 is the true
-# window: leaning in zooms the background out on the panel exactly as a real window would, which on
-# a flat, non-stereo screen reads as the picture shrinking. 0.3-0.5 calms that; 0 pins the distance.
-# Side-to-side parallax is unchanged. Keys [ / ] step it live; R sets z_ref to where you sit now.
-z_gain = 1.0
-z_ref_mm = 600
+# Corrections glassd applies to the eye before sending it, so every client gets them. (A client can
+# also ask for the uncorrected data.) Gains of 1.0 are the true window. Any client can change the
+# gains while glassd runs, e.g. `glass-cat --set turn-gain=0.4`; this file sets where they start.
+[viewpoint]
 # Turning your head swings your eyes around your neck (30 degrees moves them ~5 cm sideways), and a
 # true window shows that as a sideways slide. 1.0 is the true window; 0 ignores turns and nods, so
-# only moving your head shifts the view. 0.4 felt best when tried live. Keys , / . step it live.
+# only moving your head shifts the view. 0.4 felt best when tried live.
 turn_gain = 0.4
 # From the neck's pivot to the midpoint of the eyes, mm: [right, up, back]. Measured on one person.
 turn_pivot_mm = [0.0, 70.0, -118.0]
+# Damp the eye's distance: z' = z_ref + z_gain * (z - z_ref). With 1.0, leaning in zooms the
+# background out on the panel exactly as a real window would, which on a flat, non-stereo screen
+# reads as the picture shrinking. 0.3-0.5 calms that; 0 pins the distance. Side-to-side parallax is
+# unchanged.
+z_gain = 1.0
+z_ref_mm = 600
 
 # One Euro smoothing of the viewpoint and head pose (metres, seconds). Defaults shown.
 [filter]
