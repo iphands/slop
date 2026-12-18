@@ -3,6 +3,7 @@
 > **Status**: in-progress
 > **Created**: 2026-12-17
 > **Revised**: 2026-12-17 — console moves to the lower-LEFT corner (user request after T3); the Context keeps the original request.
+> **Revised**: 2026-12-17 — add T4: an always-on one-line stats HUD in the upper-LEFT corner (user request: window FPS, latency, time spent reading/decoding).
 > **Depends on**: Plan 03, Plan 07
 > **Goal**: A small text console in the lower-left corner of glass-window that echoes the state each key changes (e.g. `[`/`]` → z gain) and, on `H`, lists every key.
 > **Agent**: implementation agent
@@ -118,6 +119,38 @@ match); `--show-keys` capture LOOKED at; the project gate.
 
 **Commit**: `[glass][P10][T3][window] post key state to the console; H shows the keys`
 
+### T4: Stats HUD line (upper-left, always on)
+
+User request (2026-12-17): "Can we draw FPS and performance stats in the upper left corner ... kinda
+like console but one line always open" / "I want FPS of glass-window, latency, time to decode things
+etc".
+
+**File**: `examples/window/src/hud.rs` (new, lib), `examples/window/src/input.rs`,
+`examples/window/src/main.rs`, `examples/window/src/console.rs` (`S` in `KEYS`), `README.md`,
+`context/plans/RULES.md` (gate step 7).
+
+**What to do**: `hud::Window` accumulates per-frame samples and, every 250 ms, formats one line
+into a reused `String` (mean over the window; no per-frame allocation). Fields:
+- glass-window: **fps** (frames / window), **frame** mean/max present→present ms, **acq** (surface
+  acquire wait, ms — vsync shows up here), **draw** (acquire → present returned, ms).
+- glassd (only with packets): **cam** fps (`cam_fps_milli`), **cap>pub** (`t_publish − t_capture`:
+  glassd's whole pipeline incl. the USB/driver delay), **pub>rd** (window read time − `t_publish`:
+  how long a packet waits in the socket), **rd** (µs spent in `Subscriber::latest`: recv + decode),
+  **age** (render time − `t_capture` of the pose used).
+- source + view label.
+`hud::layout(text, win, out)` appends a panel + glyphs at the top-left, at the largest integer scale
+≤ `console::scale_for` whose line fits the window width. Drawn by the existing overlay pass with
+the console's quads. `S` toggles it (posts `stats: on/off`); `--no-stats` starts it off.
+glassd's per-stage times (convert, warp, landmarks) are NOT in the packet; showing them needs a
+protocol change (`RULES.md` plan gate) — out of scope, a Follow-up.
+
+**Verify**: `cargo test -p glass-window hud` (window means, max, reset; line contents with/without
+glassd; layout top-left inside the window, fits width by shrinking scale); captures with glassd
+running and without (`--view real`, `--view pip`): LOOK — one line top-left, readable, numbers
+plausible vs `glass-cat --stats`; PiP inset (top-right) not covered; project gate.
+
+**Commit**: `[glass][P10][T4][window] add an always-on stats HUD line (upper-left)`
+
 ## Critical Files
 
 | File | Change | Priority |
@@ -127,6 +160,7 @@ match); `--show-keys` capture LOOKED at; the project gate.
 | `examples/window/src/main.rs` | wiring, keys, flag | P0 |
 | `README.md`, `context/plans/RULES.md` | docs, gate step 7 | P1 |
 | `../context/high_level.md` | `font8x8` vs glyphon row | P2 |
+| `examples/window/src/hud.rs`, `input.rs` | T4: stats accumulator, line layout, packet timings | P0 |
 
 ## Open Questions / Risks
 
@@ -144,4 +178,5 @@ match); `--show-keys` capture LOOKED at; the project gate.
 - [ ] T2: a `--show-keys` capture shows the key list lower-left on a dark panel; a capture with no
       recent keys shows no console; the rest of each layout is unchanged.
 - [ ] T3: every handled key is in `KEYS` (test); README lists `H` and the console.
+- [ ] T4: a capture with glassd running shows one stats line top-left with window fps, frame/acq/draw ms, cam fps, cap>pub, pub>rd, rd and age; without glassd only the window part + `mouse`.
 - [ ] Findings harvested (Rule D); plan + tracker moved to `completed/` and SERIES updated (Rule C).
