@@ -5,6 +5,9 @@
 //!   matching frequency while it is runnable, instead of starting each 30 fps frame at the idle
 //!   clock. Unprivileged, inherited by threads and children created afterwards.
 //! - [`perf_cpus`]: the CPUs with the highest capacity (the P-cores on a big.LITTLE part).
+//! - [`pin_plan`], [`ort_affinity`], [`pin_current_thread`]: one P-core per landmark-run thread
+//!   (Plan 05 T12). ORT runs each parallel op over the calling thread plus its pool workers; when
+//!   the kernel wakes two of them on the same core, that op takes ~2.2× as long (Plan 05 T4).
 
 use std::io;
 use std::path::Path;
@@ -40,6 +43,40 @@ pub fn uclamp_min() -> io::Result<(u32, u32)> {
 /// ascending order. Empty when sysfs has neither, or every CPU is the same (no point pinning).
 pub fn perf_cpus() -> Vec<usize> {
     perf_cpus_in(Path::new("/sys/devices/system/cpu"))
+}
+
+/// One CPU per run thread: the calling (main) thread gets `perf[0]`, the `threads − 1` pool
+/// workers get the next ones, as a bitmask for [`crate::backend::OrtOptions::worker_cpus`].
+/// `None` when there are fewer perf CPUs than threads (or none: a symmetric machine), or a CPU
+/// does not fit the 64-bit mask.
+pub fn pin_plan(perf: &[usize], threads: usize) -> Option<(usize, u64)> {
+    if threads == 0 || perf.len() < threads || perf[..threads].iter().any(|&c| c >= 64) {
+        return None;
+    }
+    let mask = perf[1..threads].iter().fold(0u64, |m, &c| m | 1 << c);
+    Some((perf[0], mask))
+}
+
+/// ORT's `session.intra_op_thread_affinities` value for a worker mask: one `;`-separated entry per
+/// worker, ascending CPU order. ORT numbers logical processors from `base` (its config-key docs
+/// count from 1; Plan 05 T12 checks the result in `/proc/<pid>/task/*/status`).
+pub fn ort_affinity(mask: u64, base: usize) -> String {
+    mask_cpus(mask)
+        .into_iter()
+        .map(|c| (c + base).to_string())
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// The CPUs set in a [`pin_plan`] mask, ascending.
+pub fn mask_cpus(mask: u64) -> Vec<usize> {
+    (0..64).filter(|c| mask >> c & 1 == 1).collect()
+}
+
+/// Restricts the **calling thread** to `cpu`. Threads it spawns afterwards inherit that, so call
+/// it after the pools and helper threads exist.
+pub fn pin_current_thread(cpu: usize) -> io::Result<()> {
+    imp::pin_current_thread(cpu)
 }
 
 fn perf_cpus_in(root: &Path) -> Vec<usize> {
@@ -138,6 +175,26 @@ mod imp {
             Err(io::Error::last_os_error())
         }
     }
+
+    pub(super) fn pin_current_thread(cpu: usize) -> io::Result<()> {
+        // SAFETY: `cpu_set_t` is plain bits; all-zero is the empty set.
+        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        if cpu >= 8 * size_of::<libc::cpu_set_t>() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("cpu {cpu} out of range"),
+            ));
+        }
+        // SAFETY: `cpu` is inside the set (checked above), so the bit write stays in bounds.
+        unsafe { libc::CPU_SET(cpu, &mut set) };
+        // SAFETY: pid 0 is the calling thread; `set` is a valid `cpu_set_t` of the size passed.
+        let r = unsafe { libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &raw const set) };
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -148,6 +205,13 @@ mod imp {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "uclamp is Linux-only",
+        ))
+    }
+
+    pub(super) fn pin_current_thread(_cpu: usize) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "thread pinning is Linux-only here",
         ))
     }
 }
@@ -216,6 +280,41 @@ mod tests {
                     effective uclamp.max                         :                 1024\n";
         assert_eq!(parse_uclamp_min(text), Some((768, 512)));
         assert_eq!(parse_uclamp_min("se.vruntime : 1\n"), None);
+    }
+
+    #[test]
+    fn sched_pin_plan_and_ort_affinity() {
+        // M2: P-cores 4–7, 4 threads → main on 4, workers on 5, 6, 7.
+        let (main, mask) = pin_plan(&[4, 5, 6, 7], 4).unwrap();
+        assert_eq!((main, mask), (4, 0b1110_0000));
+        assert_eq!(ort_affinity(mask, 1), "6;7;8");
+        assert_eq!(ort_affinity(mask, 0), "5;6;7");
+        assert_eq!(mask_cpus(mask), vec![5, 6, 7]);
+        assert_eq!(pin_plan(&[4, 5, 6, 7], 3), Some((4, 0b0110_0000)));
+        assert_eq!(pin_plan(&[4, 5, 6, 7], 1), Some((4, 0))); // no workers
+        assert_eq!(ort_affinity(0, 1), "");
+        assert_eq!(pin_plan(&[4, 5, 6, 7], 5), None); // more threads than P-cores
+        assert_eq!(pin_plan(&[], 4), None); // symmetric machine
+        assert_eq!(pin_plan(&[4, 5, 6, 7], 0), None);
+        assert_eq!(pin_plan(&[62, 63, 64], 3), None); // does not fit the mask
+    }
+
+    /// Runs on a fresh thread so the pin does not leak into other tests.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sched_pin_current_thread() {
+        std::thread::spawn(|| {
+            pin_current_thread(0).expect("unprivileged sched_setaffinity");
+            let s = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+            let l = s
+                .lines()
+                .find(|l| l.starts_with("Cpus_allowed_list:"))
+                .unwrap();
+            assert_eq!(l.split_whitespace().nth(1), Some("0"));
+            assert!(pin_current_thread(1 << 20).is_err());
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

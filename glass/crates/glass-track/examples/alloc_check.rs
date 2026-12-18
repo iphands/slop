@@ -58,6 +58,7 @@ fn main() -> Result<()> {
     let opts = OrtOptions {
         intra_threads: a.threads,
         spinning: true,
+        worker_cpus: 0,
     };
     let mut p = Pipeline::load(&a.models, opts, &TrackConfig::default(), 640, 480)?;
     let data = std::fs::read(&a.input).with_context(|| format!("read {}", a.input.display()))?;

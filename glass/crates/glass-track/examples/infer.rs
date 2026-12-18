@@ -42,6 +42,7 @@ fn main() -> Result<()> {
     let opts = OrtOptions {
         intra_threads: args.threads,
         spinning: !args.no_spin,
+        worker_cpus: 0,
     };
     println!(
         "threads {} spinning {} runs {}",

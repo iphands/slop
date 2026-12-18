@@ -8,6 +8,8 @@
 //! `--clip <file.glassrec>` (Plan 05 T11) times the model over every frame of a recorded clip
 //! instead: an untimed tracking pre-pass finds the ROI each frame's landmark run uses, then the
 //! timed loop warps each frame with its ROI (outside the timing) and times `run()` only.
+//!
+//! `--pin-threads` (Plan 05 T12) puts the main thread and each ORT pool worker on its own P-core.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -49,6 +51,10 @@ struct Args {
     /// inherit it (Plan 05). Unset = leave the scheduler alone.
     #[arg(long)]
     uclamp_min: Option<u32>,
+    /// One P-core per run thread: the main thread on the first, each ORT pool worker on the next
+    /// (Plan 05 T12). Fails when there are fewer P-cores than `--threads`.
+    #[arg(long)]
+    pin_threads: bool,
 }
 
 fn main() -> Result<()> {
@@ -62,15 +68,27 @@ fn main() -> Result<()> {
         let (req, eff) = glass_track::sched::uclamp_min()?;
         println!("uclamp.min {req} (effective {eff})");
     }
+    let plan = if a.pin_threads {
+        let perf = glass_track::sched::perf_cpus();
+        Some(
+            glass_track::sched::pin_plan(&perf, a.threads).with_context(|| {
+                format!("--pin-threads: {} threads, P-cores {perf:?}", a.threads)
+            })?,
+        )
+    } else {
+        None
+    };
     let opts = OrtOptions {
         intra_threads: a.threads,
         spinning: true,
+        worker_cpus: plan.map_or(0, |(_, mask)| mask),
     };
     if let Some(clip) = &a.clip {
-        return clip_mode(&a, clip, opts);
+        return clip_mode(&a, clip, opts, plan);
     }
     let input = a.input.as_ref().expect("clap: input or --clip");
     let mut m = OrtBackend::load(&a.models.join(LANDMARKS_FILE), opts)?;
+    pin_main(plan)?;
     let data = std::fs::read(input).with_context(|| format!("read {}", input.display()))?;
     let f = Nv12::packed(&data, 640, 480).context("file too small for 640x480")?;
 
@@ -139,6 +157,20 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// Pin the calling thread per `plan` (after the session exists, so its workers keep their own
+/// pins and do not inherit this one).
+fn pin_main(plan: Option<(usize, u64)>) -> Result<()> {
+    if let Some((main, mask)) = plan {
+        glass_track::sched::pin_current_thread(main).context("sched_setaffinity")?;
+        let workers: Vec<String> = glass_track::sched::mask_cpus(mask)
+            .into_iter()
+            .map(|c| format!("cpu{c}"))
+            .collect();
+        println!("pinned main=cpu{main} workers={}", workers.join(","));
+    }
+    Ok(())
+}
+
 /// One `run()`, in µs.
 fn timed_run(m: &mut OrtBackend) -> Result<f64> {
     let t = Instant::now();
@@ -154,7 +186,7 @@ fn pct(us: &[f64], p: usize) -> f64 {
 /// Runs slower than this are counted: the 2.2× slow mode sits at ~12.4 ms (Plan 05 T4).
 const SLOW_US: f64 = 9000.0;
 
-fn clip_mode(a: &Args, path: &Path, opts: OrtOptions) -> Result<()> {
+fn clip_mode(a: &Args, path: &Path, opts: OrtOptions, plan: Option<(usize, u64)>) -> Result<()> {
     let clip = Clip::load(path, None).with_context(|| format!("load {}", path.display()))?;
     let (w, h) = (clip.header.width as usize, clip.header.height as usize);
     let frame = |i: u64| Nv12::packed(clip.frame(i), w, h).context("clip frame size");
@@ -185,6 +217,7 @@ fn clip_mode(a: &Args, path: &Path, opts: OrtOptions) -> Result<()> {
     anyhow::ensure!(!rois.is_empty(), "no face tracked in {}", path.display());
 
     let mut m = OrtBackend::load(&a.models.join(LANDMARKS_FILE), opts)?;
+    pin_main(plan)?;
     let prepare = |m: &mut OrtBackend, k: usize| -> Result<()> {
         let (i, roi) = rois[k % rois.len()];
         warp_nv12(&frame(i)?, &roi, LM_N, Norm::UNIT, m.input_mut());

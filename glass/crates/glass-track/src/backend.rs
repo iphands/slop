@@ -39,13 +39,21 @@ pub struct OrtOptions {
     pub intra_threads: usize,
     /// Busy-wait intra-op workers between ops (lower latency, burns CPU). ORT's default is on.
     pub spinning: bool,
+    /// Pin the `intra_threads − 1` pool workers, one CPU each in ascending order: bit `i` = CPU
+    /// `i`. 0 = leave placement to the kernel. Build it with [`crate::sched::pin_plan`].
+    pub worker_cpus: u64,
 }
+
+/// ORT counts logical processors in `session.intra_op_thread_affinities` from this number
+/// (checked on Linux in Plan 05 T12 against each worker's `Cpus_allowed_list`).
+pub const ORT_CPU_BASE: usize = 1;
 
 impl Default for OrtOptions {
     fn default() -> Self {
         Self {
             intra_threads: 1,
             spinning: true,
+            worker_cpus: 0,
         }
     }
 }
@@ -115,7 +123,7 @@ impl OrtBackend {
     pub fn load(path: &Path, opts: OrtOptions) -> Result<Self> {
         ensure!(opts.intra_threads >= 1, "intra_threads must be at least 1");
         let env = environment()?;
-        let session = Session::builder(&env)?
+        let base = Session::builder(&env)?
             .with_optimization_level(GraphOptimizationLevel::All)
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .with_intra_threads(opts.intra_threads)
@@ -123,7 +131,23 @@ impl OrtBackend {
             .with_inter_threads(1)
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .with_intra_op_spinning(opts.spinning)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut builder = if opts.worker_cpus == 0 {
+            base
+        } else {
+            ensure!(
+                opts.worker_cpus.count_ones() as usize == opts.intra_threads - 1,
+                "worker_cpus needs one CPU per pool worker ({} threads → {} workers)",
+                opts.intra_threads,
+                opts.intra_threads - 1
+            );
+            base.with_config_entry(
+                "session.intra_op_thread_affinities",
+                crate::sched::ort_affinity(opts.worker_cpus, ORT_CPU_BASE),
+            )
             .map_err(|e| anyhow::anyhow!("{e}"))?
+        };
+        let session = builder
             .commit_from_file(path)
             .with_context(|| format!("loading model {}", path.display()))?;
 

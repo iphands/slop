@@ -70,6 +70,12 @@ struct Args {
     /// and --no-track.
     #[arg(long, default_value_t = 1024, value_parser = clap::value_parser!(u32).range(0..=1024))]
     uclamp_min: u32,
+    /// One P-core per landmark-run thread: this (hot) thread on the first P-core, each ORT pool
+    /// worker on the next (Plan 05 T12: when two share a core, the model runs ~2.2× slower for
+    /// seconds at a time). true | false. Skipped with a warning when there are fewer P-cores than
+    /// --threads. Ignored with --fake and --no-track.
+    #[arg(long, default_value_t = false, action = clap::ArgAction::Set, conflicts_with = "cpu")]
+    pin_threads: bool,
     /// The camera delivers mirrored frames: true | false (overrides `[camera] mirrored`; default
     /// false).
     #[arg(long)]
@@ -105,6 +111,20 @@ fn sleep_until(t_ns: u64) {
 
 /// Sets `uclamp.min` on the calling thread and logs what the kernel reports back (a cgroup clamp
 /// can lower the effective value). Failure is logged, not fatal: tracking still works, slower.
+/// `(main CPU, worker mask)` for `--pin-threads`, or `None` (warned) when it cannot apply.
+fn pin_plan(threads: usize) -> Option<(usize, u64)> {
+    let perf = glass_track::sched::perf_cpus();
+    let plan = glass_track::sched::pin_plan(&perf, threads);
+    if plan.is_none() {
+        tracing::warn!(
+            threads,
+            ?perf,
+            "--pin-threads: not enough P-cores; not pinning"
+        );
+    }
+    plan
+}
+
 fn set_clock_floor(value: u32) {
     match glass_track::sched::set_uclamp_min(value).and_then(|()| glass_track::sched::uclamp_min())
     {
@@ -234,6 +254,8 @@ fn main() -> Result<()> {
         (_, Some(c)) => Some((c.header.width as usize, c.header.height as usize)),
         _ => None,
     };
+    // `--pin-threads` layout, decided before the sessions load (their workers get pinned there).
+    let mut pin: Option<(usize, u64)> = None;
     let tracking = match track_size {
         Some((width, height)) => {
             let (mut cfg, from) = TrackConfig::load(args.config.as_deref())?;
@@ -250,9 +272,14 @@ fn main() -> Result<()> {
             );
             // Before the sessions load: ORT's intra-op pool threads inherit this thread's clamp.
             set_clock_floor(args.uclamp_min);
+            pin = args
+                .pin_threads
+                .then(|| pin_plan(args.threads.max(1)))
+                .flatten();
             let opts = OrtOptions {
                 intra_threads: args.threads.max(1),
                 spinning: true,
+                worker_cpus: pin.map_or(0, |(_, mask)| mask),
             };
             let p = Pipeline::load(&args.models, opts, &cfg, width, height)?;
             tracing::info!(models = %args.models.display(), threads = opts.intra_threads, "tracking models loaded");
@@ -274,6 +301,13 @@ fn main() -> Result<()> {
         match rustix::thread::sched_setaffinity(None, &set) {
             Ok(()) => tracing::info!(cpu, "hot thread pinned"),
             Err(e) => tracing::warn!(cpu, "could not pin hot thread: {e}"),
+        }
+    }
+    if let Some((main, mask)) = pin {
+        let workers = glass_track::sched::mask_cpus(mask);
+        match glass_track::sched::pin_current_thread(main) {
+            Ok(()) => tracing::info!(main, ?workers, "threads pinned, one P-core each"),
+            Err(e) => tracing::warn!(main, ?workers, "could not pin the hot thread: {e}"),
         }
     }
     let mut tracking = tracking;

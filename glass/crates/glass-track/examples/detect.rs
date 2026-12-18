@@ -104,6 +104,7 @@ fn main() -> Result<()> {
         OrtOptions {
             intra_threads: a.threads,
             spinning: true,
+            worker_cpus: 0,
         },
     )?;
     let mut det = Detector::new(backend)?;

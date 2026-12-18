@@ -95,6 +95,7 @@ fn main() -> Result<()> {
     let opts = OrtOptions {
         intra_threads: a.threads,
         spinning: true,
+        worker_cpus: 0,
     };
     let det = Detector::new(OrtBackend::load(
         &a.models.join("face_detector.onnx"),
