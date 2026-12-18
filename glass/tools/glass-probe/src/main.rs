@@ -6,6 +6,8 @@
 //! (Plan 08). It exits 0 only if the clip is continuous (no seq gaps, nothing drained), whatever
 //! the G1 verdict.
 
+mod guided;
+
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -54,11 +56,15 @@ struct Args {
     /// Record every streamed frame (after a 2 s warm-up) to a `.glassrec` clip (NV12 only).
     #[arg(long)]
     record: Option<PathBuf>,
-    /// Cues printed while recording: `still` (sit still), `moves` (a timed head-move sequence) or
-    /// `turns` (head turns, nods and eye-only glances with the body still; needs ~45 s). `moves` and
-    /// `turns` are also written to `<record>.cues` as `frame_index cue` lines.
+    /// Cues while recording: `still` (sit still), `moves` (a timed head-move sequence) or `turns`
+    /// (head turns, nods and glances: each action is read aloud, waits for Enter and ends with a
+    /// beep; `--frames` is ignored). `moves` and `turns` are also written to `<record>.cues` as
+    /// `frame_index cue` lines.
     #[arg(long, requires = "record", value_parser = ["still", "moves", "turns"])]
     prompts: Option<String>,
+    /// Print what `--prompts turns` says, as `name<TAB>text`, for `tools/make_voice.py`; then exit.
+    #[arg(long)]
+    list_phrases: bool,
     /// Write one CSV line per frame — `seq,t_ts_ns,t_dq_ns,luma_mean,bytes` (`CLOCK_MONOTONIC` ns;
     /// luma empty for MJPEG) — for the glass-to-glass flash test (`tools/g2g.py`, Plan 12).
     #[arg(long)]
@@ -102,57 +108,15 @@ const MOVES: [(u32, &str, &str); 12] = [
     (55, "far", "lean back, away from the screen"),
 ];
 
-/// The `--prompts turns` sequence (Plan 13): rotation without translation. Same shape as [`MOVES`].
-/// Each cue rings the terminal bell, because the person may be looking away from the screen.
-const TURNS: [(u32, &str, &str); 14] = [
-    (
-        0,
-        "centre",
-        "face the screen, ~60 cm; keep your BODY still from now on",
-    ),
-    (4, "turn-left", "turn your HEAD ~30 deg to YOUR left, hold"),
-    (7, "centre", "face the screen"),
-    (
-        10,
-        "turn-right",
-        "turn your HEAD ~30 deg to YOUR right, hold",
-    ),
-    (13, "centre", "face the screen"),
-    (16, "nod-up", "tip your head back ~20 deg, hold"),
-    (19, "centre", "face the screen"),
-    (22, "nod-down", "chin down ~20 deg, hold"),
-    (25, "centre", "face the screen"),
-    (
-        28,
-        "eyes-left",
-        "head still, only your EYES to YOUR left, hold",
-    ),
-    (
-        31,
-        "eyes-right",
-        "head still, only your EYES to YOUR right, hold",
-    ),
-    (34, "centre", "look at the screen"),
-    (
-        37,
-        "shake",
-        "keep turning your head left-right-left, about 1 turn/s",
-    ),
-    (42, "centre", "face the screen until it stops"),
-];
-
 /// Cues for a clip of `frames` frames at `fps`: (frame index, cue, message).
 fn cues(kind: &str, fps: f64, frames: u32) -> Vec<(u32, &'static str, String)> {
     let at = |s: u32| (s as f64 * fps).round() as u32;
-    let timed = |seq: &[(u32, &'static str, &str)]| {
-        seq.iter()
+    match kind {
+        "moves" => MOVES
+            .iter()
             .map(|&(s, cue, msg)| (at(s), cue, msg.to_string()))
             .filter(|&(i, ..)| i < frames)
-            .collect()
-    };
-    match kind {
-        "moves" => timed(&MOVES),
-        "turns" => timed(&TURNS),
+            .collect(),
         _ => (0..)
             .map(|k| k * 15)
             .map(|s| {
@@ -372,6 +336,12 @@ fn run(args: Args) -> Result<bool> {
         list()?;
         return Ok(true);
     }
+    if args.list_phrases {
+        for (name, text) in guided::phrases(&guided::TURNS) {
+            println!("{name}\t{text}");
+        }
+        return Ok(true);
+    }
     let path = match args.device.clone() {
         Some(p) => p,
         None => {
@@ -412,6 +382,11 @@ fn run(args: Args) -> Result<bool> {
             (neg.mode.period_ns() / 1000) as u32
         )?
     );
+
+    if let (Some(p), Some("turns")) = (&args.record, args.prompts.as_deref()) {
+        guided::record(&mut cap, &neg.mode, p, RECORD_WARMUP, &guided::TURNS)?;
+        return Ok(true);
+    }
 
     let mut samples = Vec::with_capacity(args.frames as usize);
     let mut luma = Vec::with_capacity((neg.mode.width * neg.mode.height) as usize);
@@ -495,15 +470,7 @@ fn run(args: Args) -> Result<bool> {
         }
         if let Some(w) = rec.as_mut() {
             if let Some((_, cue, msg)) = cue_list.iter().find(|(at, ..)| *at == i) {
-                let bell = if args.prompts.as_deref() == Some("turns") {
-                    "\x07"
-                } else {
-                    ""
-                };
-                eprintln!(
-                    "{bell}>>> [{:5.1} s] {cue:>6}: {msg}",
-                    i as f64 / neg.mode.fps()
-                );
+                eprintln!(">>> [{:5.1} s] {cue:>6}: {msg}", i as f64 / neg.mode.fps());
             }
             let uv = f.uv.context("NV12 frame without a chroma plane")?;
             pack_nv12(
@@ -594,7 +561,7 @@ fn run(args: Args) -> Result<bool> {
             h.height,
             h.file_len()
         );
-        if matches!(args.prompts.as_deref(), Some("moves" | "turns")) {
+        if args.prompts.as_deref() == Some("moves") {
             let cp = PathBuf::from(format!("{}.cues", p.display()));
             let text: String = cue_list
                 .iter()
@@ -724,10 +691,6 @@ mod tests {
             2,
             "cues past the clip end are dropped"
         );
-        let t = cues("turns", 30.0, 1350);
-        assert_eq!(t.len(), 14);
-        assert_eq!((t[1].0, t[1].1), (120, "turn-left"));
-        assert_eq!((t[13].0, t[13].1), (1260, "centre"));
         let s = cues("still", 30.0, 2700);
         assert_eq!(
             s.iter().map(|c| c.0).collect::<Vec<_>>(),

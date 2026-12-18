@@ -2,6 +2,7 @@
 
 > **Status**: in-progress
 > **Created**: 2026-12-18
+> **Revised**: 2026-12-18 — T1's timed, printed prompts were unusable (the user looks away from them); now spoken, Enter-paced, beep at the end. The clip has time jumps between takes, so T2 resets per take.
 > **Depends on**: Plan 03, Plan 04, Plan 08
 > **Goal**: `glass-window` can damp or ignore the eye motion caused by turning/nodding the head, while real head translation keeps its full parallax.
 > **Agent**: implementation agent
@@ -97,17 +98,17 @@ Rejected:
 
 ### T1: Record head turns
 
-**File**: `tools/glass-probe/src/main.rs`, `README.md`
+**File**: `tools/glass-probe/src/guided.rs`, `main.rs`, `README.md`
 
-**What to do**: Add `--prompts turns`: 14 cues over 45 s (centre, turn-left, turn-right, nod-up, nod-down, eyes-left, eyes-right, shake, with centre between), terminal bell on each cue, `.cues` file as for `moves`. Then **the user** records one clip, body still.
+**What to do**: Add `--prompts turns`: 10 actions (centre, turn-left, turn-right, nod-up, nod-down, eyes-left, eyes-right, centre, shake, centre). Each is read aloud and waits for Enter; then 1.5 s to move, a 3 s hold (shake 5 s), a beep, 1.5 s to come back. Frames while waiting are dropped; a take that lost a frame is repeated. `.cues` has three lines per take: `move`, the action, `return`. Then **the user** records one clip, body still.
 
 **Verify**:
 ```bash
-cargo test -p glass-probe record_cues
-target/release/glass-probe --record captures/rec_<date>_turns_45s.glassrec --frames 1350 --prompts turns   # the user runs this
+cargo test -p glass-probe guided
+target/release/glass-probe --record captures/rec_<date>_turns.glassrec --prompts turns   # the user runs this
 # + project gate steps 1–4
 ```
-Expected: the cues appear on time; exit 0 (0 seq gaps, 0 drained); `.cues` has 14 lines. Record size and sha256 in Evidence.
+Expected: nothing advances without Enter; one beep per action; exit 0; `.cues` has 30 lines. Record size and sha256 in Evidence.
 
 **Commit**: `[glass][P13][T1][probe] add the turns prompt sequence` (code), then the recording's Evidence row.
 
@@ -115,16 +116,16 @@ Expected: the cues appear on time; exit 0 (0 seq gaps, 0 drained); `.cues` has 1
 
 **File**: `crates/glass-track/examples/pose_log.rs` (new), `tools/turn_fit.py` (new)
 
-**What to do**: `pose_log` runs `Pipeline` over a `.glassrec` in order and writes one CSV line per frame: frame, time, raw and smoothed viewpoint, `viewpoint_vel`, `head_pos`, raw and smoothed `head_quat`, gaze. If `Sample` lacks the raw values, get them by also running a pipeline with a pass-through filter; do not widen the hot-path struct for a tool. `turn_fit.py` (stdlib only, `python3 -I`) does:
-1. Per cue (middle 60 %): mean viewpoint and yaw/pitch/roll relative to the neighbouring centre segments.
+**What to do**: `pose_log` runs `Pipeline` over a `.glassrec` in order and writes one CSV line per frame: frame, time, raw and smoothed viewpoint, `viewpoint_vel`, `head_pos`, raw and smoothed `head_quat`, gaze. If `Sample` lacks the raw values, get them by also running a pipeline with a pass-through filter; do not widen the hot-path struct for a tool. Each `move` cue starts a new take: the clip jumps in time there, so reset the pipeline and the clock at it. `turn_fit.py` (stdlib only, `python3 -I`) does:
+1. Per hold (the frames under the action's own cue): mean viewpoint and yaw/pitch/roll relative to the centre holds.
 2. Least-squares fit of `viewpoint_i = c + R_i·o` over the turn, nod and centre segments → pivot `c`, offset `o`, residual RMS.
 3. The eyes-left/right viewpoint shift at constant head yaw.
 4. On `shake`: the delay between raw and smoothed yaw and between raw and smoothed viewpoint (cross-correlation), and the viewpoint x RMS left after removing the swing at gain 0.
 
 **Verify**:
 ```bash
-cargo run --release -p glass-track --example pose_log -- captures/rec_<date>_turns_45s.glassrec --out captures/p13_pose_turns.csv
-python3 -I tools/turn_fit.py captures/p13_pose_turns.csv captures/rec_<date>_turns_45s.glassrec.cues
+cargo run --release -p glass-track --example pose_log -- captures/rec_<date>_turns.glassrec --out captures/p13_pose_turns.csv
+python3 -I tools/turn_fit.py captures/p13_pose_turns.csv captures/rec_<date>_turns.glassrec.cues
 python3 -I tools/turn_fit.py --selftest      # synthetic pivot + turns → recovers o within 1 mm
 # + project gate steps 1–4
 ```
@@ -148,7 +149,7 @@ Prediction: the extrapolated part must lose the swing's velocity as well, `vel �
 **Verify**:
 ```bash
 cargo test -p glass-window turn     # gain 1 = bit-identical to today; pure turn at gain 0 → eye fixed (< 1e-5 m); pure translation unchanged at any gain; ±yaw signs; no overshoot when a predicted turn starts and stops
-target/release/glassd --replay captures/rec_<date>_turns_45s.glassrec --replay-fps 29.29 &   # private GLASS_SOCKET
+target/release/glassd --replay captures/rec_<date>_turns.glassrec --replay-fps 29.29 &   # private GLASS_SOCKET
 target/release/glass-window --windowed --turn-gain 0 --capture …    # and gain 1, same cue
 # + project gate steps 1–4 and 7
 ```
@@ -211,7 +212,7 @@ cargo test -p glass-track filter    # pure rotation step: lag bound; still head:
 
 ## Verification Checklist
 
-- [ ] T1: `glass-probe … --prompts turns` run by the user → exit 0, 14 cues, clip and sha256 in Evidence
+- [ ] T1: `glass-probe … --prompts turns` run by the user → exit 0, 30 cue lines, clip and sha256 in Evidence
 - [ ] T2: `turn_fit.py` prints the per-cue shifts, `o` and residual; `--selftest` passes
 - [ ] T3: at gain 0 a replayed turn leaves the rendered view nearly still, and replayed moves keep their parallax; gain 1 is unchanged from today
 - [ ] T4: the orientation lag is fixed with before/after numbers, or the task is skipped with T2's numbers

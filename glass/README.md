@@ -555,10 +555,16 @@ need nobody at the camera.
 ```bash
 target/release/glass-probe --record captures/rec_<date>_still_90s.glassrec --frames 2700 --prompts still
 target/release/glass-probe --record captures/rec_<date>_moves_60s.glassrec --frames 1800 --prompts moves  # + .cues
-target/release/glass-probe --record captures/rec_<date>_turns_45s.glassrec --frames 1350 --prompts turns  # + .cues; head turns, nods, glances
+target/release/glass-probe --record captures/rec_<date>_turns.glassrec --prompts turns   # + .cues; run it in a terminal, see below
 target/release/glassd --replay captures/rec_<date>_still_90s.glassrec --replay-fps 30   # or 60, 120
 target/release/glassd --replay <clip> --replay-frames 300                              # first 300 frames only
 ```
+
+`--prompts turns` (Plan 13: head turns, nods, glances) is paced by the person, because they look away
+from the screen: each action is read aloud, waits for **Enter**, and ends with a beep (`aplay`). The
+voice is Piper, rendered once into `models/voice/` (`tools/make_voice.py` has the commands); without
+those files it falls back to the robotic `espeak-ng`. Only the actions are recorded, not the waiting, so the clip jumps in time between takes.
+In `.cues`, `move` starts a take, then the action's name (the hold), then `return`.
 
 `.glassrec` = a 64-byte header (`GLASSREC`, v1, NV12, width, height, fps, frame count) + packed NV12
 frames (`crates/glass-capture/src/rec.rs`). glassd loads the whole clip into RAM, then plays it

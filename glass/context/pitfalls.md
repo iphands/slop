@@ -320,3 +320,22 @@ is not a terminal — is a Plan 05 follow-up.)
 
 ## Sources
 - glass: Plan 05 T9 (`captures/p05_t9_2026-12-17/*.glassd.log`, `drained` check), Plan 05 T8 (ort crate path)
+
+# Printed, timed prompts cannot guide a person who has to look away from the screen
+
+## Problem
+[OBSERVED 2026-12-18] The first `glass-probe --prompts turns` (Plan 13 T1) printed 14 cues on a fixed
+3 s clock, with a terminal bell, while asking the user to turn their head away from the terminal. The
+user could not know what to do or when without looking back, which ruins the very motion being
+recorded, and the clock ran on regardless. It had been handed over on unit tests of the cue table
+alone; nobody had tried to follow it. (`moves` gets away with it: the face stays toward the screen.)
+
+## How to avoid
+- The person paces it: read the next action **aloud**, wait for **Enter**, record only the take.
+- Signal the **end** of an action with one sound through the speakers; terminal bells are often off.
+- Drop frames while waiting rather than stopping the stream, so exposure and the driver stay settled.
+- Before handing a guided script over, run it end to end with the sound on and ask, per step, "what
+  does the person see and hear at this moment, in this pose?".
+
+## Sources
+- glass: `tools/glass-probe/src/guided.rs` (`Guide`, `record`), Plan 13 T1
