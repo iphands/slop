@@ -4,7 +4,7 @@
 
 - Status: 100% complete (6/6 tasks: T1, T2, T3, T5 done; T4, T6 skipped)
 - Start date: 2026-12-18
-- Plan: `context/plans/13_turn_gain.md`
+- Plan: `context/plans/completed/13_turn_gain.md`
 - Evidence: clips, CSVs and window captures in `captures/` (gitignored); M2 Air, apple-isp camera.
 
 ## Resume Instructions

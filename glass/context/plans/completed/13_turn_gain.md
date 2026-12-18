@@ -1,6 +1,6 @@
 # Plan 13 — Turn gain: stop head swivels reading as sideways moves
 
-> **Status**: in-progress
+> **Status**: done
 > **Created**: 2026-12-18
 > **Revised**: 2026-12-18 — T1's timed, printed prompts were unusable (the user looks away from them); now spoken, Enter-paced, beep at the end. The clip has time jumps between takes, so T2 resets per take.
 > **Depends on**: Plan 03, Plan 04, Plan 08
@@ -228,6 +228,6 @@ cargo test -p glass-track filter    # pure rotation step: lag bound; still head:
 - [x] T4: the orientation lag is fixed with before/after numbers, or the task is skipped with T2's numbers
 - [ ] T6: a replayed glance at gain 0 leaves the view still, or the task is skipped on the user's word — unticked: skipped, but the user did not rule on glances explicitly (tracker Follow-ups)
 - [x] T5: the user tried it live and chose the default
-- [ ] All: the project gate (Rule A) passes on the final commit
-- [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
-- [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
+- [x] All: the project gate (Rule A) passes on the final commit
+- [x] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
+- [x] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
