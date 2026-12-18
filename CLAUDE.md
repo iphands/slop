@@ -10,12 +10,17 @@ A place to house random AI assisted experiments. Cool stuff may migrate away fro
 - `qbots/` — plan system at `qbots/context/plans/`
 - `qctrl/` — plan system at `qctrl/context/plans/`
 
-`qctrl` and `glass` are stamped `hands-plan:v1`; the other three run plan systems that
-predate `skills/hands-plan` and are not yet migrated.
+`qctrl` and `glass` are stamped `hands-plan:v1` in their plan files and carry `hands-plan:begin v1`
+blocks in their project instructions; the other three run plan systems that predate `skills/hands-plan`
+and are not yet migrated.
+
+Each project's own `context/plans/RULES.md` is authoritative for its workflow; current plan state
+lives in its own `context/plans/SERIES.md`. The root `README.md` is an entry map, not a substitute
+for project-specific instructions.
 
 ## Git discipline
 
-Applies to every sub-project here — `cache`, `qbots`, `qctrl`, and anything added later.
+Applies to every sub-project here, including cache, glass, gpu, qbots and qctrl.
 
 ### Git history is APPEND-ONLY. Never rewrite it.
 
