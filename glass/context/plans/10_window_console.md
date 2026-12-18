@@ -1,6 +1,6 @@
 # Plan 10 — On-screen console in glass-window: key feedback + key help
 
-> **Status**: pending
+> **Status**: in-progress
 > **Created**: 2026-12-17
 > **Depends on**: Plan 03, Plan 07
 > **Goal**: A small text console in the lower-right corner of glass-window that echoes the state each key changes (e.g. `[`/`]` → z gain) and, on `H`, lists every key.

@@ -120,3 +120,11 @@
 ### Rendering for small demos
 - **wgpu** — safe cross-API GPU layer (Vulkan on Linux incl. Asahi Honeykrisp). Far less code than
   raw ash; present modes Mailbox/Immediate available for low latency. Used in: `glass` example client.
+
+### On-screen debug text on wgpu
+| Option | Pros | Cons |
+|---|---|---|
+| **font8x8** + own instanced-quad pass | MIT, zero deps, ASCII 8x8 bitmaps; one R8 atlas, `textureLoad`, integer scale = crisp; no per-frame alloc | pixel-font look, ASCII only, you write ~150 lines of pass |
+| glyphon (cosmic-text) | real fonts, shaping, any script | pins a wgpu major (we are on 31); glyph cache + extra deps |
+| wgpu_text (ab_glyph) | simpler than glyphon, TTF | also pins wgpu; needs a font file |
+- font8x8 chosen for: `glass` (glass-window console, Plan 10).

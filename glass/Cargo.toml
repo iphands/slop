@@ -39,6 +39,7 @@ wgpu = "31"
 winit = "0.30"
 glam = { version = "0.34", features = ["bytemuck"] }
 pollster = "1"
+font8x8 = "0.3"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 nalgebra = "0.35"

@@ -3,8 +3,8 @@
 
 ## Overview
 
-- Status: 0% complete (0/3 tasks)
-- Start date: — (set when T1 starts)
+- Status: 33% complete (1/3 tasks)
+- Start date: 2026-12-17
 - Plan: `context/plans/10_window_console.md`
 - Evidence: `--capture` PPMs in `captures/` (gitignored), looked at; unit tests.
 
@@ -21,7 +21,7 @@
 
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
-| 1 | T1: Console model, key table, `font8x8` dep | `examples/window/src/console.rs` | pending | |
+| 1 | T1: Console model, key table, `font8x8` dep | `examples/window/src/console.rs` | done | 6 unit tests (fade, ring, lower-right anchoring at 3 sizes, help rows, scale/fallback/cut); `font8x8 = "0.3"`; high_level.md row. |
 | 2 | T2: Overlay pass | `examples/window/src/overlay.rs` | pending | |
 | 3 | T3: Key messages, `H`, docs | `examples/window/src/main.rs` | pending | |
 
@@ -32,6 +32,7 @@ the last three always carry a reason in the row's Notes cell.
 
 | Date | What ran (command / build / input) | Result | Runs | Spread / notes |
 |------|------------------------------------|--------|------|----------------|
+| 2026-12-17 | `cargo test -q -p glass-window console` | 6 passed, 0 failed | 1 | pure model, deterministic |
 
 ## Notes / Deviations
 

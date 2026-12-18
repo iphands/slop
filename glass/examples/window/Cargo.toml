@@ -12,6 +12,7 @@ wgpu.workspace = true
 winit.workspace = true
 glam.workspace = true
 pollster.workspace = true
+font8x8.workspace = true
 bytemuck.workspace = true
 glass-client.workspace = true
 serde.workspace = true

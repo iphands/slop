@@ -2,6 +2,7 @@
 //! (`main.rs`) owns the window, GPU and input.
 
 pub mod config;
+pub mod console;
 pub mod eye;
 pub mod mesh;
 pub mod offaxis;
