@@ -62,6 +62,24 @@ struct Args {
     /// luma empty for MJPEG) — for the glass-to-glass flash test (`tools/g2g.py`, Plan 12).
     #[arg(long)]
     luma_log: Option<PathBuf>,
+    /// `--luma-log` over this rectangle only (`X,Y,W,H` pixels, every pixel), e.g. around a
+    /// keyboard LED for the camera-only test (`tools/led_flash.py`).
+    #[arg(long, requires = "luma_log", value_parser = parse_roi)]
+    luma_roi: Option<Roi>,
+}
+
+/// A pixel rectangle: x, y, w, h.
+type Roi = (usize, usize, usize, usize);
+
+fn parse_roi(s: &str) -> Result<Roi, String> {
+    let v: Vec<usize> = s
+        .split(',')
+        .map(|p| p.trim().parse().map_err(|e| format!("{p:?}: {e}")))
+        .collect::<Result<_, _>>()?;
+    match v[..] {
+        [x, y, w, h] if w > 0 && h > 0 => Ok((x, y, w, h)),
+        _ => Err(format!("expected X,Y,W,H with W, H > 0, got {s:?}")),
+    }
 }
 
 /// Frames streamed but not recorded at the start, so auto-exposure settles (~2 s at 30 fps).
@@ -185,17 +203,30 @@ fn fps_ok(delivered: f64, nominal: f64) -> bool {
 }
 
 /// Copy the visible luma (width × height) out of a strided Y plane. YUYV: luma at even bytes.
-/// Mean luma over every 4th pixel of every 4th row (raw formats; `None` for MJPEG).
-fn luma_mean(fourcc: [u8; 4], y: &[u8], stride: usize, w: usize, h: usize) -> Option<f64> {
-    let step = match &fourcc {
-        b"YUYV" => 8, // Y0 U Y1 V: luma at even bytes, every 4th pixel = every 8th byte
-        b"NV12" | b"GREY" => 4,
+/// Mean luma (raw formats; `None` for MJPEG): over every 4th pixel of every 4th row, or over
+/// every pixel of `roi` (clipped to the frame).
+fn luma_mean(
+    fourcc: [u8; 4],
+    y: &[u8],
+    stride: usize,
+    w: usize,
+    h: usize,
+    roi: Option<Roi>,
+) -> Option<f64> {
+    let bpp = match &fourcc {
+        b"YUYV" => 2, // Y0 U Y1 V: luma at even bytes
+        b"NV12" | b"GREY" => 1,
         _ => return None,
     };
+    let (x0, y0, rw, rh, step) = match roi {
+        Some((x, yy, rw, rh)) => (x.min(w), yy.min(h), rw, rh, 1),
+        None => (0, 0, w, h, 4),
+    };
+    let (x1, y1) = ((x0 + rw).min(w), (y0 + rh).min(h));
     let (mut sum, mut n) = (0u64, 0u64);
-    for row in (0..h).step_by(4) {
-        let line = &y[row * stride..][..w * step / 4];
-        for &v in line.iter().step_by(step) {
+    for row in (y0..y1).step_by(step) {
+        let line = &y[row * stride + x0 * bpp..row * stride + x1 * bpp];
+        for &v in line.iter().step_by(step * bpp) {
             sum += v as u64;
             n += 1;
         }
@@ -397,6 +428,7 @@ fn run(args: Args) -> Result<bool> {
                 f.stride as usize,
                 f.width as usize,
                 f.height as usize,
+                args.luma_roi,
             );
             let m = m.map_or(String::new(), |m| format!("{m:.2}"));
             writeln!(
@@ -573,11 +605,26 @@ mod tests {
     fn luma_mean_samples_every_4th_pixel_and_row() {
         // 8x8 GREY, stride 10: value = column; sampled columns 0 and 4 → mean 2.
         let grey: Vec<u8> = (0..80).map(|i| (i % 10) as u8).collect();
-        assert_eq!(luma_mean(*b"GREY", &grey, 10, 8, 8), Some(2.0));
+        assert_eq!(luma_mean(*b"GREY", &grey, 10, 8, 8, None), Some(2.0));
+        // ROI columns 5..7 of rows 1..3: every pixel → mean of 5, 6 = 5.5; clipped at the edge.
+        assert_eq!(
+            luma_mean(*b"GREY", &grey, 10, 8, 8, Some((5, 1, 2, 2))),
+            Some(5.5)
+        );
+        assert_eq!(
+            luma_mean(*b"GREY", &grey, 10, 8, 8, Some((6, 6, 9, 9))),
+            Some(6.5)
+        );
         // 8x4 YUYV, stride 16: luma = 200 at even bytes, chroma 0 must not count.
         let yuyv: Vec<u8> = (0..64).map(|i| if i % 2 == 0 { 200 } else { 0 }).collect();
-        assert_eq!(luma_mean(*b"YUYV", &yuyv, 16, 8, 4), Some(200.0));
-        assert_eq!(luma_mean(*b"MJPG", &yuyv, 16, 8, 4), None);
+        assert_eq!(luma_mean(*b"YUYV", &yuyv, 16, 8, 4, None), Some(200.0));
+        assert_eq!(
+            luma_mean(*b"YUYV", &yuyv, 16, 8, 4, Some((1, 1, 3, 2))),
+            Some(200.0)
+        );
+        assert_eq!(luma_mean(*b"MJPG", &yuyv, 16, 8, 4, None), None);
+        assert_eq!(parse_roi("1, 2,3,4"), Ok((1, 2, 3, 4)));
+        assert!(parse_roi("1,2,0,4").is_err());
     }
 
     fn samples(period: u64, n: u32) -> Vec<Sample> {
