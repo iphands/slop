@@ -1,6 +1,6 @@
 # Plan 15 — No clients: no tracking, then no camera
 
-> **Status**: pending
+> **Status**: in-progress
 > **Created**: 2026-12-18
 > **Depends on**: Plan 02, Plan 04, Plan 08, Plan 14 (all done)
 > **Goal**: With no client connected, `glassd` tracks nothing, and after 30 s closes the camera and sleeps until a client connects.
@@ -101,7 +101,7 @@ $ top -H -b -n 2 -d 5 -p $(pgrep -x glassd) # second sample, threads above 0 %
 | Where the 1.13 s goes (`S_FMT`, `REQBUFS`, `STREAMON`) | unknown | unconfirmed — confirm in T1 |
 | Closing and reopening `apple-isp` in one process is reliable, and how long closing takes | unknown | unconfirmed — confirm in T1 |
 | What opening returns while another program streams | expected `EBUSY` | unconfirmed — confirm in T1 |
-| ORT's workers stop spinning when no model runs | expected: at ~27 % each they already block between frames | unconfirmed — confirm in T2 |
+| ORT's workers stop spinning when no model runs | yes: 0.0–0.1 % of a core with no runs | T2, 2026-12-18 |
 | A disconnected client is noticed at the next `publish` | `EPIPE` → removed | `crates/glassd/src/server.rs:248-264` |
 | New clients arrive over an mpsc channel from the accept thread, so the hot thread can block on it | `incoming: Receiver<OwnedFd>` | `server.rs:93` |
 | `Receiver::recv_timeout` does not return on a signal | the wait must be sliced to see `stop` | std's futex wait retries on `EINTR`; T3's SIGTERM check proves it |
@@ -296,7 +296,7 @@ cargo run -q --release -p glass-capture --example reopen   # → 10 cycles, no e
 ## Verification Checklist
 
 - [ ] T1: `reopen` → 10 of 10 cycles, with open / first frame / close times and the busy error recorded
-- [ ] T2: replay with no client → < 1 % CPU (was ~99 %); `signs: ok`
+- [x] T2: replay with no client → < 1 % CPU (was ~99 %); `signs: ok`
 - [ ] T3: `/proc/<pid>/fd` shows no camera at start and after the grace period; a client gets `check: ok` each time
 - [ ] T3: a second `glassd`'s probe leaves the camera closed; SIGTERM while asleep exits and unlinks the socket
 - [ ] T4: latency within noise of 5dd9957, 3 + 3 runs; the user saw the camera light go off and on

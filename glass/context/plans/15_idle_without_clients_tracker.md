@@ -2,8 +2,8 @@
 
 ## Overview
 
-- Status: 0% complete (0/4 tasks)
-- Start date: — (set when T1 starts)
+- Status: 25% complete (1/4 tasks)
+- Start date: 2026-12-18 (T2 first: it needs no camera)
 - Plan: `context/plans/15_idle_without_clients.md`
 - Evidence: this file; raw output in `captures/p15_*` (gitignored). Dev box M2 Air, `apple-isp` on `/dev/video1`.
 
@@ -22,14 +22,14 @@
 
 - Does `apple-isp` reopen reliably in one process, and how long does closing take? (T1)
 - What does opening a busy camera return? (T1)
-- Do ORT's workers go quiet with no model runs? (T2)
+- ~~Do ORT's workers go quiet with no model runs?~~ RESOLVED (T2): yes, 0.0–0.1 % of a core for the whole process.
 
 ## Progress
 
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
 | 1 | T1: Measure opening, closing and a busy camera | `crates/glass-capture/examples/reopen.rs` | pending | needs the camera free |
-| 2 | T2: No clients, no maths | `crates/glassd/src/{camera,replay}.rs`, `crates/glass-track/src/pipeline.rs` | pending | replay only, no camera |
+| 2 | T2: No clients, no maths | `crates/glassd/src/{camera,replay}.rs`, `crates/glass-track/src/pipeline.rs`, `crates/glassd/src/server.rs` | done | `FrameLoop::wanted`, `Pipeline::reset`, `Server::wait_client` (came forward from T3: replay waits with it). The camera loop has the same gate; not yet run on a live camera (T3). |
 | 3 | T3: Close the camera after the grace period, wake on a client | `crates/glassd/src/{camera,server,main}.rs`, `crates/glass-track/src/config.rs` | pending | needs the camera free |
 | 4 | T4: Latency unchanged, live check, close | `GOALS.md`, `context/` | pending | ask before the latency runs |
 
@@ -42,10 +42,16 @@ the last three always carry a reason in the row's Notes cell.
 |------|------------------------------------|--------|------|----------------|
 | 2026-12-18 | Baseline: the user's `./target/release/glassd` (an earlier Plan 14 build, camera, defaults), no clients (`ss -xa`: only the listener); `ps` over its 7:49 life, `top -H` over 5 s | **99.0 % of a core**; per thread: three at 27.2–27.4 %, hot thread 9.8 % | 1 | the user's own process, only observed |
 | 2026-12-18 | Camera open time, mined from the 2026-12-17 logs in `captures/` | 1.124–1.127 s | 16 starts | 3 ms |
+| 2026-12-18 | T2: project gate steps 1–4; step 5 in both modes on the release build | exit 0, 0 failed; 120 packets ok, 60 ok from C | 1 | |
+| 2026-12-18 | T2: `glassd --replay <still clip> --replay-fps 29.29` (release, d027bcf + T2), CPU from `/proc/<pid>/stat` → `captures/p15_t2_2026-12-18/` | no client yet: **0.00 %** of a core; one `glass-cat`: 89.2–89.9 %; after it left: **0.00–0.10 %** | 3 × 10 s each | resolution 0.1 % (10 ms ticks). SIGTERM while paused: exit 0 in 17 ms, socket gone |
+| 2026-12-18 | T2: reconnect after `tracking paused`, same clip → `reconnect_glassd.log` | detector ran once (2.9 ms) in the next 5 s window, 148/148 faces, 0 gaps; tracking 26 ms after the pause | 1 | a client that connects before the old one's leaving is noticed causes no pause at all, as intended |
+| 2026-12-18 | T2: moves clip at 120 fps, `tools/replay_signs.py` | `signs: ok`, exit 0: left −136.1, right +187.9, up +105.1, down −87.6, near −173.1, far +171.7 mm | 1 | near/far are half of Plan 14's: `z_gain` now defaults to 0.5 |
 
 ## Notes / Deviations
 
-- None yet.
+- T2 ran before T1 (allowed by the Resume Instructions).
+- The first 5 s after a long sleep showed one slow landmark run (18.2 ms, then ≤ 2.9 ms p99): the first frame
+  after waking costs ~20 ms once. Seen once.
 
 ## Follow-ups
 

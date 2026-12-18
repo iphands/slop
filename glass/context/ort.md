@@ -110,6 +110,13 @@ nothing. Suspect PReLU (69 of the model's ops) — *confirmed 2026-12-17, see th
   `_<date>_<time>_<ms>.json`). Node events: `cat == "Node"`, name `…_kernel_time`,
   `args.op_name`, `args.output_type_shape`; runs: `name == "model_run"`.
 
+## Idle and spinning [LIVE 2026-12-18]
+
+- With `allow_spinning` on, the pool's workers spin only for a while after each `Run`: with no runs, glassd (4
+  threads) uses 0.0–0.1 % of a core. No session needs unloading to be quiet (Plan 15 T2).
+- At 29 fps the three workers show ~27 % of a core each for a ~2.8 ms model (~8 %). The rest is probably that
+  spinning (inferred, not profiled). `session.force_spinning_stop` exists in our ORT build; untried.
+
 ## Latency rules
 - Create the session and the input/output buffers once; write the input in place (glass-track
   `Backend::input_mut`). Zero allocation is not reachable through the safe API: `run` makes 8 heap

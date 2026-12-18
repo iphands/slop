@@ -19,8 +19,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use glass_proto::{CONTROL_LEN, Control, Full, ops};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::net::{
     AddressFamily, RecvFlags, SendFlags, Shutdown, SocketAddrUnix, SocketFlags, SocketType,
@@ -221,13 +223,58 @@ impl Server {
     /// [`publish`]: Self::publish
     pub fn accept_pending(&mut self) -> usize {
         while let Ok(fd) = self.incoming.try_recv() {
-            self.clients.push(Client {
-                fd,
-                dropped: 0,
-                raw: false,
-            });
+            self.adopt(fd);
         }
         self.clients.len()
+    }
+
+    fn adopt(&mut self, fd: OwnedFd) {
+        self.clients.push(Client {
+            fd,
+            dropped: 0,
+            raw: false,
+        });
+    }
+
+    /// Sleep until a client is connected, at most `timeout`; returns the client count. Clients
+    /// that have already hung up do not count, so a connect-and-leave (another glassd looking
+    /// whether this one is alive) wakes nobody. A signal does not end the wait: keep it short.
+    pub fn wait_client(&mut self, timeout: Duration) -> usize {
+        if self.accept_pending() == 0
+            && let Ok(fd) = self.incoming.recv_timeout(timeout)
+        {
+            self.adopt(fd);
+            self.accept_pending();
+        }
+        self.drop_hung_up();
+        self.clients.len()
+    }
+
+    /// Remove clients that hung up, without sending anything.
+    fn drop_hung_up(&mut self) {
+        let gone = PollFlags::HUP | PollFlags::ERR;
+        let mut i = 0;
+        while i < self.clients.len() {
+            let mut fds = [PollFd::new(&self.clients[i].fd, PollFlags::empty())];
+            let now = Timespec::default();
+            if poll(&mut fds, Some(&now)).is_ok() && fds[0].revents().intersects(gone) {
+                self.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// Forget client `i`, keeping what it sent before it left (`glass-cat --set` style).
+    fn remove(&mut self, i: usize) {
+        let gone = self.clients.swap_remove(i);
+        while self.inbox.len() < INBOX_CAPACITY {
+            match recv_control(&gone.fd) {
+                Incoming::Control(c) => self.inbox.push(c),
+                Incoming::Bad => self.bad_controls += 1,
+                Incoming::Nothing => break,
+            }
+        }
     }
 
     /// Send the packet to every client, with its raw block to those that asked. Never blocks.
@@ -250,15 +297,7 @@ impl Server {
                 Err(Errno::INTR) => continue, // retry this client
                 Err(_) => {
                     // EPIPE / ECONNRESET / anything else: the client is gone.
-                    let gone = self.clients.swap_remove(i);
-                    // `glass-cat --set` style: it may have sent something and left.
-                    while self.inbox.len() < INBOX_CAPACITY {
-                        match recv_control(&gone.fd) {
-                            Incoming::Control(c) => self.inbox.push(c),
-                            Incoming::Bad => self.bad_controls += 1,
-                            Incoming::Nothing => break,
-                        }
-                    }
+                    self.remove(i);
                     st.removed += 1;
                     continue;
                 }

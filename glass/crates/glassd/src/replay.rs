@@ -8,11 +8,14 @@
 //! - Playback ping-pongs (0…n−1, n−2…1, …) so the tracker never sees a pose jump at a loop seam.
 //! - On overrun it drains like the camera: it jumps to the newest due tick and counts the skipped
 //!   ones as `drained`; it never queues or bursts to catch up.
+//! - With no client the clip pauses (Plan 15), so `seq` keeps counting clip frames
+//!   (`tools/replay_signs.py` relies on it) and the first client gets the clip from its start.
 //!
 //! What replay does **not** include: sensor exposure/readout, the ISP, the driver's delivery and
 //! the camera's own timing jitter.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use glass_capture::Clip;
@@ -58,9 +61,14 @@ pub fn run(
     let n = clip.len();
     let period_ns = 1e9 / fps;
     let mut fl = FrameLoop::new(Some(tracking));
-    let start = now_ns();
+    let mut start = now_ns();
     let mut k: u64 = 0;
     while !stop.load(Ordering::Relaxed) {
+        if !fl.wanted(server) {
+            server.wait_client(Duration::from_millis(250)); // short, to see `stop`
+            start = now_ns().saturating_sub(due(0, period_ns, k)); // tick `k` is due now
+            continue;
+        }
         let t_due = due(start, period_ns, k);
         sleep_until(t_due);
         let now = now_ns();

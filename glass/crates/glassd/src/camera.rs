@@ -236,6 +236,8 @@ pub struct FrameLoop<'a> {
     win_gaps: u64,
     win_faces: u64,
     last_seq: Option<u32>,
+    /// No client, so no work (Plan 15). Starts true: nobody is connected yet.
+    paused: bool,
 }
 
 impl<'a> FrameLoop<'a> {
@@ -261,7 +263,30 @@ impl<'a> FrameLoop<'a> {
             win_gaps: 0,
             win_faces: 0,
             last_seq: None,
+            paused: true,
         }
+    }
+
+    /// Whether anyone is connected to publish to. Ask before any work on a frame: with no client
+    /// the frame is dropped, untracked. The first wanted frame after a pause starts afresh, since
+    /// the old face position, filter state and frame count say nothing about it; `seq` goes on.
+    pub fn wanted(&mut self, server: &mut Server) -> bool {
+        let wanted = server.accept_pending() > 0;
+        if wanted == self.paused {
+            self.paused = !wanted;
+            if wanted {
+                if let Some((pipe, _)) = &mut self.tracking {
+                    pipe.reset();
+                }
+                self.fps = FpsEma::default();
+                self.last_seq = None;
+                self.reset_window(now_ns());
+                tracing::info!("client connected: tracking");
+            } else {
+                tracing::info!("no clients: tracking paused");
+            }
+        }
+        wanted
     }
 
     pub fn is_tracking(&self) -> bool {
@@ -382,6 +407,10 @@ impl<'a> FrameLoop<'a> {
                  landmarks {l50:.0}/{l99:.0} solve {s50:.1}/{s99:.1} filter {f50:.1}/{f99:.1}"
             );
         }
+        self.reset_window(now);
+    }
+
+    fn reset_window(&mut self, now: u64) {
         for r in [
             &mut self.dq,
             &mut self.build,
@@ -443,6 +472,9 @@ pub fn run(
             }
             Err(e) => return Err(e).context("capturing a frame"),
         };
+        if !fl.wanted(server) {
+            continue; // nobody to send it to
+        }
         let frame = if fl.is_tracking() && yuyv {
             yuyv_to_nv12(f.y, f.stride as usize, w, h, &mut nv12);
             Nv12::packed(&nv12, w, h)
@@ -474,6 +506,39 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glass_client::Subscriber;
+
+    #[test]
+    fn without_clients_nothing_is_sent_or_counted() {
+        let path = std::env::temp_dir().join(format!("glassd-pause-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut server = Server::bind(&path).unwrap();
+        let mut fl = FrameLoop::new(None);
+        assert!(!fl.wanted(&mut server));
+
+        let mut sub = Subscriber::connect(&path).unwrap();
+        assert_eq!(server.wait_client(Duration::from_secs(5)), 1);
+        assert!(fl.wanted(&mut server));
+        let frame = |fl: &mut FrameLoop<'_>, server: &mut Server, t: u64, drv: u32| {
+            fl.handle(server, None, t, t, drv, 0).unwrap();
+        };
+        frame(&mut fl, &mut server, 1_000, 10);
+        frame(&mut fl, &mut server, 2_000, 12);
+        assert_eq!(fl.win_gaps, 1);
+        assert_eq!((sub.recv().unwrap().seq, sub.recv().unwrap().seq), (0, 1));
+
+        // It leaves: the next publish notices, and nothing is wanted until another one comes.
+        drop(sub);
+        frame(&mut fl, &mut server, 3_000, 13);
+        assert!(!fl.wanted(&mut server));
+        let mut sub = Subscriber::connect(&path).unwrap();
+        assert_eq!(server.wait_client(Duration::from_secs(5)), 1);
+        assert!(fl.wanted(&mut server));
+        // A reopened camera counts from 0 again: no gap, and no rate across the pause.
+        frame(&mut fl, &mut server, 9_000_000_000, 0);
+        let p = sub.recv().unwrap();
+        assert_eq!((p.seq, p.cam_fps_milli, fl.win_gaps), (3, 0, 0));
+    }
 
     #[test]
     fn ring_overwrites_oldest_and_summarises() {

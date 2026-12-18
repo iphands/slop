@@ -279,3 +279,39 @@ fn garbage_and_floods_are_bounded_and_harmless() {
         assert_eq!(a.recv().unwrap().seq, seq);
     }
 }
+
+/// The wait behind an idle glassd: a client ends it, a connect-and-leave does not, and what such a
+/// visitor sent is still applied.
+#[test]
+fn wait_client_sleeps_until_someone_stays() {
+    let path = temp_sock();
+    let mut s = Server::bind(&path).unwrap();
+    let t0 = Instant::now();
+    assert_eq!(s.wait_client(Duration::from_millis(50)), 0);
+    assert!(t0.elapsed() >= Duration::from_millis(50));
+
+    let visitor = Subscriber::connect(&path).unwrap();
+    visitor
+        .send_control(&Control::new(ops::TURN_GAIN, 0.25))
+        .unwrap();
+    drop(visitor);
+    assert_eq!(s.wait_client(Duration::from_secs(5)), 0);
+    let mut got = Vec::new();
+    s.poll_controls(|c| got.push(*c));
+    assert_eq!(got, [Control::new(ops::TURN_GAIN, 0.25)]);
+
+    let p = path.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        Subscriber::connect(&p).unwrap()
+    });
+    let t0 = Instant::now();
+    assert_eq!(s.wait_client(Duration::from_secs(5)), 1);
+    assert!(
+        t0.elapsed() < Duration::from_secs(4),
+        "woken, not timed out"
+    );
+    let mut sub = t.join().unwrap();
+    s.publish(&full(7));
+    assert_eq!(sub.recv().unwrap().seq, 7);
+}

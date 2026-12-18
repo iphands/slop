@@ -515,6 +515,10 @@ glassd --version                              # shows the git SHA the binary was
 `glassd` stops cleanly on Ctrl-C / SIGTERM and removes its socket; a socket left by a crashed
 daemon is detected as stale and replaced.
 
+**`glassd` tracks only while a client is connected.** With none it drops each frame untracked, and a replay
+pauses; the next client gets data from the next frame, after one run of the face detector. On the M2 a replay
+with no client takes ≤ 0.1 % of a core, against ~89 % with one (Plan 15 T2). `--fake` always publishes.
+
 Camera (no tracking yet — packets carry the frame's capture time, `flags` 0):
 
 ```bash

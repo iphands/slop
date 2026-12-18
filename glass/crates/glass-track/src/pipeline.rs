@@ -202,6 +202,13 @@ impl<D: Backend, L: Backend> Pipeline<D, L> {
         }))
     }
 
+    /// Forget the face: the next frame detects, and starts the filters afresh. For a gap in the
+    /// frames, after which the last pose says nothing. The settings stay.
+    pub fn reset(&mut self) {
+        self.tracker.reset();
+        self.lost();
+    }
+
     fn lost(&mut self) {
         self.prev = None;
         self.corrector.reset();
