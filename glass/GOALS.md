@@ -41,6 +41,16 @@ fixed in space rather than following them.
   P-cores, 4 threads: p50 9.1–9.4 ms, p99 9.6–9.9 ms (3 × 1000 frames; unpinned 17.4 ms). The
   landmark model is ~9 ms of it because schedutil clocks the cores down between 30 fps frames
   (5.6 ms at full clock, so ~6 ms p50 at best). Every frame processed (29.3 fps camera, 0 gaps).
+- **Measured 2026-12-17 (Plan 05 T9), M2, ORT CPU EP (MLAS; no XNNPACK needed), tuned `balanced`,
+  glassd defaults: met.** Replay of the recorded still clip at 29.29 fps, 10 000 frames:
+  **p50 3.23 ms, p99 3.74 ms** (4 frames above 8 ms, max 17.1 ms); 3 × 1000: p50 3.18–3.19,
+  p99 3.69–3.71 ms. 0 seq gaps, 0 drained. At 60 fps p99 3.31–3.37 ms; at 120 fps p99 4.08–4.15 ms
+  with 1 drained frame in 3000. Three changes got it here: a clock floor (`uclamp.min` 1024, T1/T2),
+  one P-core per landmark thread (T12; removes a 2.2× slow mode) and PRelu rewritten at model
+  load (T8/T9; the landmark model drops from 5.7 to 2.8 ms, exactly). Replay leaves out sensor
+  readout, the ISP and driver delivery; Plan 08 T5 measured replay within +0.06 to +0.15 ms of
+  live at p50 (same build), so the live p50 should be about 3.3–3.4 ms. Not re-measured live: the
+  tests run without a person at the camera.
 
 ### G3 — 6DoF head pose and 3D eye positions
 - Head rotation and translation, and the left eye, right eye and viewpoint (eye midpoint) in
