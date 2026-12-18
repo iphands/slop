@@ -1,6 +1,6 @@
 [package]
 name = "glass-proto"
-description = "glass wire protocol: the fixed 128-byte v1 pose packet shared by glassd and every client"
+description = "glass wire protocol: the pose packet, the optional raw block and the control messages shared by glassd and every client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

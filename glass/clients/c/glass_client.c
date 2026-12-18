@@ -67,18 +67,33 @@ glass_client *glass_connect(const char *path) {
     return gc;
 }
 
-/* One recv. Returns 1 = valid packet in *out, 0 = nothing queued / invalid message, <0 = -errno. */
-static int recv_one(glass_client *gc, glass_pose *out, int flags) {
-    unsigned char buf[256]; /* larger than a v1 packet: an over-long message is an error */
+/*
+ * One recv. Returns 1 = valid packet in *out, 2 = also its raw block in *raw (when raw != NULL),
+ * 0 = nothing queued / invalid message, <0 = -errno.
+ */
+static int recv_one(glass_client *gc, glass_pose *out, glass_raw *raw, int flags) {
+    unsigned char buf[1024]; /* room for a raw block that has grown */
     ssize_t n;
     do {
         n = recv(gc->fd, buf, sizeof buf, flags);
     } while (n < 0 && errno == EINTR);
     if (n < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -errno;
     if (n == 0) return -ECONNRESET;
-    uint16_t version;
-    memcpy(&version, buf + 4, sizeof version);
-    if (n != GLASS_PACKET_LEN || memcmp(buf, GLASS_MAGIC, 4) != 0 || version == 0) {
+    uint16_t version = 0;
+    int ok = n >= GLASS_PACKET_LEN && memcmp(buf, GLASS_MAGIC, 4) == 0;
+    if (ok) memcpy(&version, buf + 4, sizeof version);
+    ok = ok && version != 0;
+    int has_raw = n > GLASS_PACKET_LEN;
+    glass_raw r;
+    if (ok && has_raw) {
+        ok = n >= GLASS_PACKET_LEN + GLASS_RAW_LEN;
+        if (ok) {
+            memcpy(&r, buf + GLASS_PACKET_LEN, sizeof r);
+            ok = memcmp(r.magic, GLASS_RAW_MAGIC, 4) == 0 && r.version != 0 &&
+                 r.len == n - GLASS_PACKET_LEN;
+        }
+    }
+    if (!ok) {
         gc->decode_errors++;
         return 0;
     }
@@ -86,17 +101,19 @@ static int recv_one(glass_client *gc, glass_pose *out, int flags) {
     if (gc->have_seq && out->seq > gc->last_seq + 1) gc->seq_gaps += out->seq - gc->last_seq - 1;
     gc->last_seq = out->seq;
     gc->have_seq = 1;
-    return 1;
+    if (!has_raw || !raw) return 1;
+    *raw = r;
+    return 2;
 }
 
-int glass_latest(glass_client *gc, glass_pose *out) {
+int glass_latest_full(glass_client *gc, glass_pose *out, glass_raw *raw) {
     int got = 0;
     for (;;) {
         uint64_t bad = gc->decode_errors;
-        int r = recv_one(gc, out, MSG_DONTWAIT);
+        int r = recv_one(gc, out, raw, MSG_DONTWAIT);
         if (r < 0) return r;
-        if (r == 1) {
-            got = 1;
+        if (r > 0) {
+            got = r;
             continue;
         }
         if (gc->decode_errors != bad) continue; /* skip the bad message, keep draining */
@@ -104,12 +121,27 @@ int glass_latest(glass_client *gc, glass_pose *out) {
     }
 }
 
-int glass_recv(glass_client *gc, glass_pose *out) {
+int glass_recv_full(glass_client *gc, glass_pose *out, glass_raw *raw) {
     for (;;) {
-        int r = recv_one(gc, out, 0);
+        int r = recv_one(gc, out, raw, 0);
         if (r != 0) return r;
     }
 }
+
+int glass_latest(glass_client *gc, glass_pose *out) { return glass_latest_full(gc, out, NULL); }
+int glass_recv(glass_client *gc, glass_pose *out) { return glass_recv_full(gc, out, NULL); }
+
+int glass_set(glass_client *gc, uint16_t op, float value) {
+    glass_control c = {.version = 1, .op = op, .value = value};
+    memcpy(c.magic, GLASS_CONTROL_MAGIC, sizeof c.magic);
+    ssize_t n;
+    do {
+        n = send(gc->fd, &c, sizeof c, MSG_DONTWAIT | MSG_NOSIGNAL);
+    } while (n < 0 && errno == EINTR);
+    return n < 0 ? -errno : 0;
+}
+
+int glass_want_raw(glass_client *gc, int on) { return glass_set(gc, GLASS_OP_RAW, on ? 1.0f : 0.0f); }
 
 int glass_fd(const glass_client *gc) { return gc->fd; }
 uint64_t glass_seq_gaps(const glass_client *gc) { return gc->seq_gaps; }

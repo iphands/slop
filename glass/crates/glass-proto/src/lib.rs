@@ -1,8 +1,18 @@
-//! glass wire protocol, version 1.
+//! glass wire protocol, version 2.
 //!
-//! `glassd` pushes one [`Packet`] per processed camera frame to every client connected to an
-//! `AF_UNIX` / `SOCK_SEQPACKET` socket (see [`socket_path`]). Each `recv` returns exactly one
-//! whole packet of [`PACKET_LEN`] bytes.
+//! `glassd` pushes one message per processed camera frame to every client connected to an
+//! `AF_UNIX` / `SOCK_SEQPACKET` socket (see [`socket_path`]). A client chooses what it gets:
+//!
+//! * **Corrected only** (the default; nothing to send): each `recv` returns one [`Packet`] of
+//!   [`PACKET_LEN`] bytes, with the eye to render from in `viewpoint`.
+//! * **Corrected + raw** (after sending [`Control::raw`]`(true)`): the same packet followed by a
+//!   [`Raw`] block: the unfiltered and the uncorrected positions, the settings in force, timings.
+//!   See [`decode_full`].
+//!
+//! A client may also change the settings, for every client at once, with the other [`Control`]s.
+//!
+//! Version 2 (2026-12-18) has version 1's layout; the eye fields now carry glassd's corrections
+//! (turn gain, distance gain), so every client inherits them.
 //!
 //! The layout is `#[repr(C)]`, little-endian and naturally aligned with no padding. It is
 //! mirrored byte-for-byte by `include/glass.h`; both sides assert every offset at compile time.
@@ -15,11 +25,11 @@
 use bytemuck::{Pod, Zeroable};
 use core::mem::{offset_of, size_of};
 
-/// First four bytes of every v1-layout packet.
+/// First four bytes of every packet of this layout.
 pub const MAGIC: [u8; 4] = *b"GLS1";
 /// Protocol version this crate writes. Readers accept any version `>= 1` with [`MAGIC`].
-pub const VERSION: u16 = 1;
-/// Exact size of a v1 packet on the wire.
+pub const VERSION: u16 = 2;
+/// Exact size of a packet on the wire.
 pub const PACKET_LEN: usize = 128;
 
 /// Bits of [`Packet::flags`]. Readers must ignore bits they do not know.
@@ -54,11 +64,12 @@ pub struct Packet {
     pub head_pos: [f32; 3],
     /// Head orientation quaternion `x, y, z, w`; identity = upright, facing the screen.
     pub head_quat: [f32; 4],
-    /// The user's left eye centre (m).
+    /// The user's left eye centre (m), corrected like `viewpoint`.
     pub eye_l: [f32; 3],
-    /// The user's right eye centre (m).
+    /// The user's right eye centre (m), corrected like `viewpoint`.
     pub eye_r: [f32; 3],
-    /// Midpoint of the eyes (m) — the eye point for mono head-coupled rendering.
+    /// The eye point to render from (m): the midpoint of the eyes, smoothed, with glassd's
+    /// corrections applied. The uncorrected midpoint is [`Raw::smooth_viewpoint`].
     pub viewpoint: [f32; 3],
     /// d(viewpoint)/dt (m/s), for client-side prediction.
     pub viewpoint_vel: [f32; 3],
@@ -68,7 +79,7 @@ pub struct Packet {
     pub confidence: f32,
     /// Measured camera frame rate × 1000.
     pub cam_fps_milli: u32,
-    /// Zero in v1.
+    /// Zero.
     pub reserved: u32,
 }
 
@@ -98,13 +109,301 @@ const _: () = assert!(offset_of!(Packet, reserved) == 124);
 /// Maximum extrapolation [`Packet::predict_viewpoint`] will apply.
 pub const MAX_PREDICT_S: f32 = 0.05;
 
-/// Why bytes could not be decoded as a [`Packet`].
+/// First four bytes of the raw block.
+pub const RAW_MAGIC: [u8; 4] = *b"GLR1";
+/// Raw block version this crate writes.
+pub const RAW_VERSION: u16 = 1;
+/// Size of the raw block this crate writes. It may grow at the end: see [`Raw::len`].
+pub const RAW_LEN: usize = 192;
+
+/// Bits of [`Raw::flags`]. Readers must ignore bits they do not know.
+pub mod raw_flags {
+    /// The face detector ran on this frame (it does on acquisition, not on every frame).
+    pub const DETECTED: u32 = 1 << 0;
+}
+
+/// What lies behind a [`Packet`], for a client that wants to handle more itself. Follows the
+/// packet in the same message, so the two always describe the same frame. 192 bytes,
+/// `#[repr(C)]`, little-endian. Same frame and units as the packet.
+///
+/// * `raw_*`: measured on this frame alone, no smoothing, no correction.
+/// * `smooth_*`: smoothed, no correction: what `viewpoint` and the eyes were before version 2.
+/// * The settings never affect either. (`head_pos` and `head_quat` in the packet are smoothed and
+///   no setting affects them, so they are not repeated here.)
+///
+/// The pose fields are valid when the packet has [`flags::FACE`]; the settings always are.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct Raw {
+    /// [`RAW_MAGIC`].
+    pub magic: [u8; 4],
+    /// [`RAW_VERSION`] of the writer.
+    pub version: u16,
+    /// Bytes in the writer's block, at least [`RAW_LEN`]; fields past the ones a reader knows are
+    /// skipped.
+    pub len: u16,
+    /// [`raw_flags`] bits.
+    pub flags: u32,
+    /// How well the head pose fits the landmarks: RMS error (px).
+    pub fit_rms_px: f32,
+    /// Eye midpoint (m).
+    pub raw_viewpoint: [f32; 3],
+    pub raw_eye_l: [f32; 3],
+    pub raw_eye_r: [f32; 3],
+    /// Head centre (m).
+    pub raw_head_pos: [f32; 3],
+    /// Head orientation quaternion `x, y, z, w`.
+    pub raw_head_quat: [f32; 4],
+    /// Smoothed eye midpoint (m), uncorrected.
+    pub smooth_viewpoint: [f32; 3],
+    /// d(smooth_viewpoint)/dt (m/s).
+    pub smooth_viewpoint_vel: [f32; 3],
+    pub smooth_eye_l: [f32; 3],
+    pub smooth_eye_r: [f32; 3],
+    /// Setting: share of the eye motion kept when the head turns or nods (1 = all of it).
+    pub turn_gain: f32,
+    /// Setting: neck pivot → eye midpoint, head axes (m; +X right ear, +Y up, +Z out of the back).
+    pub turn_pivot: [f32; 3],
+    /// Setting: scale of the eye's distance change around `z_ref` (1 = unchanged).
+    pub z_gain: f32,
+    /// Setting: the distance (m) that `z_gain` leaves alone.
+    pub z_ref: f32,
+    /// Camera timestamp → frame in glassd's hands (ns).
+    pub t_deliver_ns: u32,
+    /// Stage times (ns); 0 for a stage that did not run.
+    pub t_detect_ns: u32,
+    pub t_warp_ns: u32,
+    pub t_landmarks_ns: u32,
+    pub t_solve_ns: u32,
+    pub t_filter_ns: u32,
+    /// Zero.
+    pub reserved: [u32; 4],
+}
+
+// ---- layout contract (mirrored in include/glass.h) ----
+const _: () = assert!(size_of::<Raw>() == RAW_LEN);
+const _: () = assert!(offset_of!(Raw, magic) == 0);
+const _: () = assert!(offset_of!(Raw, version) == 4);
+const _: () = assert!(offset_of!(Raw, len) == 6);
+const _: () = assert!(offset_of!(Raw, flags) == 8);
+const _: () = assert!(offset_of!(Raw, fit_rms_px) == 12);
+const _: () = assert!(offset_of!(Raw, raw_viewpoint) == 16);
+const _: () = assert!(offset_of!(Raw, raw_eye_l) == 28);
+const _: () = assert!(offset_of!(Raw, raw_eye_r) == 40);
+const _: () = assert!(offset_of!(Raw, raw_head_pos) == 52);
+const _: () = assert!(offset_of!(Raw, raw_head_quat) == 64);
+const _: () = assert!(offset_of!(Raw, smooth_viewpoint) == 80);
+const _: () = assert!(offset_of!(Raw, smooth_viewpoint_vel) == 92);
+const _: () = assert!(offset_of!(Raw, smooth_eye_l) == 104);
+const _: () = assert!(offset_of!(Raw, smooth_eye_r) == 116);
+const _: () = assert!(offset_of!(Raw, turn_gain) == 128);
+const _: () = assert!(offset_of!(Raw, turn_pivot) == 132);
+const _: () = assert!(offset_of!(Raw, z_gain) == 144);
+const _: () = assert!(offset_of!(Raw, z_ref) == 148);
+const _: () = assert!(offset_of!(Raw, t_deliver_ns) == 152);
+const _: () = assert!(offset_of!(Raw, t_detect_ns) == 156);
+const _: () = assert!(offset_of!(Raw, t_warp_ns) == 160);
+const _: () = assert!(offset_of!(Raw, t_landmarks_ns) == 164);
+const _: () = assert!(offset_of!(Raw, t_solve_ns) == 168);
+const _: () = assert!(offset_of!(Raw, t_filter_ns) == 172);
+const _: () = assert!(offset_of!(Raw, reserved) == 176);
+
+impl Raw {
+    /// An empty block: header set, identity orientation, gains of 1, everything else zero.
+    pub const fn new_empty() -> Self {
+        Self {
+            magic: RAW_MAGIC,
+            version: RAW_VERSION,
+            len: RAW_LEN as u16,
+            flags: 0,
+            fit_rms_px: 0.0,
+            raw_viewpoint: [0.0; 3],
+            raw_eye_l: [0.0; 3],
+            raw_eye_r: [0.0; 3],
+            raw_head_pos: [0.0; 3],
+            raw_head_quat: [0.0, 0.0, 0.0, 1.0],
+            smooth_viewpoint: [0.0; 3],
+            smooth_viewpoint_vel: [0.0; 3],
+            smooth_eye_l: [0.0; 3],
+            smooth_eye_r: [0.0; 3],
+            turn_gain: 1.0,
+            turn_pivot: [0.0; 3],
+            z_gain: 1.0,
+            z_ref: 0.0,
+            t_deliver_ns: 0,
+            t_detect_ns: 0,
+            t_warp_ns: 0,
+            t_landmarks_ns: 0,
+            t_solve_ns: 0,
+            t_filter_ns: 0,
+            reserved: [0; 4],
+        }
+    }
+
+    /// Parse a raw block (the bytes after the packet). `bytes` may be unaligned.
+    fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let bad_len = DecodeError::BadLength(PACKET_LEN + bytes.len());
+        let Some(known) = bytes.get(..RAW_LEN) else {
+            return Err(bad_len);
+        };
+        let r: Raw = bytemuck::pod_read_unaligned(known);
+        if r.magic != RAW_MAGIC {
+            return Err(DecodeError::BadMagic);
+        }
+        if r.version == 0 {
+            return Err(DecodeError::UnsupportedVersion(0));
+        }
+        // Also catches a message cut short by a small receive buffer.
+        if r.len as usize != bytes.len() {
+            return Err(bad_len);
+        }
+        Ok(r)
+    }
+}
+
+impl Default for Raw {
+    fn default() -> Self {
+        Self::new_empty()
+    }
+}
+
+/// Size of a packet with its raw block.
+pub const FULL_LEN: usize = PACKET_LEN + RAW_LEN;
+
+/// A packet and its raw block, as they lie in one message.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct Full {
+    pub packet: Packet,
+    pub raw: Raw,
+}
+
+const _: () = assert!(size_of::<Full>() == FULL_LEN);
+const _: () = assert!(offset_of!(Full, raw) == PACKET_LEN);
+
+impl Full {
+    /// The wire bytes of packet + raw block, borrowed without copying.
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8] {
+        bytemuck::bytes_of(self)
+    }
+}
+
+/// Parse a message in either form: a packet, or a packet followed by its raw block.
+pub fn decode_full(bytes: &[u8]) -> Result<(Packet, Option<Raw>), DecodeError> {
+    let Some((packet, rest)) = bytes.split_at_checked(PACKET_LEN) else {
+        return Err(DecodeError::BadLength(bytes.len()));
+    };
+    let packet = Packet::decode(packet)?;
+    if rest.is_empty() {
+        return Ok((packet, None));
+    }
+    Ok((packet, Some(Raw::decode(rest)?)))
+}
+
+/// Legal ranges of the settings. glassd clamps to them.
+pub mod limits {
+    pub const TURN_GAIN: (f32, f32) = (0.0, 1.0);
+    pub const Z_GAIN: (f32, f32) = (0.0, 2.0);
+    /// Metres.
+    pub const Z_REF: (f32, f32) = (0.1, 3.0);
+}
+
+/// First four bytes of every client → glassd message.
+pub const CONTROL_MAGIC: [u8; 4] = *b"GLC1";
+/// Control message version this crate writes.
+pub const CONTROL_VERSION: u16 = 1;
+/// Exact size of a control message.
+pub const CONTROL_LEN: usize = 16;
+
+/// Values of [`Control::op`]. glassd ignores ones it does not know.
+pub mod ops {
+    /// `value` ≠ 0: append the raw block to this client's packets; 0: stop. This client only.
+    pub const RAW: u16 = 1;
+    /// Set the turn gain, for every client.
+    pub const TURN_GAIN: u16 = 2;
+    /// Set the distance gain, for every client.
+    pub const Z_GAIN: u16 = 3;
+    /// Set the distance (m) the distance gain leaves alone, for every client.
+    pub const Z_REF: u16 = 4;
+    /// The same, to the user's distance now (`value` unused). Ignored while no face is tracked.
+    pub const Z_REF_HERE: u16 = 5;
+}
+
+/// A client → glassd message. 16 bytes, `#[repr(C)]`, little-endian. Never required: a client that
+/// sends nothing gets the corrected packets.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct Control {
+    /// [`CONTROL_MAGIC`].
+    pub magic: [u8; 4],
+    /// [`CONTROL_VERSION`] of the writer.
+    pub version: u16,
+    /// One of [`ops`].
+    pub op: u16,
+    /// The operand; must be finite.
+    pub value: f32,
+    /// Zero.
+    pub reserved: u32,
+}
+
+const _: () = assert!(size_of::<Control>() == CONTROL_LEN);
+const _: () = assert!(offset_of!(Control, magic) == 0);
+const _: () = assert!(offset_of!(Control, version) == 4);
+const _: () = assert!(offset_of!(Control, op) == 6);
+const _: () = assert!(offset_of!(Control, value) == 8);
+const _: () = assert!(offset_of!(Control, reserved) == 12);
+
+impl Control {
+    pub const fn new(op: u16, value: f32) -> Self {
+        Self {
+            magic: CONTROL_MAGIC,
+            version: CONTROL_VERSION,
+            op,
+            value,
+            reserved: 0,
+        }
+    }
+
+    /// Ask for (or stop) the raw block on this connection.
+    pub const fn raw(on: bool) -> Self {
+        Self::new(ops::RAW, if on { 1.0 } else { 0.0 })
+    }
+
+    /// The wire bytes.
+    #[inline]
+    pub fn encode(&self) -> [u8; CONTROL_LEN] {
+        bytemuck::cast(*self)
+    }
+
+    /// Parse one control message. A non-finite value is refused: it must never reach the maths.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        if bytes.len() != CONTROL_LEN {
+            return Err(DecodeError::BadLength(bytes.len()));
+        }
+        let c: Control = bytemuck::pod_read_unaligned(bytes);
+        if c.magic != CONTROL_MAGIC {
+            return Err(DecodeError::BadMagic);
+        }
+        if c.version == 0 {
+            return Err(DecodeError::UnsupportedVersion(0));
+        }
+        if !c.value.is_finite() {
+            return Err(DecodeError::BadValue);
+        }
+        Ok(c)
+    }
+}
+
+/// Why bytes could not be decoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeError {
-    /// Not exactly [`PACKET_LEN`] bytes.
+    /// Not the length this kind of message has.
     BadLength(usize),
-    /// First four bytes are not [`MAGIC`].
+    /// The first four bytes are not the expected magic.
     BadMagic,
+    /// A control value is NaN or infinite.
+    BadValue,
     /// Version field is 0 (never valid).
     UnsupportedVersion(u16),
 }
@@ -112,9 +411,10 @@ pub enum DecodeError {
 impl core::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::BadLength(n) => write!(f, "packet is {n} bytes, expected {PACKET_LEN}"),
-            Self::BadMagic => write!(f, "bad magic (not a glass v1 packet)"),
-            Self::UnsupportedVersion(v) => write!(f, "unsupported packet version {v}"),
+            Self::BadLength(n) => write!(f, "wrong length: {n} bytes"),
+            Self::BadMagic => write!(f, "bad magic (not a glass message)"),
+            Self::BadValue => write!(f, "control value is not finite"),
+            Self::UnsupportedVersion(v) => write!(f, "unsupported version {v}"),
         }
     }
 }
@@ -269,7 +569,7 @@ mod tests {
     fn wire_bytes_are_little_endian_at_documented_offsets() {
         let b = sample().encode();
         assert_eq!(&b[0..4], b"GLS1");
-        assert_eq!(u16::from_le_bytes([b[4], b[5]]), 1);
+        assert_eq!(u16::from_le_bytes([b[4], b[5]]), 2);
         assert_eq!(&b[8..16], &0x0102_0304_0506_0708u64.to_le_bytes());
         assert_eq!(&b[120..124], &30_000u32.to_le_bytes());
     }
@@ -310,8 +610,71 @@ mod tests {
         let mut b = sample().encode();
         b[4..6].copy_from_slice(&0u16.to_le_bytes());
         assert_eq!(Packet::decode(&b), Err(DecodeError::UnsupportedVersion(0)));
-        b[4..6].copy_from_slice(&2u16.to_le_bytes());
-        assert_eq!(Packet::decode(&b).unwrap().version, 2);
+        for v in [1u16, 2, 3] {
+            b[4..6].copy_from_slice(&v.to_le_bytes());
+            assert_eq!(Packet::decode(&b).unwrap().version, v);
+        }
+    }
+
+    fn full() -> Full {
+        Full {
+            packet: sample(),
+            raw: Raw {
+                raw_viewpoint: [0.1, 0.2, 0.3],
+                turn_gain: 0.4,
+                t_filter_ns: 0x0102_0304,
+                ..Raw::new_empty()
+            },
+        }
+    }
+
+    #[test]
+    fn full_message_is_the_packet_then_the_raw_block() {
+        let f = full();
+        let b = f.as_bytes();
+        assert_eq!(b.len(), 320);
+        assert_eq!(b[..128], sample().encode());
+        assert_eq!(&b[128..132], b"GLR1");
+        assert_eq!(u16::from_le_bytes([b[134], b[135]]), 192);
+        assert_eq!(&b[128 + 128..128 + 132], &0.4f32.to_le_bytes());
+        assert_eq!(&b[128 + 172..128 + 176], &0x0102_0304u32.to_le_bytes());
+        assert_eq!(decode_full(b).unwrap(), (f.packet, Some(f.raw)));
+        assert_eq!(decode_full(&b[..128]).unwrap(), (f.packet, None));
+        // A reader of the default form never mistakes it for a packet.
+        assert_eq!(Packet::decode(b), Err(DecodeError::BadLength(320)));
+    }
+
+    #[test]
+    fn raw_block_may_grow_but_never_be_cut_short() {
+        let mut b = [0u8; 400];
+        b[..320].copy_from_slice(full().as_bytes());
+        b[134..136].copy_from_slice(&272u16.to_le_bytes()); // a later version's longer block
+        let (p, r) = decode_full(&b).unwrap();
+        assert_eq!((p, r.unwrap().turn_gain), (sample(), 0.4));
+        // The same message truncated, in the new part and in the known part.
+        assert_eq!(decode_full(&b[..390]), Err(DecodeError::BadLength(390)));
+        assert_eq!(decode_full(&b[..200]), Err(DecodeError::BadLength(200)));
+        assert_eq!(decode_full(&b[..100]), Err(DecodeError::BadLength(100)));
+        b[128] = b'X';
+        assert_eq!(decode_full(&b), Err(DecodeError::BadMagic));
+    }
+
+    #[test]
+    fn control_round_trip_and_rejects() {
+        let c = Control::new(ops::TURN_GAIN, 0.4);
+        let mut b = c.encode();
+        assert_eq!((b.len(), &b[..4]), (16, &b"GLC1"[..]));
+        assert_eq!(&b[6..12], &[2, 0, 0xcd, 0xcc, 0xcc, 0x3e]);
+        assert_eq!(Control::decode(&b), Ok(c));
+        assert_eq!(Control::raw(true), Control::new(1, 1.0));
+        assert_eq!(Control::raw(false), Control::new(1, 0.0));
+        assert_eq!(Control::decode(&b[..15]), Err(DecodeError::BadLength(15)));
+        for v in [f32::NAN, f32::INFINITY] {
+            let bad = Control::new(ops::Z_REF, v).encode();
+            assert_eq!(Control::decode(&bad), Err(DecodeError::BadValue));
+        }
+        b[0] = b'x';
+        assert_eq!(Control::decode(&b), Err(DecodeError::BadMagic));
     }
 
     #[test]
