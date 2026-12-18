@@ -90,7 +90,7 @@
 | | ort (ONNX Runtime) | tract | burn (+wgpu) |
 |---|---|---|---|
 | Impl | C++ runtime, Rust bindings | pure Rust | pure Rust |
-| Speed (tiny CNNs, CPU) | fastest (MLAS, XNNPACK) | ~1.5–3× slower (estimate) | GPU dispatch overhead dominates small models |
+| Speed (tiny CNNs, CPU) | fastest (MLAS, XNNPACK) | 1.6–2.4× slower (measured, glass 2026-12-17) | GPU dispatch overhead dominates small models |
 | Accel | CUDA, TensorRT, OpenVINO, ROCm, XNNPACK EPs | NEON/AVX kernels | Vulkan/Metal via wgpu |
 | Cons | native lib to ship/link | fewer ops, slower | young, model import limits |
 - ort chosen for: `glass` (behind a Backend trait so tract can be swapped in)
@@ -99,6 +99,12 @@
   arm64; CUDA/TensorRT builds exist for x86_64 and aarch64). M2: FaceMeshV2 landmarks 5.6 ms at full
   clock (4 threads, real crops; constant inputs run ~1.7× faster — benchmark with real data), ~9 ms at
   a 30 fps duty cycle under schedutil. Safe `Session::run` allocates (~8 per call).
+  *Update 2026-12-17 (glass Plan 05):* 2.8 ms after rewriting PRelu at load (exact; ORT's CPU PRelu
+  was ~64 % of the model — see `algo.md` "PRelu rewrite"), so G2 is met without XNNPACK.
+- tract measured (glass Plan 05 T7, M2, same FaceMeshV2 model, tract-onnx 0.23.11): output equal to
+  ORT within 0.0001 px; 2.0–2.4× slower single-threaded, 1.6–1.7× with its 4-thread
+  `multithread-mm` matmul pool (process-wide executor). A crate rebuild costs ~130 s. Keep it as
+  a no-native-library fallback, not a speed option.
 - Face models used by glass (fetched by `glass/tools/fetch_models.sh`, sha256-pinned, never committed):
   PINTO_model_zoo 410 FaceMeshV2 (478 points incl. iris, 256², Apache-2.0), Qualcomm AI Hub
   MediaPipe-Face BlazeFace export (256², logit scores), MediaPipe canonical face mesh (468 vertices, cm).

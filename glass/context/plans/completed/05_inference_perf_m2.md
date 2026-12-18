@@ -1,6 +1,6 @@
 # Plan 05 — Inference performance on the M2 (meet G2)
 
-> **Status**: in-progress
+> **Status**: done
 > **Created**: 2026-12-17
 > **Revised**: 2026-12-17 — T4 and T9 run on `glassd --replay` of a recorded clip (Plan 08) instead of a person at the webcam (user request after T4 was stopped); Plan 05 now depends on Plan 08.
 > **Revised**: 2026-12-17 — added T12, pin the landmark-run threads to distinct P-cores (user decision after T4 found the 2.2× slow mode correlates with the main thread sharing a P-core with a pool worker).
@@ -524,6 +524,8 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 1. **Is the effect above noise?** The p50 effect of uclamp (9.1 → 5.6 ms) is ~20× the T9
    run-to-run spread (±0.15 ms). Wave 2 effects must be checked against `lm_timing`'s own
    spread, measured in T1.
+   *RESOLVED (T7–T9): every Wave 2 effect was measured in interleaved rounds (3 per arm); the
+   PRelu rewrite moved p50 by 2.8–2.9 ms against a round-to-round spread of ≤ 0.17 ms.*
 2. ~~**Why is p99 worse with uclamp 1024 in the probe (12.6–13.3 ms vs 10.2–12.5 ms)?**~~ RESOLVED (T1): not reproduced. 1024's p99 was 5.86–6.20 ms over 6 runs (pinned and unpinned), vs 9.56–10.43 without a clamp; the probe's tail was noise. Possibly the
    `--gap-ms 25` sleep wake-up landing on a cluster mid-transition, or other load. *How we'll settle
    it*: T1's 3-run matrix with the frequency trace; if it holds, T4's live p99 decides whether it
@@ -531,19 +533,28 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 3. **Power.** uclamp 1024 runs the P-cluster at 3.2 GHz for ~6 ms of every 33 ms. *T1 (2026-12-17): worse than that. The cluster read ≥ 2.9 GHz in 57–70 % of samples and stays up through most idle gaps, and 768 is 23 % slower, so it can't stand in. A tracker follow-up covers the battery measurement.* *Mitigation*: T1
    checks whether 768 is enough; a Notes line records the duty cycle. A battery measurement is a
    follow-up if the user wants it.
+   *Deferred — tracker Follow-ups (battery cost; whether the floor is still needed at 2.8 ms).*
 4. **Does the clamp survive** a cgroup with `cpu.uclamp.min`/`max` set lower (e.g. a systemd unit
    later)? *Mitigation*: T2 logs `effective uclamp.min` read back from `/proc`, not the requested value.
+   *Deferred — no cgroup limit is in use; the logged effective value will show it if one appears.*
 5. **The ORT source build may fail** (python 3.15, gcc 16 are newer than ORT's CI). *Mitigation*:
    record the failure and fix attempts in the tracker; if it can't build in reasonable effort, T6 is
    `blocked` with the reason and Wave 2 continues with T7/T8.
+   *RESOLVED differently: the build was never attempted (Claude Code's auto mode refused the clone
+   and build); T6 skipped by the user's decision once T9 met G2 without it.*
 6. **Feature-gated code rots** if the gate never builds it. *Mitigation*: T7's `tract` feature is
    pure Rust — add `cargo clippy -p glass-track --features tract` to the gate if adopted (Rule A.5);
    the `xnnpack` feature can't be in the gate (needs the source build) — say so in README.
+   *RESOLVED: tract was not adopted, so it is not in the gate (clippy with `--features tract` was
+   run by hand at each P5 commit); no `xnnpack` feature was added.*
 7. **Human needed** for T6 (installing build tools) and T8 (a python venv); ask at the start of
    each. *Revised 2026-12-17: T4 and T9 no longer need a face in view; they run on Plan 08's replay.*
+   *RESOLVED: T8's rewrite was done in Rust (no Python venv); T6 skipped.*
 8. **Replay is not the camera.** Replay's `t_capture_ns` is the tick time, so it leaves out the
    driver→DQBUF delivery and camera jitter, and the clip freezes lighting and pose. *How we'll
    settle it*: Plan 08 T5 measures replay vs live parity; the G2 verdict (T9) cites it.
+   *RESOLVED: GOALS G2 (T9) cites Plan 08 T5 (+0.06 to +0.15 ms at p50); a live confirmation is a
+   tracker follow-up.*
 
 ---
 
@@ -556,11 +567,11 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 - [x] T11: `lm_timing --clip` times all clip frames with tracker ROIs; clip vs single-frame p50 recorded (3 runs each, both gaps)
 - [x] T12: main + landmark workers pinned to distinct P-cores (masks read back); replay 3 × 1000 + 10 000 with no slow window and p99 < 8 ms, or the refutation recorded
 - [x] T5: per-op profile summary recorded; total within 10 % of `lm_timing`
-- [ ] T6: XNNPACK build reproducible from `tools/build_ort_xnnpack.sh`; p50 and parity recorded (or `blocked` with reason)
+- [x] T6: XNNPACK build reproducible from `tools/build_ort_xnnpack.sh`; p50 and parity recorded (or `blocked` with reason) — **skipped** with reason (user, 2026-12-17: G2 met without it; tracker row 6)
 - [x] T7: tract p50 and parity recorded; default build unaffected
 - [x] T8: every candidate has a p50 + parity row, negatives included (or parts skipped with T5's evidence)
 - [x] T9: winner adopted; replay 3 × 1000 + 10 000; G2 verdict in GOALS, citing Plan 08 T5 parity
 - [x] T10: README/GOALS/ort.md/distilled/pitfalls updated and re-read
-- [ ] All: the project gate (Rule A) passes on the final commit
-- [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
-- [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
+- [x] All: the project gate (Rule A) passes on the final commit
+- [x] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
+- [x] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

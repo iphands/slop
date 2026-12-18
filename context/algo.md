@@ -198,3 +198,16 @@ and camera control points. Refine with Gauss-Newton/Levenberg–Marquardt on rep
 (6 params: axis-angle + t), 3–5 iterations, warm-started from last frame's pose when tracking.
 Use only rigid landmarks (no jaw/lips) for face pose.
 Ref: Lepetit, Moreno-Noguer, Fua, IJCV 2009.
+
+### PRelu rewrite (exact, for runtimes with a slow PRelu kernel)
+`PRelu(x, s) = x if x ≥ 0 else s·x`, slope `s` per channel. Three exact rewrites (each output
+element is still exactly `x` or `s·x`, so no rounding change):
+- every slope ≤ 1: `Max(x, s·x)` — for x ≥ 0, s·x ≤ x; for x < 0, s·x ≥ x. 2 ops.
+- every slope ≥ 1: `Min(x, s·x)` — the mirror case. 2 ops.
+- any slope: `Relu(x) + s·Min(x, 0)`. 4 ops.
+Pick per node from the slope initializer's min/max (only slopes on both sides of 1 need the
+4-op form; negative slopes are fine for `Max`). On ORT
+1.31's CPU EP (M2), 69 PRelu nodes were ~64 % of FaceMeshV2's time; rewritten (26 × 2-op,
+43 × 4-op) the model ran 5.7 → 2.8 ms. Profile per op first: a "cheap" element-wise op can
+dominate. Done on the ONNX protobuf bytes at load (copy untouched fields verbatim).
+Sources: glass `crates/glass-track/src/onnx_rewrite.rs`, Plan 05 T5/T8.
