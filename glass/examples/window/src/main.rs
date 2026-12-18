@@ -1,10 +1,11 @@
 //! glass-window — the glass demo client: a lit 3D box room seen through the monitor as if it
 //! were a pane of glass (Kooima off-axis projection driven by the viewer's eye position).
 
+use std::io::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use clap::Parser;
 use glam::Vec3;
 use glass_window::config;
@@ -92,6 +93,14 @@ struct Args {
     /// Start with the upper-left stats line hidden (S toggles it).
     #[arg(long)]
     no_stats: bool,
+    /// Glass-to-glass test (Plan 12): flash the whole window black/white and write each change
+    /// as a `t_present_ns,level` CSV line (`CLOCK_MONOTONIC`, after present returns). Pair it with
+    /// `glass-probe --luma-log` and `tools/g2g.py`.
+    #[arg(long, value_name = "CSV")]
+    flash_log: Option<std::path::PathBuf>,
+    /// Flash: time between changes (ms), plus 0–100 ms of pseudo-random jitter.
+    #[arg(long, default_value_t = 300.0)]
+    flash_ms: f64,
     /// Damp the eye's distance: z' = z_ref + G·(z − z_ref). 1 = true window (default), 0.3–0.5
     /// calms the zoom when leaning in/out, 0 pins it. Overrides `[window] z_gain`; keys [ / ]
     /// step it by 0.1 at run time.
@@ -101,6 +110,28 @@ struct Args {
     /// (default 600); R sets it to the current eye distance.
     #[arg(long, value_name = "MM", value_parser = parse_z_ref_mm)]
     z_ref_mm: Option<f32>,
+}
+
+/// `--flash-log` state: the current level, when it next flips, and the CSV.
+#[derive(Debug)]
+struct Flash {
+    log: std::io::BufWriter<std::fs::File>,
+    white: bool,
+    next_s: f64,
+    period_s: f64,
+    rng: u64,
+    /// The level changed in the frame being presented: log it after present returns.
+    pending: bool,
+}
+
+impl Flash {
+    /// 0..1, xorshift64.
+    fn jitter(&mut self) -> f64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng >> 11) as f64 / (1u64 << 53) as f64
+    }
 }
 
 #[derive(Debug)]
@@ -140,6 +171,7 @@ struct App {
     hud_text: String,
     hud_at: Instant,
     show_hud: bool,
+    flash: Option<Flash>,
     /// CPU frame time (acquire → present returned) and present-to-present interval, ms.
     cpu_ms: Samples,
     present_ms: Samples,
@@ -360,6 +392,21 @@ impl App {
             };
             glass_window::hud::layout(&self.hud_text, win, avail_w, &mut self.console_quads);
         }
+        if let Some(fl) = self.flash.as_mut() {
+            if now_s >= fl.next_s {
+                fl.white = !fl.white;
+                fl.pending = true;
+                fl.next_s = now_s + fl.period_s + 0.1 * fl.jitter();
+            }
+            let v = if fl.white { 1.0 } else { 0.0 };
+            self.console_quads.clear();
+            self.console_quads.push(glass_window::console::GlyphInst {
+                rect: [0.0, 0.0, win.0 as f32, win.1 as f32],
+                color: [v, v, v, 1.0],
+                glyph: glass_window::console::SOLID,
+                _pad: [0; 3],
+            });
+        }
         if let Some(ov) = self.overlay.as_mut()
             && !self.console_quads.is_empty()
         {
@@ -396,6 +443,18 @@ impl App {
         gpu.window.pre_present_notify();
         gpu.queue.present(frame); // wgpu 31: presentation moved to Queue
         gpu.after_present();
+        if let Some(fl) = self.flash.as_mut()
+            && fl.pending
+        {
+            fl.pending = false;
+            let t = glass_client::now_monotonic_ns();
+            // Flushed per edge (~3/s) so the CSV is complete however the window exits.
+            if let Err(e) =
+                writeln!(fl.log, "{t},{}", u8::from(fl.white)).and_then(|()| fl.log.flush())
+            {
+                tracing::error!("flash log: {e}");
+            }
+        }
         let now = Instant::now();
         let cpu = (now - t_start).as_secs_f64() * 1e3;
         self.cpu_ms.push(cpu as f32);
@@ -735,6 +794,23 @@ fn main() -> Result<()> {
     console.push(0.0, "H: keys");
     console.set_help(args.show_keys);
     let show_hud = !args.no_stats;
+    let flash = match &args.flash_log {
+        Some(p) => {
+            let f = std::fs::File::create(p).with_context(|| format!("create {}", p.display()))?;
+            let mut log = std::io::BufWriter::new(f);
+            writeln!(log, "t_present_ns,level")?;
+            tracing::info!(path = %p.display(), period_ms = args.flash_ms, "flash test");
+            Some(Flash {
+                log,
+                white: false,
+                next_s: 1.0, // let the window settle first
+                period_s: args.flash_ms / 1e3,
+                rng: glass_client::now_monotonic_ns() | 1,
+                pending: false,
+            })
+        }
+        None => None,
+    };
     tracing::info!(view = start_layout.label(), "view");
     let mut app = App {
         args,
@@ -765,6 +841,7 @@ fn main() -> Result<()> {
         hud_text: String::new(),
         hud_at: Instant::now(),
         show_hud,
+        flash,
         overlay: None,
         cpu_ms: Samples::with_capacity(1 << 16),
         present_ms: Samples::with_capacity(1 << 16),

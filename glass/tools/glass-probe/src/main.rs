@@ -58,6 +58,10 @@ struct Args {
     /// also written to `<record>.cues` as `frame_index cue` lines).
     #[arg(long, requires = "record", value_parser = ["still", "moves"])]
     prompts: Option<String>,
+    /// Write one CSV line per frame — `seq,t_ts_ns,t_dq_ns,luma_mean,bytes` (`CLOCK_MONOTONIC` ns;
+    /// luma empty for MJPEG) — for the glass-to-glass flash test (`tools/g2g.py`, Plan 12).
+    #[arg(long)]
+    luma_log: Option<PathBuf>,
 }
 
 /// Frames streamed but not recorded at the start, so auto-exposure settles (~2 s at 30 fps).
@@ -181,6 +185,24 @@ fn fps_ok(delivered: f64, nominal: f64) -> bool {
 }
 
 /// Copy the visible luma (width × height) out of a strided Y plane. YUYV: luma at even bytes.
+/// Mean luma over every 4th pixel of every 4th row (raw formats; `None` for MJPEG).
+fn luma_mean(fourcc: [u8; 4], y: &[u8], stride: usize, w: usize, h: usize) -> Option<f64> {
+    let step = match &fourcc {
+        b"YUYV" => 8, // Y0 U Y1 V: luma at even bytes, every 4th pixel = every 8th byte
+        b"NV12" | b"GREY" => 4,
+        _ => return None,
+    };
+    let (mut sum, mut n) = (0u64, 0u64);
+    for row in (0..h).step_by(4) {
+        let line = &y[row * stride..][..w * step / 4];
+        for &v in line.iter().step_by(step) {
+            sum += v as u64;
+            n += 1;
+        }
+    }
+    (n > 0).then(|| sum as f64 / n as f64)
+}
+
 fn extract_luma(fourcc: [u8; 4], y: &[u8], stride: usize, w: usize, h: usize, out: &mut Vec<u8>) {
     out.clear();
     for row in 0..h {
@@ -344,6 +366,15 @@ fn run(args: Args) -> Result<bool> {
         (Some(_), Some(kind)) => cues(kind, neg.mode.fps(), args.frames),
         _ => Vec::new(),
     };
+    let mut luma_log = match &args.luma_log {
+        Some(p) => {
+            let f = std::fs::File::create(p).with_context(|| format!("create {}", p.display()))?;
+            let mut w = std::io::BufWriter::new(f);
+            writeln!(w, "seq,t_ts_ns,t_dq_ns,luma_mean,bytes")?;
+            Some(w)
+        }
+        None => None,
+    };
     let warmup = if rec.is_some() { RECORD_WARMUP } else { 0 };
     let mut mono = true;
     for k in 0..warmup + args.frames {
@@ -359,6 +390,24 @@ fn run(args: Args) -> Result<bool> {
             sequence: f.sequence,
             drained: f.drained,
         });
+        if let Some(w) = luma_log.as_mut() {
+            let m = luma_mean(
+                f.fourcc,
+                f.y,
+                f.stride as usize,
+                f.width as usize,
+                f.height as usize,
+            );
+            let m = m.map_or(String::new(), |m| format!("{m:.2}"));
+            writeln!(
+                w,
+                "{},{},{},{m},{}",
+                f.sequence,
+                f.t_ns,
+                f.t_dqbuf_ns,
+                f.data.len()
+            )?;
+        }
         if args.snapshot.is_some() && i + 1 == args.frames {
             extract_luma(
                 f.fourcc,
@@ -398,6 +447,9 @@ fn run(args: Args) -> Result<bool> {
     }
     let ts_src = cap.timestamp_source();
     drop(cap);
+    if let Some(mut w) = luma_log.take() {
+        w.flush()?;
+    }
 
     let r = analyse(&samples).context("need at least 2 frames")?;
     println!(
@@ -515,6 +567,17 @@ mod tests {
         pack_nv12(&y, &uv, 6, 4, 2, &mut out);
         assert_eq!(out, [0, 1, 2, 3, 6, 7, 8, 9, 100, 101, 102, 103]);
         assert_eq!(out.len(), 4 * 2 * 3 / 2);
+    }
+
+    #[test]
+    fn luma_mean_samples_every_4th_pixel_and_row() {
+        // 8x8 GREY, stride 10: value = column; sampled columns 0 and 4 → mean 2.
+        let grey: Vec<u8> = (0..80).map(|i| (i % 10) as u8).collect();
+        assert_eq!(luma_mean(*b"GREY", &grey, 10, 8, 8), Some(2.0));
+        // 8x4 YUYV, stride 16: luma = 200 at even bytes, chroma 0 must not count.
+        let yuyv: Vec<u8> = (0..64).map(|i| if i % 2 == 0 { 200 } else { 0 }).collect();
+        assert_eq!(luma_mean(*b"YUYV", &yuyv, 16, 8, 4), Some(200.0));
+        assert_eq!(luma_mean(*b"MJPG", &yuyv, 16, 8, 4), None);
     }
 
     fn samples(period: u64, n: u32) -> Vec<Sample> {

@@ -21,6 +21,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
 - **Plan 09** — Clock floor vs power: in progress, 1/4 tasks done; T1 done (`tools/smc_power.py`; glassd at 30 fps adds ~5.8 W system power over idle); next T2 (the matrix — tell the user first, laptop idle). Then Plan 06.
+- **Plan 12** — Glass-to-glass latency on cosmo: in progress, 0/2 tasks done; T1 tools landed, first (windowed) run too faint; next a fullscreen / camera-at-TV run with the user.
 - **Plan 10** — On-screen console in glass-window: in progress, 2/4 tasks done; T3 + T4 (stats line upper-left) code landed and captured; both wait on the user's live key check (keys incl. `S`).
 
 ## Plans <!-- hp:plans -->
@@ -40,7 +41,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 09 | Clock floor vs power: is `uclamp.min` 1024 still worth it after the PRelu rewrite? | 05, 08 | in-progress | Latency + SMC power for `--uclamp-min` 0/512/768/1024 on replay; keep or lower glassd's default (user decides). |
 | 10 | On-screen console in glass-window: key feedback + key help | 03, 07 | in-progress | 8x8 bitmap-font overlay lower-left: each key echoes its new state; H lists the keys; T4 adds an always-on stats line upper-left. User request 2026-12-17. |
 | 11 | Track from YUYV webcams (cosmo + Logitech C615) | 02, 04 | done | Done 2026-12-17: YUYV → NV12 (0.11 ms) in glassd; tracking default ≥ 640x480; C615 tracks, 29.9 fps with `--exposure locked`; capture→DQBUF ~32 ms (follow-up). |
-| 12 | Glass-to-glass latency on cosmo: measure it, then cut it | 10, 11 | pending | Screen-flash → camera test (window flash, probe luma log, g2g.py); matrix: mode, exposure, TV game mode. User request 2026-12-17. |
+| 12 | Glass-to-glass latency on cosmo: measure it, then cut it | 10, 11 | in-progress | Screen-flash → camera test (window flash, probe luma log, g2g.py); matrix: mode, exposure, TV game mode. User request 2026-12-17. |
 
 ## Dependency Chain
 ```text

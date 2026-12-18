@@ -1,6 +1,6 @@
 # Plan 12 — Glass-to-glass latency on cosmo: measure it, then cut it
 
-> **Status**: pending
+> **Status**: in-progress
 > **Created**: 2026-12-17
 > **Depends on**: Plan 10, Plan 11
 > **Goal**: An absolute screen-flash → camera-frame latency measurement (`glass-window --flash-log` + `glass-probe --luma-log` + `tools/g2g.py`), and numbers for each knob on cosmo (camera mode, exposure, TV picture mode).
