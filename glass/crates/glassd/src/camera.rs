@@ -108,6 +108,8 @@ pub struct CameraOpts<'a> {
     pub mode: Mode,
     pub exposure: Exposure,
     pub buffers: u32,
+    /// Close the camera after this long without a client.
+    pub idle_close: Duration,
 }
 
 const RING: usize = 1024;
@@ -434,14 +436,97 @@ impl<'a> FrameLoop<'a> {
     }
 }
 
+/// How long one wait for a client lasts before looking at `stop` again.
+pub const WAIT_SLICE: Duration = Duration::from_millis(250);
+/// A connection must outlive this to open the camera: another glassd that only looks whether this
+/// one is alive has hung up by then. Small next to the ~1.1 s that opening takes.
+const STAY: Duration = Duration::from_millis(20);
+
+/// Decides when the camera has gone unused for long enough to close it.
+#[derive(Debug)]
+struct IdleTimer {
+    since: Option<u64>,
+    limit_ns: u64,
+}
+
+impl IdleTimer {
+    fn new(limit: Duration) -> Self {
+        Self {
+            since: None,
+            limit_ns: u64::try_from(limit.as_nanos()).unwrap_or(u64::MAX),
+        }
+    }
+
+    /// Call once per frame; true = close now.
+    fn expired(&mut self, wanted: bool, now: u64) -> bool {
+        if wanted {
+            self.since = None;
+            return false;
+        }
+        now.saturating_sub(*self.since.get_or_insert(now)) >= self.limit_ns
+    }
+}
+
+/// Camera mode (Plan 15): the camera is open only while someone is connected, and for
+/// `idle_close` after the last one left. Otherwise this thread sleeps.
 pub fn run(
     server: &mut Server,
     opts: &CameraOpts<'_>,
     tracking: Option<Tracking<'_>>,
     stop: &AtomicBool,
 ) -> Result<()> {
-    let mut cap = Capture::open(opts.path, &opts.mode, opts.buffers)
-        .with_context(|| format!("opening {} as {}", opts.path.display(), opts.mode))?;
+    // Outside the open/close cycle: `seq`, the models and the clients' settings live on.
+    let mut fl = FrameLoop::new(tracking);
+    let mut nv12 = Vec::new();
+    let mut warned_busy = false;
+    tracing::info!("camera closed until a client connects");
+    while !stop.load(Ordering::Relaxed) {
+        if server.wait_client(WAIT_SLICE) == 0 {
+            warned_busy = false;
+            continue;
+        }
+        std::thread::sleep(STAY);
+        if server.wait_client(Duration::ZERO) == 0 {
+            continue;
+        }
+        let cap = match Capture::open(opts.path, &opts.mode, opts.buffers) {
+            Ok(cap) => cap,
+            Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {
+                if !warned_busy {
+                    warned_busy = true;
+                    tracing::warn!(
+                        "{} is in use by another program; retrying while a client waits",
+                        opts.path.display()
+                    );
+                }
+                for _ in 0..4 {
+                    if !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(WAIT_SLICE);
+                    }
+                }
+                continue;
+            }
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("opening {} as {}", opts.path.display(), opts.mode));
+            }
+        };
+        warned_busy = false;
+        stream(server, opts, &mut fl, &mut nv12, cap, stop)?;
+    }
+    Ok(())
+}
+
+/// Track and publish until `stop`, or until no client has been connected for `idle_close`. The
+/// camera closes on return.
+fn stream(
+    server: &mut Server,
+    opts: &CameraOpts<'_>,
+    fl: &mut FrameLoop<'_>,
+    nv12: &mut Vec<u8>,
+    mut cap: Capture,
+    stop: &AtomicBool,
+) -> Result<()> {
     let neg = cap.negotiated();
     let exp = apply_exposure(
         cap.device(),
@@ -451,15 +536,14 @@ pub fn run(
     tracing::info!(mode = %neg.mode, stride = neg.stride, exposure = ?exp, "camera source");
 
     // YUYV cameras (no NV12, e.g. Logitech C615): each frame is converted into this buffer,
-    // allocated once here, before it is tracked (~0.11 ms at 640x480 on a 5950X; Plan 11).
+    // allocated before the first frame, before it is tracked (~0.11 ms at 640x480 on a 5950X;
+    // Plan 11).
     let yuyv = &neg.mode.fourcc == b"YUYV";
     let (w, h) = (neg.mode.width as usize, neg.mode.height as usize);
-    let mut nv12 = if yuyv && tracking.is_some() {
-        vec![0u8; nv12_len(w, h)]
-    } else {
-        Vec::new()
-    };
-    let mut fl = FrameLoop::new(tracking);
+    if yuyv && fl.is_tracking() {
+        nv12.resize(nv12_len(w, h), 0);
+    }
+    let mut idle = IdleTimer::new(opts.idle_close);
     while !stop.load(Ordering::Relaxed) {
         let f = match cap.next_newest(Duration::from_millis(100)) {
             Ok(f) => f,
@@ -472,12 +556,22 @@ pub fn run(
             }
             Err(e) => return Err(e).context("capturing a frame"),
         };
-        if !fl.wanted(server) {
-            continue; // nobody to send it to
+        // With nobody to send it to, the frame is dropped. They are still dequeued, so that a
+        // client coming back gets a fresh one and the exposure stays settled.
+        let wanted = fl.wanted(server);
+        if idle.expired(wanted, f.t_dqbuf_ns) {
+            tracing::info!(
+                "camera closed: no client for {} s",
+                opts.idle_close.as_secs_f64()
+            );
+            return Ok(());
+        }
+        if !wanted {
+            continue;
         }
         let frame = if fl.is_tracking() && yuyv {
-            yuyv_to_nv12(f.y, f.stride as usize, w, h, &mut nv12);
-            Nv12::packed(&nv12, w, h)
+            yuyv_to_nv12(f.y, f.stride as usize, w, h, nv12);
+            Nv12::packed(nv12, w, h)
         } else if fl.is_tracking() {
             let uv =
                 f.uv.context("tracking needs NV12 frames (no chroma plane)")?;
@@ -507,6 +601,22 @@ pub fn run(
 mod tests {
     use super::*;
     use glass_client::Subscriber;
+
+    #[test]
+    fn idle_timer_closes_at_the_limit_and_a_client_resets_it() {
+        const S: u64 = 1_000_000_000;
+        let mut t = IdleTimer::new(Duration::from_secs(30));
+        assert!(!t.expired(true, 0));
+        assert!(!t.expired(false, 100 * S)); // counts from here, not from the last client
+        assert!(!t.expired(false, 130 * S - 1));
+        assert!(!t.expired(true, 130 * S));
+        assert!(!t.expired(false, 131 * S));
+        assert!(!t.expired(false, 160 * S));
+        assert!(t.expired(false, 161 * S));
+        let mut at_once = IdleTimer::new(Duration::ZERO);
+        assert!(!at_once.expired(true, S));
+        assert!(at_once.expired(false, 2 * S));
+    }
 
     #[test]
     fn without_clients_nothing_is_sent_or_counted() {

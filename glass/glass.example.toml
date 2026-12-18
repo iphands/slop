@@ -27,6 +27,9 @@ hfov_deg = 70.0
 # FaceTime camera, checked live). If moving right makes the scene move the wrong way, set it to true
 # (or try `glassd --mirrored true`).
 # mirrored = false
+# glassd opens the camera when a client connects and closes it after this many seconds without one
+# (0 = at once). Opening takes about a second, so a short restart of a client should not need it.
+idle_close_s = 30
 
 # Corrections glassd applies to the eye before sending it, so every client gets them. (A client can
 # also ask for the uncorrected data.) Gains of 1.0 are the true window. Any client can change the

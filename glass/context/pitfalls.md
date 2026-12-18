@@ -339,3 +339,19 @@ alone; nobody had tried to follow it. (`moves` gets away with it: the face stays
 
 ## Sources
 - glass: `tools/glass-probe/src/guided.rs` (`Guide`, `record`), Plan 13 T1
+
+# A check that greps glassd's log can count 0 because of the colour codes
+
+## Problem
+[OBSERVED 2026-12-18] Plan 15 T3's live script counted camera openings with `grep -c 'streaming mode'` on
+glassd's log and printed "opened 0 times for 10 clients", although all 10 had just received packets.
+`tracing-subscriber` writes ANSI colour codes even into a file, and puts them around **field names**:
+`streaming ESC[3mmodeESC[0mESC[2m=…`. Plain message text matches, anything that spans a `key=` does not. The
+bad count also emptied a second check: "0 more openings after another glassd looked" compared 0 with 0.
+
+## How to avoid
+- Strip first: `sed 's/\x1b\[[0-9;]*m//g'`, or run glassd with `NO_COLOR=1`; match message text, not fields.
+- Give every "nothing happened" check a partner that shows the counter *can* count (here: 6 openings expected).
+
+## Sources
+- glass: Plan 15 T3 tracker Evidence, `captures/p15_t3_2026-12-18/`

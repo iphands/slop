@@ -15,7 +15,7 @@ use clap::Parser;
 use glass_capture::{Exposure, Mode, Prefs, enumerate_modes, parse_mode, select_mode};
 use glass_proto::Full;
 use glass_track::backend::OrtOptions;
-use glass_track::config::TrackConfig;
+use glass_track::config::{TrackConfig, idle_close};
 use glass_track::pipeline::Pipeline;
 use glass_track::tuning::ViewTuning;
 use glassd::Server;
@@ -99,6 +99,10 @@ struct Args {
     /// z_ref_mm`.
     #[arg(long, value_name = "MM")]
     z_ref_mm: Option<f64>,
+    /// Close the camera after this many seconds without a client, >= 0 (default 30). It opens when
+    /// one connects, which takes ~1.2 s on the M2. Overrides `[camera] idle_close_s`.
+    #[arg(long, value_name = "SECONDS")]
+    idle_close_s: Option<f64>,
     /// Config file (default: ./glass.toml, then $XDG_CONFIG_HOME/glass/glass.toml).
     #[arg(long)]
     config: Option<PathBuf>,
@@ -226,6 +230,10 @@ fn main() -> Result<()> {
     cfg.tuning.z_gain = args.z_gain.unwrap_or(cfg.tuning.z_gain);
     cfg.tuning.z_ref = args.z_ref_mm.map_or(cfg.tuning.z_ref, |mm| mm / 1000.0);
     cfg.tuning.check()?;
+    cfg.idle_close = match args.idle_close_s {
+        Some(s) => idle_close(s).context("--idle-close-s")?,
+        None => cfg.idle_close,
+    };
     tracing::info!(
         config = %cfg_from.as_deref().map_or("defaults".into(), |p| p.display().to_string()),
         turn_gain = cfg.tuning.turn_gain,
@@ -233,6 +241,7 @@ fn main() -> Result<()> {
         z_ref_mm = cfg.tuning.z_ref * 1e3,
         "viewpoint corrections (gain 1 = none)"
     );
+    let idle = cfg.idle_close;
     // Load a replay clip before binding, so a bad file fails without touching the socket.
     let clip = match &args.replay {
         Some(p) => {
@@ -378,6 +387,7 @@ fn main() -> Result<()> {
                 mode: *mode,
                 exposure: args.exposure.unwrap_or(Exposure::Auto),
                 buffers: args.buffers,
+                idle_close: idle,
             },
             tracking.as_mut().map(|(p, c)| (p, c.mount_configured)),
             &stop,

@@ -6,6 +6,7 @@
 //! is left to the Calibration plan.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use nalgebra::Vector3;
@@ -19,6 +20,14 @@ use crate::tuning::ViewTuning;
 pub const DEFAULT_HFOV_DEG: f64 = 70.0;
 /// Visible height of the M2 Air 13.6" panel from its spec (`glass-window` uses the same).
 pub const DEFAULT_SCREEN_HEIGHT_MM: f64 = 181.4;
+
+/// The user's pick (Plan 15): long enough to restart a client without waiting for the camera.
+pub const DEFAULT_IDLE_CLOSE: Duration = Duration::from_secs(30);
+
+/// Seconds without a client until the camera closes: 0 = at once.
+pub fn idle_close(seconds: f64) -> Result<Duration> {
+    Duration::try_from_secs_f64(seconds).with_context(|| format!("{seconds} is no time span"))
+}
 
 #[derive(Debug, Default, Deserialize)]
 struct File {
@@ -49,6 +58,7 @@ struct Camera {
     offset_mm: Option<[f64; 3]>,
     tilt_deg: Option<f64>,
     mirrored: Option<bool>,
+    idle_close_s: Option<f64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -74,6 +84,8 @@ pub struct TrackConfig {
     /// `[camera] mirrored`: the camera delivers horizontally mirrored frames. `None` = not set
     /// (glassd then uses false).
     pub mirrored: Option<bool>,
+    /// `[camera] idle_close_s`: close the camera after this long without a client.
+    pub idle_close: Duration,
     pub filter: OneEuroParams,
     /// `[viewpoint]`: the corrections applied to the eye for every client.
     pub tuning: ViewTuning,
@@ -86,6 +98,7 @@ impl Default for TrackConfig {
             mount: Mount::top_bezel(DEFAULT_SCREEN_HEIGHT_MM),
             mount_configured: false,
             mirrored: None,
+            idle_close: DEFAULT_IDLE_CLOSE,
             filter: OneEuroParams::default(),
             tuning: ViewTuning::default(),
         }
@@ -148,6 +161,10 @@ impl TrackConfig {
             mount,
             mount_configured: f.camera.offset_mm.is_some(),
             mirrored: f.camera.mirrored,
+            idle_close: match f.camera.idle_close_s {
+                Some(s) => idle_close(s).context("[camera] idle_close_s")?,
+                None => DEFAULT_IDLE_CLOSE,
+            },
             filter: OneEuroParams {
                 min_cutoff: f.filter.min_cutoff.unwrap_or(d.min_cutoff),
                 beta: f.filter.beta.unwrap_or(d.beta),
@@ -196,12 +213,17 @@ mod tests {
     #[test]
     fn config_explicit_camera_and_filter_keys() {
         let c = TrackConfig::from_toml(
-            "[camera]\ndevice = \"/dev/video1\"\nhfov_deg = 60\noffset_mm = [10, 100, -5]\ntilt_deg = 5\nmirrored = true\n\
+            "[camera]\ndevice = \"/dev/video1\"\nhfov_deg = 60\noffset_mm = [10, 100, -5]\ntilt_deg = 5\nmirrored = true\nidle_close_s = 2.5\n\
              [screen]\nwidth_mm = 300.0\nheight_mm = 200.0\n[filter]\nbeta = 10\n[output]\nsocket = \"auto\"\n",
         )
         .unwrap();
         assert!(c.mount_configured);
         assert_eq!(c.mirrored, Some(true));
+        assert_eq!(c.idle_close, Duration::from_millis(2500));
+        for bad in ["-1", "nan", "inf"] {
+            let s = format!("[camera]\nidle_close_s = {bad}");
+            assert!(TrackConfig::from_toml(&s).is_err(), "{bad}");
+        }
         assert_eq!(c.hfov_deg, 60.0);
         assert!((c.mount.offset - Vector3::new(0.010, 0.100, -0.005)).norm() < 1e-12);
         assert!((c.mount.tilt - 5f64.to_radians()).abs() < 1e-12);

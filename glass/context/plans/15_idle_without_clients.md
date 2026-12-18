@@ -104,7 +104,7 @@ $ top -H -b -n 2 -d 5 -p $(pgrep -x glassd) # second sample, threads above 0 %
 | ORT's workers stop spinning when no model runs | yes: 0.0–0.1 % of a core with no runs | T2, 2026-12-18 |
 | A disconnected client is noticed at the next `publish` | `EPIPE` → removed | `crates/glassd/src/server.rs:248-264` |
 | New clients arrive over an mpsc channel from the accept thread, so the hot thread can block on it | `incoming: Receiver<OwnedFd>` | `server.rs:93` |
-| `Receiver::recv_timeout` does not return on a signal | the wait must be sliced to see `stop` | std's futex wait retries on `EINTR`; T3's SIGTERM check proves it |
+| `Receiver::recv_timeout` does not return on a signal | the wait must be sliced to see `stop` | T3: SIGTERM while asleep exits in 47–215 ms, the rest of a 250 ms slice |
 | The driver restarts `sequence` after a reopen | would be counted as a huge gap (`wrapping_sub`) | `camera.rs` `last_seq`; T1 prints it |
 | Both clients cope with "connected, but silent" | `glass-window` uses the mouse until a packet comes; benilla-plus keeps its stock view | `examples/window/src/input.rs:240-275`; benilla `source.rs` |
 | `glass-cat` waits 5 s for a packet; the C example blocks in `recv` with no timeout | both outlast the ~1.2 s wake-up | `tools/glass-cat/src/main.rs:46`; `clients/c/glass_client.c` `glass_recv_full` |
@@ -288,7 +288,7 @@ cargo run -q --release -p glass-capture --example reopen   # → 10 cycles, no e
    *How we'll settle it*: T1's luma of frames 1 and 30. T1: 16 → 74, so the first frame(s) are
    nearly black; earlier starts tracked a face from about the 4th frame. Same as any start today.
 5. **Question: `glass-cat --set` with no other client wakes the camera for 30 s.** Accepted for now: it
-   needs a frame to confirm the change. *How we'll settle it*: documented in T3; revisit if it annoys.
+   needs a frame to confirm the change. *How we'll settle it*: documented in T3 (README); revisit if it annoys.
 6. **Question: how much power does this save?** deferred — Plan 09 measures power; its idle baseline
    (4.72 W vs 10.55 W, one run) suggests ~5.8 W.
 
@@ -298,8 +298,8 @@ cargo run -q --release -p glass-capture --example reopen   # → 10 cycles, no e
 
 - [x] T1: `reopen` → 10 of 10 cycles, with open / first frame / close times and the busy error recorded
 - [x] T2: replay with no client → < 1 % CPU (was ~99 %); `signs: ok`
-- [ ] T3: `/proc/<pid>/fd` shows no camera at start and after the grace period; a client gets `check: ok` each time
-- [ ] T3: a second `glassd`'s probe leaves the camera closed; SIGTERM while asleep exits and unlinks the socket
+- [x] T3: `/proc/<pid>/fd` shows no camera at start and after the grace period; a client gets `check: ok` each time
+- [x] T3: a second `glassd`'s probe leaves the camera closed; SIGTERM while asleep exits and unlinks the socket
 - [ ] T4: latency within noise of 5dd9957, 3 + 3 runs; the user saw the camera light go off and on
 - [ ] All: the project gate (Rule A) passes on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read

@@ -159,6 +159,8 @@ no `glassd`), that step is `N/A — <reason>` in the tracker, never silently ski
    - **Live camera** only when `glass-capture` or the camera path changes: `glassd` on the real
      camera + `glass-cat --check --count 300` (no face needed) → `check: ok`, ~29 Hz, 0 gaps.
      Replay cannot see sensor/driver timing; re-record the clips if the camera setup changes.
+     With `--idle-close-s 3` also: no `/dev/video*` in `/proc/<pid>/fd` at start and again ~3 s after
+     the client left (log: `camera closed: no client`), and a second `glass-cat` gets packets (Plan 15).
 7. **Look at it** (`examples/window`, any HUD or human-read output): run it and look — a human or a
    screenshot confirms the parallax / output. A passing build says nothing about what is on screen.
    For `examples/window`, with `glassd --fake` running, capture and LOOK at every layout:

@@ -15,14 +15,13 @@
 //! the camera's own timing jitter.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use glass_capture::Clip;
 use glass_track::warp::Nv12;
 use glassd::Server;
 
-use crate::camera::{FrameLoop, Tracking};
+use crate::camera::{FrameLoop, Tracking, WAIT_SLICE};
 use crate::{now_ns, sleep_until};
 
 /// Clip index for tick `k` of an endless forward-then-backward pass over `n` frames.
@@ -65,7 +64,7 @@ pub fn run(
     let mut k: u64 = 0;
     while !stop.load(Ordering::Relaxed) {
         if !fl.wanted(server) {
-            server.wait_client(Duration::from_millis(250)); // short, to see `stop`
+            server.wait_client(WAIT_SLICE);
             start = now_ns().saturating_sub(due(0, period_ns, k)); // tick `k` is due now
             continue;
         }

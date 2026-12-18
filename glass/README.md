@@ -404,6 +404,7 @@ offset_mm = [0.0, 96.7, 0.0]  # (implemented) optical centre rel. screen centre,
 tilt_deg = 0.0           # (implemented) about screen X; positive tips the optical axis down
 mirrored = false         # (implemented) true only for a camera that mirrors its frames;
                          # glassd --mirrored overrides. apple-isp: false (checked live)
+idle_close_s = 30        # (implemented) close the camera after this long without a client
 
 [screen]
 width_mm = 290.3         # visible area (implemented). Check: glass-window --debug-grid + a ruler
@@ -515,9 +516,20 @@ glassd --version                              # shows the git SHA the binary was
 `glassd` stops cleanly on Ctrl-C / SIGTERM and removes its socket; a socket left by a crashed
 daemon is detected as stale and replaced.
 
-**`glassd` tracks only while a client is connected.** With none it drops each frame untracked, and a replay
-pauses; the next client gets data from the next frame, after one run of the face detector. On the M2 a replay
-with no client takes ≤ 0.1 % of a core, against ~89 % with one (Plan 15 T2). `--fake` always publishes.
+**`glassd` works only while a client is connected** (Plan 15; measured on the M2 with its built-in camera):
+
+| State | Camera | CPU | A client that connects gets its first packet after |
+|---|---|---|---|
+| A client is connected | on | ~89 % of a core | — |
+| The last one left < 30 s ago | on, frames dropped untracked | 0.1 % | ~30 ms |
+| No client for 30 s, or just started | **off** | 0.0 % | ~1.2 s, nearly all of it the driver starting the camera; the first 3 or so frames are too dark to track |
+
+- The 30 s are `[camera] idle_close_s` / `--idle-close-s` (0 = close at once). A client needs to do nothing: it is
+  connected and silent until the first packet. Any connection counts, also from a hidden or paused program, and
+  also `glass-cat --set`, which needs a packet to confirm the change.
+- While the camera is off, other programs can use it. If one still has it when a client connects, glassd warns once
+  and retries every second. A camera that is missing at start, or that fails in any other way, still ends glassd.
+- Settings sent by clients survive the camera closing. A replay pauses without clients; `--fake` always publishes.
 
 Camera (no tracking yet — packets carry the frame's capture time, `flags` 0):
 
