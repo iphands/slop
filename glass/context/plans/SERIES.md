@@ -8,7 +8,7 @@ Plan status: `pending` | `in-progress` | `blocked` | `done` | `abandoned`.
 Plans further out are intentionally light: an untouched pending plan is a **hypothesis, not a
 contract** — re-read and revise it before starting (RULES.md Rule C).
 
-**Next free plan number: `10`.** <!-- hp:next-free -->
+**Next free plan number: `11`.** <!-- hp:next-free -->
 
 > **North star (user directive, 2026-12-16):** With an ordinary webcam, a person moving their head in front of the screen sees a 3D scene through it as if through a window — tracked in 6DoF (head + eyes), streamed over a local Unix socket with capture→publish p99 < 8 ms (M2) / < 5 ms (x86 + NVIDIA), consumed by an example wgpu scene first and other 3D programs (an N64 emulator, injected renderers) later. See `GOALS.md`. <!-- hp:north-star -->
 >
@@ -37,6 +37,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 07 | Debug world view: dummy user + laptop, view switching and PiP in glass-window | 03, 04 | done | Done 2026-12-17: world view (dummy, laptop with live view, frustum, webcam cone) + PiP via 1/2/P/Tab; user-confirmed live; real path unchanged, world/pip +0.05 ms, 60 Hz. |
 | 08 | Recorded-frame replay source: tracking tests without a human at the camera | 02, 04 | done | Done 2026-12-17: `glass-probe --record` clips (still 90 s, moves 60 s), `glassd --replay --replay-fps N`; replay p50 within 0.15 ms of live; gate step 6 human-free. |
 | 09 | Clock floor vs power: is `uclamp.min` 1024 still worth it after the PRelu rewrite? | 05, 08 | in-progress | Latency + SMC power for `--uclamp-min` 0/512/768/1024 on replay; keep or lower glassd's default (user decides). |
+| 10 | On-screen console in glass-window: key feedback + key help | 03, 07 | pending | 8x8 bitmap-font overlay lower-right: each key echoes its new state; H lists the keys. User request 2026-12-17. |
 
 ## Dependency Chain
 ```text
@@ -50,6 +51,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 
 02 + 04 ── 08_replay_source   (done; Plan 05 T4/T9 run on its replay)
 05 + 08 ── 09_clock_floor_power   (pending)
+03 + 07 ── 10_window_console
 ```
 
 ## Milestones
