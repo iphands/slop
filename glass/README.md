@@ -471,6 +471,7 @@ forces X11. The start-up log always names the backend.
 | `R` | recenter: the current eye position becomes straight ahead, and its distance the `z_gain` reference |
 | `C` | world view: webcam FOV cone on/off (off by default; `--webcam-cone` starts with it on) |
 | `[` / `]` | `z_gain` −/+ 0.1 (0–2); the log prints the `[window]` line to keep |
+| `,` / `.` | `turn_gain` −/+ 0.1 (0–1); the log prints the `[window]` line to keep |
 | `F` | toggle borderless fullscreen |
 | `H` | key help in the on-screen console (`--show-keys` starts with it open) |
 | `S` | stats line on/off (`--no-stats` starts with it hidden) |
@@ -517,6 +518,16 @@ the picture zooming out. G < 1 damps that. The cost: the screen plane is no long
 so it slides slightly as you lean. x/y and side-to-side parallax are unchanged. The title bar
 shows `z gain G @ z_ref` whenever G ≠ 1. In the world view, the yellow frustum starts at the
 damped render eye, so it leaves the dummy's eyes when you lean.
+
+**`turn_gain`** (`--turn-gain G`, or `[window] turn_gain` / `turn_pivot_mm` in glass.toml; Plan 13):
+the eyes sit ~12 cm in front of the neck's pivot, so turning the head 25–30° carries them ~5 cm
+sideways, and the true window (G = 1, default) slides the scene for it. The rendered eye is
+`viewpoint − (1 − G)·(q·o − o)`, with q = `head_quat` and o = the pivot → eyes offset; its velocity is
+corrected the same way for the prediction. G = 0 leaves only real head movement. The cost: the
+perspective is slightly off while the head is turned. Tracked eyes only, not the mouse. Other
+clients can do the same from the packet; `viewpoint` itself stays the true eye midpoint. To measure
+o for another person, record `--prompts turns`, then run the `pose_log` example and
+`tools/turn_fit.py`.
 
 **World view** (Plan 07) — what the tracker believes, seen from a fixed camera behind your left
 shoulder (so your right is still on the right). **Tracked:** the head's position and orientation

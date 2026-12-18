@@ -10,6 +10,7 @@ use clap::Parser;
 use glam::Vec3;
 use glass_window::config;
 use glass_window::eye::{self as eyemath, Ema};
+use glass_window::input;
 use glass_window::scene::Scene;
 use glass_window::stats::Samples;
 use glass_window::view::{Layout, ViewKey, ViewKind, inset_rect};
@@ -24,7 +25,6 @@ use winit::window::{Fullscreen, Window, WindowId};
 mod capture;
 mod compose;
 mod gpu;
-mod input;
 mod overlay;
 mod render;
 mod render_world;
@@ -110,6 +110,11 @@ struct Args {
     /// (default 600); R sets it to the current eye distance.
     #[arg(long, value_name = "MM", value_parser = parse_z_ref_mm)]
     z_ref_mm: Option<f32>,
+    /// Damp the sideways / up-down slide caused by turning or nodding the head. 1 = true window
+    /// (default), 0 = only moving the head shifts the view. Overrides `[window] turn_gain`; keys
+    /// , / . step it by 0.1 at run time.
+    #[arg(long, value_name = "G", value_parser = parse_turn_gain)]
+    turn_gain: Option<f32>,
 }
 
 /// `--flash-log` state: the current level, when it next flips, and the CSV.
@@ -192,6 +197,18 @@ impl App {
     fn step_z_gain(&mut self, steps: f32) {
         self.z_map.step(steps);
         self.report_z_gain();
+    }
+
+    fn step_turn_gain(&mut self, steps: f32) {
+        self.eye_src.turn.step(steps);
+        let g = self.eye_src.turn.gain;
+        let what = match g {
+            1.0 => "  (true window)",
+            0.0 => "  (turns ignored)",
+            _ => "",
+        };
+        self.say("turn", format!("turn gain {g:.1}{what}"));
+        tracing::info!("turn gain (keep it: [window] turn_gain = {g:.1})");
     }
 
     fn report_z_gain(&mut self) {
@@ -293,6 +310,7 @@ impl App {
                 pose_age_ns: None,
                 pose: glass_window::world::DummyPose::facing_screen(Vec3::from_slice(e)),
                 read_ns: None,
+                seq: None,
                 packet: None,
             },
             None => self.eye_src.sample(size, present_delay_ns),
@@ -518,8 +536,12 @@ impl App {
                     self.z_map.z_ref * 1e3
                 )
             };
+            let tg = match self.eye_src.turn.gain {
+                1.0 => String::new(),
+                g => format!(" | turn gain {g:.1}"),
+            };
             gpu.window.set_title(&format!(
-                "glass-window | {fps:.0} fps | {cpu_ms:.1} ms | pose {pose} | {source} | {}{zg}",
+                "glass-window | {fps:.0} fps | {cpu_ms:.1} ms | pose {pose} | {source} | {}{zg}{tg}",
                 self.layout.label()
             ));
         }
@@ -618,6 +640,8 @@ impl ApplicationHandler for App {
                 }
                 Key::Character("[") => self.step_z_gain(-1.0),
                 Key::Character("]") => self.step_z_gain(1.0),
+                Key::Character(",") => self.step_turn_gain(-1.0),
+                Key::Character(".") => self.step_turn_gain(1.0),
                 Key::Character("1") => self.set_layout(ViewKey::Real),
                 Key::Character("2") => self.set_layout(ViewKey::World),
                 Key::Character(c) if c.eq_ignore_ascii_case("p") => self.set_layout(ViewKey::Pip),
@@ -723,6 +747,11 @@ fn parse_z_gain(s: &str) -> Result<f32, String> {
     eyemath::check_z_gain(g)
 }
 
+fn parse_turn_gain(s: &str) -> Result<f32, String> {
+    let g: f32 = s.parse().map_err(|e| format!("{s:?}: {e}"))?;
+    eyemath::check_turn_gain(g)
+}
+
 fn parse_z_ref_mm(s: &str) -> Result<f32, String> {
     let mm: f32 = s.parse().map_err(|e| format!("{s:?}: {e}"))?;
     eyemath::check_z_ref(mm * 1e-3).map(|_| mm)
@@ -766,6 +795,18 @@ fn main() -> Result<()> {
         from = ?camera_from,
         "webcam geometry (world view)"
     );
+    let (tuning, tuning_from) =
+        config::resolve_view_tuning(args.config.as_deref()).map_err(anyhow::Error::msg)?;
+    let (mut z_map, mut turn) = (tuning.z, tuning.turn);
+    if let Some(g) = args.turn_gain {
+        turn.gain = g;
+    }
+    tracing::info!(
+        gain = turn.gain,
+        pivot_to_eyes_mm = %(turn.pivot_to_eyes * 1e3),
+        from = ?tuning_from,
+        "turn gain (1 = true window)"
+    );
     let eye_src = input::EyeSource::new(
         if args.mouse {
             input::Mode::Mouse
@@ -773,9 +814,8 @@ fn main() -> Result<()> {
             input::Mode::Auto
         },
         !args.no_predict,
+        turn,
     );
-    let (mut z_map, z_from) =
-        config::resolve_z_gain(args.config.as_deref()).map_err(anyhow::Error::msg)?;
     if let Some(g) = args.z_gain {
         z_map.gain = g;
     }
@@ -785,7 +825,7 @@ fn main() -> Result<()> {
     tracing::info!(
         gain = z_map.gain,
         z_ref_mm = z_map.z_ref * 1e3,
-        from = ?z_from,
+        from = ?tuning_from,
         "z gain (1 = true window)"
     );
     let start_layout = args.view;
@@ -895,7 +935,7 @@ fn main() -> Result<()> {
 /// the match: adding a key there without a help line fails the test below.
 #[cfg(test)]
 const HANDLED_KEYS: &[&str] = &[
-    "M", "R", "C", "H", "S", "[ ]", "1 2", "P", "Tab", "F", "Esc",
+    "M", "R", "C", "H", "S", "[ ]", ", .", "1 2", "P", "Tab", "F", "Esc",
 ];
 
 #[cfg(test)]

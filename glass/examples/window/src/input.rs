@@ -2,10 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use glam::Vec3;
+use crate::eye::{self, Recenter, SwingTrack, TurnGain};
+use crate::world::{DummyPose, PoseInput, TrackedHead, dummy_pose};
+use glam::{Quat, Vec3};
+use glass_client::proto::MAX_PREDICT_S;
 use glass_client::{Packet, Subscriber, flags, now_monotonic_ns};
-use glass_window::eye::{self, Recenter};
-use glass_window::world::{DummyPose, PoseInput, TrackedHead, dummy_pose};
 
 const RECONNECT_EVERY: Duration = Duration::from_secs(2);
 
@@ -47,6 +48,9 @@ pub struct EyeSource {
     pub cursor: Option<(f64, f64)>,
     pub mouse_z: f32,
     pub predict: bool,
+    /// Damps eye motion from head turns (tracked eyes only).
+    pub turn: TurnGain,
+    swing: SwingTrack,
     recenter: Recenter,
     last_raw: Vec3,
     last_pose: Option<DummyPose>,
@@ -75,12 +79,14 @@ pub struct EyeSample {
     pub pose: DummyPose,
     /// Time spent draining + decoding the socket this frame (`None` = not connected).
     pub read_ns: Option<u64>,
+    /// `seq` of the packet the eye came from.
+    pub seq: Option<u64>,
     /// Set on the frames where a new packet arrived.
     pub packet: Option<PacketTiming>,
 }
 
 impl EyeSource {
-    pub fn new(mode: Mode, predict: bool) -> Self {
+    pub fn new(mode: Mode, predict: bool, turn: TurnGain) -> Self {
         let mut s = Self {
             mode,
             sub: None,
@@ -89,6 +95,8 @@ impl EyeSource {
             cursor: None,
             mouse_z: eye::Z_DEFAULT,
             predict,
+            turn,
+            swing: SwingTrack::default(),
             recenter: Recenter::default(),
             last_raw: Vec3::new(0.0, 0.0, eye::Z_DEFAULT),
             last_pose: None,
@@ -116,7 +124,7 @@ impl EyeSource {
         tracing::info!(mode = ?self.mode, "eye source mode");
     }
 
-    /// The last eye before recentering (`R` takes its distance as the z-gain reference).
+    /// The last eye before recentering, turn gain applied (`R` takes its distance as the z-gain reference).
     pub fn last_raw(&self) -> Vec3 {
         self.last_raw
     }
@@ -148,6 +156,12 @@ impl EyeSource {
                             pub_to_read_ns: t1.saturating_sub(p.t_publish_ns),
                             cam_fps: p.cam_fps_milli as f32 / 1000.0,
                         });
+                        if p.has(flags::FACE) {
+                            let q = Quat::from_array(p.head_quat).normalize();
+                            self.swing.push(p.t_capture_ns, self.turn.swing(q));
+                        } else {
+                            self.swing.reset();
+                        }
                         self.last_packet = Some(p);
                     }
                     Ok(None) => {}
@@ -155,6 +169,7 @@ impl EyeSource {
                         tracing::warn!("glassd went away: {e}");
                         self.sub = None;
                         self.last_packet = None;
+                        self.swing.reset();
                         read_ns = None;
                     }
                 }
@@ -177,13 +192,17 @@ impl EyeSource {
                     (self.last_raw, Source::GlassNoFace)
                 } else if eye::is_stale(now, p.t_capture_ns) {
                     (self.last_raw, Source::GlassStale)
-                } else if self.predict {
-                    (
-                        Vec3::from(p.predict_viewpoint(now + present_delay_ns)),
-                        Source::Glass,
-                    )
                 } else {
-                    (Vec3::from(p.viewpoint), Source::Glass)
+                    let (v, dt) = if self.predict {
+                        let target = now + present_delay_ns;
+                        // The same span `predict_viewpoint` extrapolates over.
+                        let dt = target.saturating_sub(p.t_capture_ns) as f32 * 1e-9;
+                        (p.predict_viewpoint(target), dt.min(MAX_PREDICT_S))
+                    } else {
+                        (p.viewpoint, 0.0)
+                    };
+                    let v = Vec3::from(v);
+                    (self.turn.apply(v, self.swing.at(dt)), Source::Glass)
                 };
                 out = Some((raw, source, Some(age)));
             }
@@ -210,6 +229,7 @@ impl EyeSource {
             pose_age_ns,
             pose,
             read_ns,
+            seq: pose_age_ns.and(self.last_packet.as_ref()).map(|p| p.seq),
             packet,
         }
     }

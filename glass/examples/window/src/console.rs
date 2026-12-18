@@ -35,6 +35,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("M", "eye source: tracker <-> mouse"),
     ("R", "recenter (and set the z gain ref)"),
     ("[ ]", "z gain -/+ 0.1 (1 = true window)"),
+    (", .", "turn gain -/+ 0.1 (0 = ignore head turns)"),
     ("1 2", "real view / world view"),
     ("P", "picture-in-picture on/off"),
     ("Tab", "swap PiP main and inset"),
