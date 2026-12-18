@@ -87,6 +87,18 @@ input. Real crops are ~1.7× slower — landmarks at 4 threads: constant 3.22–
 `session.set_denormal_as_zero`) plus FPCR.FZ on the calling thread (verified to flush) changed
 nothing. Suspect PReLU (69 of the model's ops). **Benchmark with real crops.**
 
+## Per-op profile: FaceMeshV2 on ORT 1.31 CPU EP (M2) [LIVE 2026-12-17]
+- `lm_timing --profile <prefix>` + `tools/ort_profile_summary.py` (Plan 05 T5). 186 nodes/run:
+  Conv 71, PRelu 69, FusedConv 35, MaxPool 6, Pad 3, Reshape 2.
+- **PRelu = 63.6–65.8 % of node time** (~3.9 ms of ~6.0 ms profiled), Conv 21 %, FusedConv 12–14 %,
+  the rest < 2 % (6 profiles, 4 threads pinned, uclamp 1024, 30 fps pacing). PRelu costs
+  0.45–2.8 ns/element on large maps and up to 16 ns on 2×2 maps: per-call overhead, not bandwidth.
+  ORT does not fuse PRelu into Conv (FusedConv takes Relu/LeakyRelu-style activations only).
+- The profiler adds ~4 µs per node (+0.78 ms/run here): compare profiled runs with profiled runs.
+- The JSON is written by `Session::end_profiling()`; the path given is a prefix (ORT appends
+  `_<date>_<time>_<ms>.json`). Node events: `cat == "Node"`, name `…_kernel_time`,
+  `args.op_name`, `args.output_type_shape`; runs: `name == "model_run"`.
+
 ## Latency rules
 - Create the session and the input/output buffers once; write the input in place (glass-track
   `Backend::input_mut`). Zero allocation is not reachable through the safe API: `run` makes 8 heap
