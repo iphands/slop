@@ -2,8 +2,9 @@
 
 > **Status**: in-progress
 > **Created**: 2026-12-17
+> **Revised**: 2026-12-17 — console moves to the lower-LEFT corner (user request after T3); the Context keeps the original request.
 > **Depends on**: Plan 03, Plan 07
-> **Goal**: A small text console in the lower-right corner of glass-window that echoes the state each key changes (e.g. `[`/`]` → z gain) and, on `H`, lists every key.
+> **Goal**: A small text console in the lower-left corner of glass-window that echoes the state each key changes (e.g. `[`/`]` → z gain) and, on `H`, lists every key.
 > **Agent**: implementation agent
 
 > **Before writing any code, re-read `context/plans/RULES.md` in full.**
@@ -77,11 +78,11 @@ allocation once the instance Vec has grown.
 **What to do**: `Console { lines: ring of (String, t_s) cap 6, help: bool }`; `push(now_s, msg)`,
 `toggle_help()`, `is_empty(now_s)`; lines live 4 s then fade over 1 s. `KEYS: &[(&str, &str)]` is
 the one key-help table. `layout(now_s, win_px, &mut Vec<GlyphInst>)` writes a translucent panel
-plus one quad per visible non-space glyph, anchored lower-right with a margin, newest line at the
+plus one quad per visible non-space glyph, anchored lower-left with a margin, newest line at the
 bottom, help block above the messages. Integer scale `round(win_h / 540)` clamped 1..=4. Glyph
 quads carry the char index into the atlas; the panel quad carries a "solid" marker.
 
-**Verify**: `cargo test -p glass-window console` → fade timing, ring cap, lower-right anchoring
+**Verify**: `cargo test -p glass-window console` → fade timing, ring cap, lower-left anchoring
 inside the window, help adds `KEYS.len()` lines, non-ASCII replaced, empty → zero quads; then the
 project gate.
 
@@ -99,7 +100,7 @@ layout's views/compose and before the readback, in every layout. Skip the pass w
 is empty and help is off. Start-up hint line `H: keys`; `--show-keys` opens the help at start.
 
 **Verify**: step 7 captures: `--view real --show-keys` and `--view pip` (hint line) → LOOK: crisp
-text lower-right on a dark panel, nothing else changed; a capture after 6 s with no keys shows no
+text lower-left on a dark panel, nothing else changed; a capture after 6 s with no keys shows no
 console. Then the project gate.
 
 **Commit**: `[glass][P10][T2][window] draw the console overlay in every layout`
@@ -138,9 +139,9 @@ match); `--show-keys` capture LOOKED at; the project gate.
 
 ## Verification Checklist
 
-- [ ] T1: `cargo test -p glass-window console` passes: fade, ring cap, lower-right anchoring, help
+- [ ] T1: `cargo test -p glass-window console` passes: fade, ring cap, lower-left anchoring, help
       line count, empty → 0 quads.
-- [ ] T2: a `--show-keys` capture shows the key list lower-right on a dark panel; a capture with no
+- [ ] T2: a `--show-keys` capture shows the key list lower-left on a dark panel; a capture with no
       recent keys shows no console; the rest of each layout is unchanged.
 - [ ] T3: every handled key is in `KEYS` (test); README lists `H` and the console.
 - [ ] Findings harvested (Rule D); plan + tracker moved to `completed/` and SERIES updated (Rule C).

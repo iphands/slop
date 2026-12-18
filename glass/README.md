@@ -482,7 +482,7 @@ real|world|pip|pip-swapped` picks the starting layout. `--msaa 1` and `--no-shad
 are the cheaper rendering variants; `--eye X Y Z` fixes the eye (metres) and `--capture f.ppm`
 reads a rendered frame back to a file.
 
-**On-screen console** (Plan 10): a small panel in the lower-right corner. Each key echoes the state
+**On-screen console** (Plan 10): a small panel in the lower-left corner. Each key echoes the state
 it changed, e.g. `z gain 0.4  ref 600 mm`, `view: pip`, `webcam cone: on`. A repeated key updates
 its line in place instead of adding new ones. Lines fade after 4 s (+1 s fade); `H` keeps the key
 list open until pressed again. It draws over every layout (and into `--capture`), as one instanced

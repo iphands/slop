@@ -1,4 +1,4 @@
-//! The on-screen console (Plan 10): a few fading lines in the lower-right corner that echo what a
+//! The on-screen console (Plan 10): a few fading lines in the lower-left corner that echo what a
 //! key just changed, plus a key-help block toggled with `H`. Pure layout: it turns text into
 //! pixel-space quads for `overlay.rs`, which draws them with an 8x8 bitmap font.
 
@@ -212,7 +212,7 @@ impl Console {
             cols as f32 * g + 2.0 * pad,
             n_rows as f32 * line - (LINE_PX - GLYPH_PX) as f32 * s + 2.0 * pad,
         );
-        let x0 = (win.0 as f32 - margin - pw).max(0.0);
+        let x0 = margin;
         let y0 = (win.1 as f32 - margin - ph).max(0.0);
         out.push(GlyphInst {
             rect: [x0, y0, pw, ph],
@@ -322,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn console_sits_in_the_lower_right_inside_the_window() {
+    fn console_sits_in_the_lower_left_inside_the_window() {
         let mut c = Console::new();
         c.push(0.0, "x");
         c.set_help(true);
@@ -332,12 +332,7 @@ mod tests {
             let p = q[0].rect;
             let s = scale_for(win.1) as f32;
             assert!(p[0] >= 0.0 && p[1] >= 0.0, "{win:?} {p:?}");
-            if p[2] < win.0 as f32 - 8.0 * s {
-                assert!(
-                    (p[0] + p[2] - (win.0 as f32 - 8.0 * s)).abs() < 1e-3,
-                    "right margin"
-                );
-            }
+            assert_eq!(p[0], 8.0 * s, "left margin, {win:?}");
             if p[3] < win.1 as f32 - 8.0 * s {
                 assert!(
                     (p[1] + p[3] - (win.1 as f32 - 8.0 * s)).abs() < 1e-3,

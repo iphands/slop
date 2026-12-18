@@ -39,8 +39,13 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-17 | same, `--view real --capture-at 6 --exit-after 6.5` (`..._console_faded.ppm`) | LOOKED: no console (hint faded after 4 + 1 s; pass skipped) | 1 | |
 | 2026-12-17 | T3 build: `cargo test -q -p glass-window` | 51 lib + 5 bin passed (incl. `console_same_topic_replaces_the_newest_line`, `every_handled_key_is_in_the_help`) | 1 | |
 | 2026-12-17 | T3 build: `--view world --show-keys` (`..._console_world_keys.ppm`) | LOOKED: key list incl. `H this help` over the world view, lower-right | 1 | |
+| 2026-12-17 | Moved lower-left: `--view real --show-keys` (`..._console_left_keys.ppm`) and `--view pip` (`..._console_left_hint.ppm`) | LOOKED: key list / `H: keys` at the lower-left with the 8·scale px margin; PiP inset still top-right | 1 | `console_sits_in_the_lower_left_inside_the_window` passes |
 
 ## Notes / Deviations
+
+- **2026-12-17: console moved from lower-right to lower-LEFT** (user request after T3). `x0 = margin`;
+  a panel wider than the window now runs off the right edge instead of the left. Evidence rows above
+  that say "lower-right" were true when taken.
 
 - **T2: font in the uniform buffer, not an R8 atlas texture** (the plan said atlas). 96 glyphs x 8 B =
   768 B fit a uniform (`array<vec4<u32>, 48>`); the fragment shader tests one bit per pixel. No

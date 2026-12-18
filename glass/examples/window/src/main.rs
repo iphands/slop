@@ -128,7 +128,7 @@ struct App {
     layout: Layout,
     /// World view draws the webcam FOV cone (`--webcam-cone`, key C).
     show_cone: bool,
-    /// Lower-right on-screen console (Plan 10): key feedback + key help.
+    /// Lower-left on-screen console (Plan 10): key feedback + key help.
     console: glass_window::console::Console,
     console_quads: Vec<glass_window::console::GlyphInst>,
     overlay: Option<overlay::Overlay>,
