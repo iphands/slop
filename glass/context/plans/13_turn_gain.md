@@ -212,7 +212,7 @@ cargo test -p glass-track filter    # pure rotation step: lag bound; still head:
 
 ## Verification Checklist
 
-- [ ] T1: `glass-probe … --prompts turns` run by the user → exit 0, 30 cue lines, clip and sha256 in Evidence
+- [x] T1: `glass-probe … --prompts turns` run by the user → exit 0, 30 cue lines, clip and sha256 in Evidence
 - [ ] T2: `turn_fit.py` prints the per-cue shifts, `o` and residual; `--selftest` passes
 - [ ] T3: at gain 0 a replayed turn leaves the rendered view nearly still, and replayed moves keep their parallax; gain 1 is unchanged from today
 - [ ] T4: the orientation lag is fixed with before/after numbers, or the task is skipped with T2's numbers
