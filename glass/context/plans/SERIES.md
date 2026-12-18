@@ -22,7 +22,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
 
 - **Plan 09** — Clock floor vs power: in progress, 1/4 tasks done; T1 done (`tools/smc_power.py`; glassd at 30 fps adds ~5.8 W system power over idle); next T2 (the matrix — tell the user first, laptop idle). Then Plan 06.
 - **Plan 12** — Glass-to-glass latency on cosmo: in progress, 0/2 tasks done; T1 tools landed, first (windowed) run too faint; next a fullscreen / camera-at-TV run with the user.
-- **Plan 15** — No clients: no tracking, then no camera: in progress, 1/4 tasks done; T2 done (0.1 % CPU without clients, was 99 %); next T1 (camera reopen test, needs the camera free).
+- **Plan 15** — No clients: no tracking, then no camera: in progress, 2/4 tasks done; tracking stops without clients (0.1 % CPU, was 99 %) and the camera reopens reliably; next T3 (close it after 30 s).
 - **Plan 10** — On-screen console in glass-window: in progress, 2/4 tasks done; T3 + T4 (stats line upper-left) code landed and captured; both wait on the user's live key check (keys incl. `S`).
 
 ## Plans <!-- hp:plans -->

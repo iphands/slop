@@ -98,9 +98,9 @@ $ top -H -b -n 2 -d 5 -p $(pgrep -x glassd) # second sample, threads above 0 %
 | Fact | Value | How confirmed |
 |---|---|---|
 | Selecting the camera at start-up does not stream it and is fast | first log line → `camera selected` 0.04–0.2 ms | the same logs, 2026-12-18; `main.rs:254-288` only enumerates modes |
-| Where the 1.13 s goes (`S_FMT`, `REQBUFS`, `STREAMON`) | unknown | unconfirmed — confirm in T1 |
-| Closing and reopening `apple-isp` in one process is reliable, and how long closing takes | unknown | unconfirmed — confirm in T1 |
-| What opening returns while another program streams | expected `EBUSY` | unconfirmed — confirm in T1 |
+| Where the 1.13 s goes | all in `STREAMON` (1125–1133 ms); the rest < 1 ms | T1, 2026-12-18 |
+| Closing and reopening `apple-isp` in one process is reliable, and how long closing takes | yes, 11 of 11; closing 50–53 ms | T1, 2026-12-18 |
+| What opening returns while another program streams | `EBUSY` (16); the first stream goes on | T1, 2026-12-18 |
 | ORT's workers stop spinning when no model runs | yes: 0.0–0.1 % of a core with no runs | T2, 2026-12-18 |
 | A disconnected client is noticed at the next `publish` | `EPIPE` → removed | `crates/glassd/src/server.rs:248-264` |
 | New clients arrive over an mpsc channel from the accept thread, so the hot thread can block on it | `incoming: Receiver<OwnedFd>` | `server.rs:93` |
@@ -278,14 +278,15 @@ cargo run -q --release -p glass-capture --example reopen   # → 10 cycles, no e
 ## Open Questions / Risks
 
 1. **Risk: `apple-isp` does not like being reopened many times.** Today it is opened once per process.
-   *Mitigation*: T1 first, 10 cycles; T3 repeats it through `glassd`.
+   *Mitigation*: T1 first, 10 cycles; T3 repeats it through `glassd`. T1: 11 of 11 without an error.
 2. **Risk: a camera problem now shows when a client connects, not at start.** *Mitigation*: start-up
    still finds the camera and its modes; busy is retried; anything else is logged and exits, as an unplug
    does today.
 3. **Risk: the first ~1.2 s of a client has no head data.** *Mitigation*: both clients already handle
    silence; `--idle-close-s` can be raised. The user accepted this on 2026-12-18.
 4. **Risk: exposure is not settled right after a reopen**, so the first frames are dark and untracked.
-   *How we'll settle it*: T1's luma of frames 1 and 30.
+   *How we'll settle it*: T1's luma of frames 1 and 30. T1: 16 → 74, so the first frame(s) are
+   nearly black; earlier starts tracked a face from about the 4th frame. Same as any start today.
 5. **Question: `glass-cat --set` with no other client wakes the camera for 30 s.** Accepted for now: it
    needs a frame to confirm the change. *How we'll settle it*: documented in T3; revisit if it annoys.
 6. **Question: how much power does this save?** deferred — Plan 09 measures power; its idle baseline
@@ -295,7 +296,7 @@ cargo run -q --release -p glass-capture --example reopen   # → 10 cycles, no e
 
 ## Verification Checklist
 
-- [ ] T1: `reopen` → 10 of 10 cycles, with open / first frame / close times and the busy error recorded
+- [x] T1: `reopen` → 10 of 10 cycles, with open / first frame / close times and the busy error recorded
 - [x] T2: replay with no client → < 1 % CPU (was ~99 %); `signs: ok`
 - [ ] T3: `/proc/<pid>/fd` shows no camera at start and after the grace period; a client gets `check: ok` each time
 - [ ] T3: a second `glassd`'s probe leaves the camera closed; SIGTERM while asleep exits and unlinks the socket
