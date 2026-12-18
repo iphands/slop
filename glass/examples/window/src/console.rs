@@ -90,6 +90,8 @@ pub struct Console {
     /// (text, time posted in s).
     lines: VecDeque<(String, f64)>,
     help: bool,
+    /// Topic of the newest line, if it came from [`Console::post`].
+    last_topic: Option<&'static str>,
 }
 
 /// A row to draw: an optional key column, then text.
@@ -119,6 +121,19 @@ impl Console {
             self.lines.pop_front();
         }
         self.lines.push_back((msg.into(), now));
+        self.last_topic = None;
+    }
+
+    /// Post a line about `topic`. If the newest line is about the same topic it is replaced (and
+    /// its timer restarted), so pressing `]` five times leaves one up-to-date z-gain line.
+    pub fn post(&mut self, now: f64, topic: &'static str, msg: impl Into<String>) {
+        match self.lines.back_mut() {
+            Some(last) if self.last_topic == Some(topic) => *last = (msg.into(), now),
+            _ => {
+                self.push(now, msg);
+                self.last_topic = Some(topic);
+            }
+        }
     }
 
     pub fn help(&self) -> bool {
@@ -243,6 +258,25 @@ mod tests {
         let mut v = Vec::new();
         c.layout(now, WIN, &mut v);
         v
+    }
+
+    #[test]
+    fn console_same_topic_replaces_the_newest_line() {
+        let mut c = Console::new();
+        c.post(0.0, "z", "z gain 0.9");
+        c.post(1.0, "z", "z gain 0.8");
+        assert_eq!(c.lines().collect::<Vec<_>>(), ["z gain 0.8"]);
+        assert!(!c.is_idle(1.0 + HOLD_S), "the timer restarted at t = 1");
+        c.post(2.0, "view", "view: pip");
+        c.post(3.0, "z", "z gain 0.7");
+        assert_eq!(
+            c.lines().collect::<Vec<_>>(),
+            ["z gain 0.8", "view: pip", "z gain 0.7"],
+            "only the newest line is replaced"
+        );
+        c.push(4.0, "plain");
+        c.post(5.0, "z", "z gain 0.6");
+        assert_eq!(c.lines().count(), 5, "a plain push breaks the run");
     }
 
     #[test]

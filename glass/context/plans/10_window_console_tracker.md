@@ -23,7 +23,7 @@
 |---|------|---------------|--------|-------|
 | 1 | T1: Console model, key table, `font8x8` dep | `examples/window/src/console.rs` | done | 6 unit tests (fade, ring, lower-right anchoring at 3 sizes, help rows, scale/fallback/cut); `font8x8 = "0.3"`; high_level.md row. |
 | 2 | T2: Overlay pass | `examples/window/src/overlay.rs` | done | One instanced draw after every layout, before readback; skipped when idle. Font in the uniform, not a texture (see Deviations). `H: keys` hint + `--show-keys`. Captures looked at. |
-| 3 | T3: Key messages, `H`, docs | `examples/window/src/main.rs` | pending | |
+| 3 | T3: Key messages, `H`, docs | `examples/window/src/main.rs` | in-progress | Code + docs landed: M/R/C/[/]/1/2/P/Tab/F/wheel post their state, same topic replaces the newest line (`Console::post`, tested), `H` toggles help, `HANDLED_KEYS` ⊆ `KEYS` test. **Not yet seen live:** the per-key lines need real key presses; injecting keys (wtype) would type into whatever has focus, so the user checks them. |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
 the last three always carry a reason in the row's Notes cell.
@@ -37,6 +37,8 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-17 | `glass-window --windowed --view real --show-keys --exit-after 1.5 --capture captures/window_2026-12-17_console_keys.ppm` (1200x900, scale 2, mouse source: no glassd running) | LOOKED: help panel lower-right, 16 px glyphs crisp and not mirrored (bit 0 = leftmost confirmed), key column yellow, heading cyan, `H: keys` at the bottom; scene unchanged | 1 | log: 0 validation errors |
 | 2026-12-17 | same, `--view pip` (`..._console_hint.ppm`) | LOOKED: only `H: keys` on a small dark panel lower-right; PiP inset top-right unchanged | 1 | |
 | 2026-12-17 | same, `--view real --capture-at 6 --exit-after 6.5` (`..._console_faded.ppm`) | LOOKED: no console (hint faded after 4 + 1 s; pass skipped) | 1 | |
+| 2026-12-17 | T3 build: `cargo test -q -p glass-window` | 51 lib + 5 bin passed (incl. `console_same_topic_replaces_the_newest_line`, `every_handled_key_is_in_the_help`) | 1 | |
+| 2026-12-17 | T3 build: `--view world --show-keys` (`..._console_world_keys.ppm`) | LOOKED: key list incl. `H this help` over the world view, lower-right | 1 | |
 
 ## Notes / Deviations
 

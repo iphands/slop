@@ -164,8 +164,9 @@ no `glassd`), that step is `N/A — <reason>` in the tracker, never silently ski
    For `examples/window`, with `glassd --fake` running, capture and LOOK at every layout:
    `for v in real world pip pip-swapped; do target/release/glass-window --windowed --view $v --capture captures/window_<date>_$v.ppm --exit-after 1.5; done`
    (world view: laptop shows the live room, yellow frustum meets the screen corners, dummy at the
-   tracked head, no cyan cone by default; PiP: bordered inset top-right, 25 % wide). Once more with
-   `--view world --webcam-cone`: cyan webcam cone from the top bezel.
+   tracked head, no cyan cone by default; PiP: bordered inset top-right, 25 % wide; `H: keys` on a
+   dark panel lower-right). Once more with `--view world --webcam-cone`: cyan webcam cone from the
+   top bezel. Once with `--view real --show-keys`: the key list lower-right, crisp, not mirrored.
 
 **Build actually loaded:** `glassd` logs its version + git SHA at start-up; it must equal
 `git rev-parse --short HEAD` (with `-dirty` if uncommitted) before steps 5–6 count.

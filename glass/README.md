@@ -471,6 +471,7 @@ forces X11. The start-up log always names the backend.
 | `C` | world view: webcam FOV cone on/off (off by default; `--webcam-cone` starts with it on) |
 | `[` / `]` | `z_gain` −/+ 0.1 (0–2); the log prints the `[window]` line to keep |
 | `F` | toggle borderless fullscreen |
+| `H` | key help in the on-screen console (`--show-keys` starts with it open) |
 | `1` / `2` | real (window) view / world view fullscreen. World view = a fixed third-person look at a dummy user (head at the tracked pose; neck/torso untracked, grey) and a dummy laptop showing the live real view, with the projection frustum (yellow); the webcam's FOV cone (cyan) only with `C` / `--webcam-cone` |
 | `P` | picture-in-picture on (real main, world inset top-right) / off |
 | `Tab` | swap main ↔ inset while PiP is on |
@@ -480,6 +481,13 @@ The title bar is the HUD: `fps | CPU frame ms | pose age | source | view`. `--vi
 real|world|pip|pip-swapped` picks the starting layout. `--msaa 1` and `--no-shadows`
 are the cheaper rendering variants; `--eye X Y Z` fixes the eye (metres) and `--capture f.ppm`
 reads a rendered frame back to a file.
+
+**On-screen console** (Plan 10): a small panel in the lower-right corner. Each key echoes the state
+it changed, e.g. `z gain 0.4  ref 600 mm`, `view: pip`, `webcam cone: on`. A repeated key updates
+its line in place instead of adding new ones. Lines fade after 4 s (+1 s fade); `H` keeps the key
+list open until pressed again. It draws over every layout (and into `--capture`), as one instanced
+pass with the 8x8 `font8x8` bitmap font at an integer scale (3x on a 1600-px panel); with nothing
+to show the pass is skipped. At start-up it shows `H: keys` for a few seconds.
 
 **`z_gain`** (`--z-gain G`, `--z-ref-mm MM`, or `[window] z_gain` / `z_ref_mm` in glass.toml):
 the rendered eye distance is `z_ref + G·(z − z_ref)`, applied to every eye source. G = 1

@@ -142,12 +142,21 @@ struct App {
 }
 
 impl App {
-    fn step_z_gain(&mut self, steps: f32) {
-        self.z_map.step(steps);
-        self.log_z_gain();
+    /// Post a line to the on-screen console (same topic replaces the newest line).
+    fn say(&mut self, topic: &'static str, msg: impl Into<String>) {
+        let now = self.started.elapsed().as_secs_f64();
+        self.console.post(now, topic, msg);
     }
 
-    fn log_z_gain(&self) {
+    fn step_z_gain(&mut self, steps: f32) {
+        self.z_map.step(steps);
+        self.report_z_gain();
+    }
+
+    fn report_z_gain(&mut self) {
+        let (g, r) = (self.z_map.gain, self.z_map.z_ref * 1e3);
+        let what = if g == 1.0 { "  (true window)" } else { "" };
+        self.say("z", format!("z gain {g:.1}  ref {r:.0} mm{what}"));
         tracing::info!(
             gain = self.z_map.gain,
             z_ref_mm = self.z_map.z_ref * 1e3,
@@ -163,6 +172,7 @@ impl App {
             self.layout = next;
             tracing::info!(view = next.label(), ?key, "view");
         }
+        self.say("view", format!("view: {}", next.label()));
     }
 
     /// (Re)build the scene and renderer for the window's current physical size, or just resize
@@ -467,15 +477,28 @@ impl ApplicationHandler for App {
                 ..
             } => match logical_key.as_ref() {
                 Key::Named(NamedKey::Escape) => event_loop.exit(),
-                Key::Character(c) if c.eq_ignore_ascii_case("m") => self.eye_src.toggle_mouse(),
+                Key::Character(c) if c.eq_ignore_ascii_case("m") => {
+                    self.eye_src.toggle_mouse();
+                    let msg = match self.eye_src.mode {
+                        input::Mode::Mouse => "eye source: mouse",
+                        input::Mode::Auto => "eye source: tracker (mouse if no glassd)",
+                    };
+                    self.say("source", msg);
+                }
                 Key::Character(c) if c.eq_ignore_ascii_case("r") => {
                     self.eye_src.recenter();
                     self.z_map.z_ref = self.eye_src.last_raw().z;
-                    self.log_z_gain();
+                    self.say("recenter", "recentered: you are straight ahead");
+                    self.report_z_gain();
                 }
                 Key::Character(c) if c.eq_ignore_ascii_case("c") => {
                     self.show_cone = !self.show_cone;
                     tracing::info!(on = self.show_cone, "webcam cone (world view)");
+                    let on = if self.show_cone { "on" } else { "off" };
+                    self.say("cone", format!("webcam cone: {on}"));
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("h") => {
+                    self.console.toggle_help();
                 }
                 Key::Character("[") => self.step_z_gain(-1.0),
                 Key::Character("]") => self.step_z_gain(1.0),
@@ -488,6 +511,14 @@ impl ApplicationHandler for App {
                         let fs = g.window.fullscreen().is_some();
                         g.window
                             .set_fullscreen((!fs).then_some(Fullscreen::Borderless(None)));
+                        self.say(
+                            "fullscreen",
+                            if fs {
+                                "fullscreen: off"
+                            } else {
+                                "fullscreen: on"
+                            },
+                        );
                     }
                 }
                 _ => {}
@@ -501,6 +532,8 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
                 };
                 self.eye_src.mouse_z = eyemath::scroll_z(self.eye_src.mouse_z, lines);
+                let z = self.eye_src.mouse_z;
+                self.say("wheel", format!("mouse eye distance {z:.2} m"));
             }
             WindowEvent::RedrawRequested => self.render(),
             _ => {}
@@ -714,6 +747,25 @@ fn main() -> Result<()> {
                 );
             }
             Ok(())
+        }
+    }
+}
+
+/// The keys `window_event` matches, as named in [`glass_window::console::KEYS`]. Keep it beside
+/// the match: adding a key there without a help line fails the test below.
+#[cfg(test)]
+const HANDLED_KEYS: &[&str] = &["M", "R", "C", "H", "[ ]", "1 2", "P", "Tab", "F", "Esc"];
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_handled_key_is_in_the_help() {
+        let help: Vec<&str> = glass_window::console::KEYS.iter().map(|k| k.0).collect();
+        for k in super::HANDLED_KEYS {
+            assert!(
+                help.contains(k),
+                "{k} is handled but missing from console::KEYS"
+            );
         }
     }
 }
