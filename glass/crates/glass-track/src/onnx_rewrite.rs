@@ -209,21 +209,20 @@ pub fn rewrite_prelu(model: &[u8], form: PreluForm) -> Result<Option<(Vec<u8>, R
     );
     let graph = fields(graphs[0].body)?;
 
+    // PRelu first: a model without one is left alone, whatever its initializers hold (the
+    // detector keeps its weights in an external-data file).
     let mut any = false;
-    let mut ranges = HashMap::new();
-    for f in &graph {
-        match (f.num, f.wt) {
-            (1, LEN) => any |= prelu(f.body)?.is_some(),
-            (5, LEN) => {
-                if let Some((name, lo, hi)) = slope_range(f.body)? {
-                    ranges.insert(name, (lo, hi));
-                }
-            }
-            _ => {}
-        }
+    for f in graph.iter().filter(|f| (f.num, f.wt) == (1, LEN)) {
+        any |= prelu(f.body)?.is_some();
     }
     if !any {
         return Ok(None);
+    }
+    let mut ranges = HashMap::new();
+    for f in graph.iter().filter(|f| (f.num, f.wt) == (5, LEN)) {
+        if let Some((name, lo, hi)) = slope_range(f.body)? {
+            ranges.insert(name, (lo, hi));
+        }
     }
 
     let mut done = Rewritten::default();
@@ -487,8 +486,16 @@ mod tests {
         let mut t = tensor(b"s", &[0.5]);
         put_varint(&mut t, 14 << 3);
         put_varint(&mut t, EXTERNAL);
-        let m = model(&[prelu_node(b"x", b"s", b"y")], &[t]);
+        let m = model(&[prelu_node(b"x", b"s", b"y")], &[t.clone()]);
         assert!(rewrite_prelu(&m, PreluForm::Auto).is_err());
+        // Without a PRelu, external data is no reason to complain (the detector, T9).
+        let mut relu = Vec::new();
+        put_len(&mut relu, 4, b"Relu");
+        assert!(
+            rewrite_prelu(&model(&[relu], &[t]), PreluForm::Auto)
+                .unwrap()
+                .is_none()
+        );
         assert!(rewrite_prelu(b"\x3a\x09abc", PreluForm::Auto).is_err()); // truncated graph
         assert!(rewrite_prelu(&[0x0b], PreluForm::Auto).is_err()); // wire type 3 (group)
     }
