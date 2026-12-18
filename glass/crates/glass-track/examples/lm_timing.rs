@@ -58,6 +58,9 @@ struct Args {
     /// (Plan 05 T12). Fails when there are fewer P-cores than `--threads`.
     #[arg(long)]
     pin_threads: bool,
+    /// Load the model file as it is (glassd rewrites PRelu at load by default; Plan 05 T8/T9).
+    #[arg(long)]
+    no_prelu_rewrite: bool,
     /// ORT profile of the timed session: file-name prefix (ORT adds a timestamp and `.json`).
     /// Single-frame mode profiles the real face crop only.
     #[arg(long)]
@@ -167,6 +170,7 @@ fn main() -> Result<()> {
         intra_threads: a.threads,
         spinning: true,
         worker_cpus: plan.map_or(0, |(_, mask)| mask),
+        rewrite_prelu: !a.no_prelu_rewrite,
     };
     if let Some(clip) = &a.clip {
         return clip_mode(&a, clip, opts, plan);

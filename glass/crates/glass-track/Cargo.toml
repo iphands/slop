@@ -27,12 +27,7 @@ tract = ["dep:tract-onnx", "dep:tract-linalg"]
 [dev-dependencies]
 clap.workspace = true
 glass-capture.workspace = true
-prost.workspace = true
 tracing-subscriber.workspace = true
-
-[[example]]
-name = "prelu_rewrite"
-required-features = ["tract"]
 
 [lints]
 workspace = true

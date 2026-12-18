@@ -6,6 +6,7 @@ pub mod eyes;
 pub mod filter;
 pub mod frames;
 pub mod landmarks;
+pub mod onnx_rewrite;
 pub mod pipeline;
 pub mod pose;
 pub mod sched;

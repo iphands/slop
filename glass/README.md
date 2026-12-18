@@ -379,6 +379,13 @@ Other latency knobs the daemon will expose:
   (12.4 ms) for seconds at a time. Pinned: 0 of 90 slow 5 s windows on replay vs 5 of 90, p99
   6.6 ms vs 12.9 ms over 10 000 frames (Plan 05 T4, T12). With fewer P-cores than `--threads`
   it warns and does not pin.
+- PRelu rewritten at model load (`--prelu-rewrite true|false`, implemented, **default true**):
+  `glass_track::onnx_rewrite` turns each `PRelu(x, s)` into `Mul + Max` (slopes ≤ 1), `Mul + Min`
+  (slopes ≥ 1) or `Relu + Min + Mul + Add`, on the protobuf bytes, and ORT loads the result from
+  memory; the model file on disk is untouched. Exact (each element is still `x` or `s·x`): parity
+  < 0.00005 px over every frame of both recorded clips. ORT 1.31's CPU PRelu was ~64 % of the
+  landmark model; rewritten, the model runs in 2.8 ms instead of 5.7 (Plan 05 T5, T8). Models
+  without PRelu (the detector) load from the file as before.
 - a clock floor for the tracking threads (`--uclamp-min N`, implemented, **default 1024**, `0` =
   none): `sched_setattr` sets `uclamp.min` before the model sessions load, so ORT's pool threads
   inherit it. No root needed. Under schedutil, the P-cluster otherwise drops to ~1.7 GHz between
@@ -491,6 +498,7 @@ Live tracking (Plan 04):
 tools/fetch_models.sh                         # once: detector, 478-point landmarks, canonical face → models/
 target/release/glassd                         # camera + tracking; pins itself to the P-cores (M2: cpu4-7)
 target/release/glassd --pin-threads false     # leave thread placement to the kernel (default true)
+target/release/glassd --prelu-rewrite false   # load the landmark model file as it is (default: rewrite PRelu, exact, ~2x faster)
 target/release/glassd --threads 2             # intra-op threads per model (default 4)
 target/release/glassd --uclamp-min 0          # no clock floor (default 1024: full clock at 30 fps)
 target/release/glassd --models /path/to/dir   # models elsewhere (default ./models)

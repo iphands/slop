@@ -105,6 +105,7 @@ fn main() -> Result<()> {
             intra_threads: a.threads,
             spinning: true,
             worker_cpus: 0,
+            rewrite_prelu: true,
         },
     )?;
     let mut det = Detector::new(backend)?;

@@ -2,6 +2,8 @@
 //! landmarks over every 30th clip frame, max px difference"). The reference models track the clip
 //! (untimed pre-pass, as `lm_timing --clip`); then both landmark models run on every `--every`-th
 //! tracked frame with that frame's ROI, and the largest x/y difference in frame pixels is reported.
+//! The reference loads its files untouched; the variant loads with the PRelu rewrite unless
+//! `--variant-raw` (so `--variant models` checks the load-time rewrite itself).
 //!
 //!   cargo run --release -p glass-track --example lm_parity -- \
 //!     --clip captures/rec_….glassrec --variant /path/to/dir/with/face_landmarks_detector.onnx
@@ -32,6 +34,9 @@ struct Args {
     every: usize,
     #[arg(long, default_value_t = 4)]
     threads: usize,
+    /// Load the variant untouched too (no load-time PRelu rewrite).
+    #[arg(long)]
+    variant_raw: bool,
 }
 
 fn main() -> Result<()> {
@@ -41,7 +46,12 @@ fn main() -> Result<()> {
     let frame = |i: u64| Nv12::packed(clip.frame(i), w, h).context("clip frame size");
     let opts = OrtOptions {
         intra_threads: a.threads,
+        rewrite_prelu: false,
         ..OrtOptions::default()
+    };
+    let vopts = OrtOptions {
+        rewrite_prelu: !a.variant_raw,
+        ..opts
     };
     let mut t = Tracker::new(
         Detector::new(OrtBackend::load(&a.models.join(DETECTOR_FILE), opts)?)?,
@@ -58,7 +68,7 @@ fn main() -> Result<()> {
     }
     drop(t);
     let mut r = LandmarkModel::new(OrtBackend::load(&a.models.join(LANDMARKS_FILE), opts)?)?;
-    let mut v = LandmarkModel::new(OrtBackend::load(&a.variant.join(LANDMARKS_FILE), opts)?)?;
+    let mut v = LandmarkModel::new(OrtBackend::load(&a.variant.join(LANDMARKS_FILE), vopts)?)?;
     let (mut lr, mut lv) = (Landmarks::new(), Landmarks::new());
     let (mut worst, mut worst_presence, mut diffs) = (0.0f32, 0.0f32, Vec::new());
     for &(i, roi) in rois.iter().step_by(a.every.max(1)) {

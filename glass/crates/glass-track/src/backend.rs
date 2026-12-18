@@ -5,6 +5,7 @@
 //! A backend owns one f32 input buffer and one f32 buffer per output, all sized at load time from
 //! the model's declared shapes, so the caller writes the input in place and reads outputs by index.
 
+use crate::onnx_rewrite::PreluForm;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -42,6 +43,10 @@ pub struct OrtOptions {
     /// Pin the `intra_threads − 1` pool workers, one CPU each in ascending order: bit `i` = CPU
     /// `i`. 0 = leave placement to the kernel. Build it with [`crate::sched::pin_plan`].
     pub worker_cpus: u64,
+    /// Rewrite each PRelu into plain element-wise ops at load ([`crate::onnx_rewrite`], exact;
+    /// Plan 05 T8: the landmark model runs in about half the time). Models without PRelu load
+    /// from the file untouched.
+    pub rewrite_prelu: bool,
 }
 
 /// ORT counts logical processors in `session.intra_op_thread_affinities` from this number
@@ -54,6 +59,7 @@ impl Default for OrtOptions {
             intra_threads: 1,
             spinning: true,
             worker_cpus: 0,
+            rewrite_prelu: true,
         }
     }
 }
@@ -158,9 +164,34 @@ impl OrtBackend {
                 .with_profiling(prefix)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
         }
-        let session = builder
-            .commit_from_file(path)
-            .with_context(|| format!("loading model {}", path.display()))?;
+        let rewritten = if opts.rewrite_prelu {
+            let bytes =
+                std::fs::read(path).with_context(|| format!("reading model {}", path.display()))?;
+            match crate::onnx_rewrite::rewrite_prelu(&bytes, PreluForm::Auto) {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(model = %path.display(), "PRelu rewrite skipped: {e:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let session = match &rewritten {
+            Some((bytes, n)) => {
+                tracing::info!(
+                    model = %path.display(),
+                    "PRelu rewritten at load: {} nodes ({} Max, {} Min, {} Relu form)",
+                    n.total(),
+                    n.max,
+                    n.min,
+                    n.relu
+                );
+                builder.commit_from_memory(bytes)
+            }
+            None => builder.commit_from_file(path),
+        }
+        .with_context(|| format!("loading model {}", path.display()))?;
 
         ensure!(
             session.inputs().len() == 1,

@@ -43,6 +43,7 @@ fn main() -> Result<()> {
         intra_threads: args.threads,
         spinning: !args.no_spin,
         worker_cpus: 0,
+        rewrite_prelu: true,
     };
     println!(
         "threads {} spinning {} runs {}",

@@ -77,6 +77,10 @@ struct Args {
     /// Ignored with --fake and --no-track.
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set, conflicts_with = "cpu")]
     pin_threads: bool,
+    /// Rewrite each PRelu in the models into plain element-wise ops at load (exact; Plan 05 T8:
+    /// the landmark model runs in about half the time). true | false (default true).
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    prelu_rewrite: bool,
     /// The camera delivers mirrored frames: true | false (overrides `[camera] mirrored`; default
     /// false).
     #[arg(long)]
@@ -281,6 +285,7 @@ fn main() -> Result<()> {
                 intra_threads: args.threads.max(1),
                 spinning: true,
                 worker_cpus: pin.map_or(0, |(_, mask)| mask),
+                rewrite_prelu: args.prelu_rewrite,
             };
             let p = Pipeline::load(&args.models, opts, &cfg, width, height)?;
             tracing::info!(models = %args.models.display(), threads = opts.intra_threads, "tracking models loaded");

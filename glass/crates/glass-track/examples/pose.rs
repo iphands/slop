@@ -37,6 +37,7 @@ fn main() -> Result<()> {
         intra_threads: a.threads,
         spinning: true,
         worker_cpus: 0,
+        rewrite_prelu: true,
     };
     let det = Detector::new(OrtBackend::load(
         &a.models.join("face_detector.onnx"),
