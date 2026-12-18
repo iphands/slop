@@ -19,7 +19,7 @@
 
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
-| 1 | T1: Record head turns | `tools/glass-probe/src/main.rs` | pending | |
+| 1 | T1: Record head turns | `tools/glass-probe/src/main.rs` | in-progress | `--prompts turns` landed (14 cues over 45 s, terminal bell per cue, `.cues` file); `record_cues` test covers it. **Not yet run on the camera:** the user records the clip. |
 | 2 | T2: Measure what a swivel does | `examples/pose_log.rs`, `tools/turn_fit.py` | pending | |
 | 3 | T3: `turn_gain` in glass-window | `examples/window/src/` | pending | |
 | 4 | T4: Orientation filter (conditional) | `crates/glass-track/src/filter.rs` | pending | Only if T2 shows the lag; see the plan's thresholds. |
@@ -32,6 +32,7 @@ the last three always carry a reason in the row's Notes cell.
 
 | Date | What ran (command / build / input) | Result | Runs | Spread / notes |
 |------|------------------------------------|--------|------|----------------|
+| 2026-12-18 | T1 code: project gate steps 1–4 | all exit 0, 0 failed; `tests::record_cues` ok | 1 | the prompts themselves are not yet seen live |
 
 ## Notes / Deviations
 

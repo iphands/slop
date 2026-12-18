@@ -555,6 +555,7 @@ need nobody at the camera.
 ```bash
 target/release/glass-probe --record captures/rec_<date>_still_90s.glassrec --frames 2700 --prompts still
 target/release/glass-probe --record captures/rec_<date>_moves_60s.glassrec --frames 1800 --prompts moves  # + .cues
+target/release/glass-probe --record captures/rec_<date>_turns_45s.glassrec --frames 1350 --prompts turns  # + .cues; head turns, nods, glances
 target/release/glassd --replay captures/rec_<date>_still_90s.glassrec --replay-fps 30   # or 60, 120
 target/release/glassd --replay <clip> --replay-frames 300                              # first 300 frames only
 ```
