@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 20% complete (1/5 tasks)
+- Status: 50% complete (3/6 tasks: T1, T2 done, T4 skipped)
 - Start date: 2026-12-18
 - Plan: `context/plans/13_turn_gain.md`
 - Evidence: clips, CSVs and window captures in `captures/` (gitignored); M2 Air, apple-isp camera.
@@ -20,10 +20,11 @@
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
 | 1 | T1: Record head turns | `tools/glass-probe/src/{guided,main}.rs`, `tools/make_voice.py` | done | `--prompts turns`: 10 actions, read aloud (Piper files, else `espeak-ng`), Enter to start, beep at the end; lossy takes repeat. Run end to end by the user; clip in Evidence. |
-| 2 | T2: Measure what a swivel does | `examples/pose_log.rs`, `tools/turn_fit.py` | pending | |
+| 2 | T2: Measure what a swivel does | `examples/pose_log.rs`, `tools/turn_fit.py` | done | **Confirmed** by the plan's criteria: ±50 mm in x for 25–30° turns, opposite signs, toward the turned side; offset 118 mm forward / 70 mm up (inside 60–130), residual 4.4 mm RMS. One sitting: the offset is provisional. |
 | 3 | T3: `turn_gain` in glass-window | `examples/window/src/` | pending | |
-| 4 | T4: Orientation filter (conditional) | `crates/glass-track/src/filter.rs` | pending | Only if T2 shows the lag; see the plan's thresholds. |
+| 4 | T4: Orientation filter (conditional) | `crates/glass-track/src/filter.rs` | skipped | T2: filtered yaw lags raw by 31.6 ms (threshold 34) and the gain-0 residual on `shake` is 4.6 mm RMS (threshold 5). Close to both; reopen if fast swivels look wobbly live. |
 | 5 | T5: Live check, default, harvest | `README.md`, `context/` | pending | Needs the user. |
+| 6 | T6: Damp glances too | `examples/window/src/eye.rs` | pending | Added after T2 (Open Question 4): a ~40° glance moves the viewpoint ~8 mm. Do it if T5 says glances still bother. |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
 the last three always carry a reason in the row's Notes cell.
@@ -36,10 +37,15 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-18 | T1 rewrite, partial run on the camera via a pty (espeak-ng voice build) | step 1: waited 12 s without advancing, started on Enter, beep line 4.5 s later, then step 2 announced; stopped at the user's request during step 2 | 1 | **not confirmed:** that speech and beep are audible, a full run, the written `.cues` |
 | 2026-12-18 | Piper voice `en_US-lessac-medium` (`python3-piper-tts` 1.4.2): `--list-phrases` → `make_voice.py` | 17 phrases, 1.8–7.2 s; each has a file and `aplay -D null` decodes it; project gate steps 1–4 exit 0 | 1 | not listened to |
 | 2026-12-18 | T1: the user ran `glass-probe --record captures/rec_2026-12-18_turns.glassrec --prompts turns` (code as committed in 17cef6a), apple-isp 640x480 NV12 | `ALL DONE`, 1860 frames, 857 088 064 B, `.cues` 30 lines (10 takes); sha256 `caeec114ce4b237f58386fab20a6472b54679895c9703a46be33f3c7170f071c` | 1 | one sitting, one person |
+| 2026-12-18 | T2: `pose_log` on the turns clip (default config, hfov 70° uncalibrated) → `captures/p13_pose_turns.csv`; `turn_fit.py` → `captures/p13_turn_fit_2026-12-18.txt` | Holds vs centre holds, x: turn-left (24.5°) −49.0 mm → +1.9 after removing the swing; turn-right (−29.9°) +52.9 → −1.3. Nods, y: up (36°) +51.8 → +6.2, down (−20°) −53.1 → −11.5. Offset all turns (+5, +70, −118) mm; turns only −118, nods only −132 forward | 1 sitting | centre holds scatter ±2 mm x, ±4 mm y, ±18 mm z; z is therefore weak evidence |
+| 2026-12-18 | T2: same, `shake` hold (±32°) | x RMS 51.3 mm filtered today → 4.6 with the swing removed (thirds 5.5 / 2.7 / 3.3); lag behind raw: yaw 31.6 ms, viewpoint x 19.7 ms | 1 | 5 s, 30 fps |
+| 2026-12-18 | T2: glances at constant head pose (gaze ±40°) | iris viewpoint minus eye-corner midpoint: −7.6 mm left, +8.5 mm right | 1 | the plan's ~4 mm was for 20° |
+| 2026-12-18 | T2: `turn_fit.py --jitter` on the still clip (2700 frames) → `captures/p13_jitter_still_2026-12-18.txt` | frame-to-frame RMS x/y/z: gain 1 0.110/0.140/0.213 mm, gain 0 0.114/0.202/0.167; median 10 s RMS 1.18/0.79/1.53 vs 0.78/1.30/1.24 | 9 windows | gain 0 is calmer in x and z, noisier in y (pitch noise) |
 
 ## Notes / Deviations
 
 - **T1's first version was unusable** (user, 2026-12-18: "I cant know when to do the actions I have to go and look"). Timed prompts on screen cannot guide someone looking away. Rewritten; see `context/pitfalls.md`. `captures/rec_2026-12-18_turns_45s.glassrec` is the user's abandoned recording from that version (no `.cues`): do not analyse it.
+- **T2: holds are compared with the `centre` holds, not with the start of their take** (the plan said centre; the first version of the tool used the take's start). The user took each pose *before* pressing Enter, so the take's start is already the pose. The pivot fit is unaffected: it uses the motion inside each take.
 - **The user runs the recording.** They asked the session not to run the script for them.
 
 ## Follow-ups

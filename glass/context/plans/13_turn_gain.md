@@ -83,10 +83,10 @@ Rejected:
 |---|---|---|
 | Head orientation is solved and published every frame | `head_quat`, identity = facing the screen, nose −Z | `crates/glass-track/src/pipeline.rs`, README *Coordinate frames* |
 | Viewpoint = midpoint of the two iris positions, smoothed | iris ray cut at the canonical eye-centre depth | `crates/glass-track/src/eyes.rs` (`place`), `pipeline.rs` (`raw_vp`) |
-| Pivot→eye distance | ~10 cm forward; 30° turn ≈ 5 cm sideways | anatomical estimate, **unconfirmed — measure in T2** |
-| Glance share | ~4 mm at 20° (12 mm eyeball radius × sin 20°) | arithmetic, **unconfirmed — measure in T2** |
+| Pivot→eye distance | 118 mm forward, 70 mm up; 25–30° turn ≈ 50 mm sideways | T2, 2026-12-18, one sitting |
+| Glance share | ~8 mm at ~40° | T2, 2026-12-18, one sitting |
 | `viewpoint_vel` contains the swing's velocity | derivative of the raw viewpoint, 1 Hz low-pass (`d_cutoff`) | `crates/glass-track/src/filter.rs` (`OneEuro3::update`) |
-| `head_quat` is smoothed with the head **position's** alpha | a pure turn barely moves `head_pos`, so the quaternion may lag the viewpoint | `filter.rs` (`Smoother::update`); the lag is **unconfirmed — measure in T2** |
+| `head_quat` is smoothed with the head **position's** alpha | a pure turn barely moves `head_pos`, so the quaternion may lag the viewpoint | `filter.rs` (`Smoother::update`); T2: yaw lags raw by 32 ms, viewpoint by 20 ms |
 
 ### Rejected Claims
 
@@ -184,6 +184,16 @@ cargo test -p glass-track filter    # pure rotation step: lag bound; still head:
 
 **Commit**: `[glass][P13][close] Turn gain: <outcome>`
 
+### T6: Damp glances too *(added after T2; only if T5 says glances still bother)*
+
+**File**: `examples/window/src/eye.rs`, `input.rs`
+
+**What to do**: Remove `(1 − gain)` of the iris offset as well. The packet's `gaze_yaw_pitch` is that offset over a 12 mm radius (`crates/glass-track/src/eyes.rs`, `gaze_yaw_pitch`), so in head axes it is `12 mm · (−sin yaw, sin pitch, 0)`. It is unfiltered in the packet: smooth it, and check jitter on the still clip.
+
+**Verify**: unit test (a glance at gain 0 leaves the eye fixed); the eyes-left/right takes of the turns clip before/after; project gate steps 1–4 and 7.
+
+**Commit**: `[glass][P13][T6][window] damp eye motion from glances`
+
 ---
 
 ## Critical Files
@@ -201,10 +211,10 @@ cargo test -p glass-track filter    # pure rotation step: lag bound; still head:
 
 ## Open Questions / Risks
 
-1. **Is the swing geometry or tracker error?** The fit cannot fully separate them: body sway and solver leakage both land in `o` and the residual. *How we'll settle it*: T2 compares `o` with anatomy (60–130 mm). Subtracting the fitted swing helps either way; a large mismatch goes to Plan 06.
+1. ~~**Is the swing geometry or tracker error?**~~ RESOLVED (T2): the offset is anatomical (118 mm forward) and removing it leaves ~2 mm in x. The fit cannot fully separate them: body sway and solver leakage both land in `o` and the residual. *How we'll settle it*: T2 compares `o` with anatomy (60–130 mm). Subtracting the fitted swing helps either way; a large mismatch goes to Plan 06.
 2. **Sitting off to one side.** Facing the screen centre from the side means a constant non-zero yaw, so gain < 1 shifts the eye by a constant amount. *How we'll settle it*: T3 looks at it on replay; if it is visible, `R` also stores the neutral orientation.
 3. **Should roll (tilting the head) be damped too?** The full quaternion includes it. *How we'll settle it*: the user, live, in T5.
-4. **Glances.** The estimated ~4 mm is not removed by `turn_gain`. *How we'll settle it*: if T2 measures > 5 mm, add a task that uses the canonical eye centres instead of the irises.
+4. **Glances.** The estimated ~4 mm is not removed by `turn_gain`. *How we'll settle it*: if T2 measures > 5 mm, add a task that uses the canonical eye centres instead of the irises. RESOLVED (T2): ~8 mm at ~40°, so T6 was added.
 5. **Risk: the pivot differs per person.** *Mitigation*: `turn_pivot_mm` is configurable, and the T2 tools can measure it from any `turns` clip.
 6. **Risk: extra per-packet noise from the quaternion.** *Mitigation*: T2's CSV gives the gain-0 jitter on the still clip; compare it with gain 1 before choosing a default.
 
@@ -213,9 +223,10 @@ cargo test -p glass-track filter    # pure rotation step: lag bound; still head:
 ## Verification Checklist
 
 - [x] T1: `glass-probe … --prompts turns` run by the user → exit 0, 30 cue lines, clip and sha256 in Evidence
-- [ ] T2: `turn_fit.py` prints the per-cue shifts, `o` and residual; `--selftest` passes
+- [x] T2: `turn_fit.py` prints the per-cue shifts, `o` and residual; `--selftest` passes
 - [ ] T3: at gain 0 a replayed turn leaves the rendered view nearly still, and replayed moves keep their parallax; gain 1 is unchanged from today
-- [ ] T4: the orientation lag is fixed with before/after numbers, or the task is skipped with T2's numbers
+- [x] T4: the orientation lag is fixed with before/after numbers, or the task is skipped with T2's numbers
+- [ ] T6: a replayed glance at gain 0 leaves the view still, or the task is skipped on the user's word
 - [ ] T5: the user tried it live and chose the default
 - [ ] All: the project gate (Rule A) passes on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read

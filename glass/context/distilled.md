@@ -349,3 +349,16 @@ not a G3 verdict.
 - **Does glassd under-read lateral position toward the camera's edges?** [TODO] At |x| = 25 cm it
   read −7 % and −13.5 % (angle −2.4° / −2.9°); at 15 cm the two sides disagree. That would fit
   uncorrected lens distortion, but it lies within tape-by-eye error. Plan 06.
+
+---
+
+## Turning the head moves the viewpoint ~50 mm: neck-pivot geometry, removable [LIVE 2026-12-18]
+
+- The eyes ride on a pivot: `viewpoint = c + q·o`, with **o ≈ (0, +70, −118) mm** in head axes (right,
+  up, back) from the neck pivot to the eye midpoint. Subtract `swing(q) = q·o − o` to cancel it.
+- One person, one sitting, uncalibrated camera (`captures/rec_2026-12-18_turns.glassrec`,
+  `pose_log` + `tools/turn_fit.py`; Plan 13 tracker). **Provisional.** Turns of 24.5° / −29.9° moved x
+  by −49 / +53 mm, and by +2 / −1 mm with the swing removed. Continuous ±32° shaking: 51 → 4.6 mm RMS.
+- Nods are cancelled less well (y: +52 → +6 mm, −53 → −12 mm): the neck bends at more than one joint.
+- A ~40° glance with the head still moves the (iris-based) viewpoint by ~8 mm.
+- The filtered orientation lags the raw one by ~32 ms, the filtered viewpoint by ~20 ms, at 30 fps.
