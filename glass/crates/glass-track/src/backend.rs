@@ -121,6 +121,12 @@ fn info(name: &str, t: &ValueType) -> Result<TensorInfo> {
 impl OrtBackend {
     /// Load `path` (an external-data file such as `x.data` must sit next to it).
     pub fn load(path: &Path, opts: OrtOptions) -> Result<Self> {
+        Self::load_profiled(path, opts, None)
+    }
+
+    /// [`Self::load`] with ORT's per-node profiler on when `profile` is set: a file-name prefix
+    /// (ORT appends a timestamp and `.json`). The file is written by [`Self::end_profiling`].
+    pub fn load_profiled(path: &Path, opts: OrtOptions, profile: Option<&Path>) -> Result<Self> {
         ensure!(opts.intra_threads >= 1, "intra_threads must be at least 1");
         let env = environment()?;
         let base = Session::builder(&env)?
@@ -147,6 +153,11 @@ impl OrtBackend {
             )
             .map_err(|e| anyhow::anyhow!("{e}"))?
         };
+        if let Some(prefix) = profile {
+            builder = builder
+                .with_profiling(prefix)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
         let session = builder
             .commit_from_file(path)
             .with_context(|| format!("loading model {}", path.display()))?;
@@ -173,6 +184,16 @@ impl OrtBackend {
             input,
             outputs,
         })
+    }
+}
+
+impl OrtBackend {
+    /// Stop the profiler started by [`Self::load_profiled`] and write its JSON; returns the
+    /// file's path.
+    pub fn end_profiling(&mut self) -> Result<String> {
+        self.session
+            .end_profiling()
+            .map_err(|e| anyhow::anyhow!("{e}"))
     }
 }
 

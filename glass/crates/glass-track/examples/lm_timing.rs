@@ -10,6 +10,8 @@
 //! timed loop warps each frame with its ROI (outside the timing) and times `run()` only.
 //!
 //! `--pin-threads` (Plan 05 T12) puts the main thread and each ORT pool worker on its own P-core.
+//! `--profile <prefix>` (Plan 05 T5) runs ORT's per-node profiler on the timed session only and
+//! prints the JSON's path; summarise it with `tools/ort_profile_summary.py`.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -55,6 +57,10 @@ struct Args {
     /// (Plan 05 T12). Fails when there are fewer P-cores than `--threads`.
     #[arg(long)]
     pin_threads: bool,
+    /// ORT profile of the timed session: file-name prefix (ORT adds a timestamp and `.json`).
+    /// Single-frame mode profiles the real face crop only.
+    #[arg(long)]
+    profile: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -87,7 +93,8 @@ fn main() -> Result<()> {
         return clip_mode(&a, clip, opts, plan);
     }
     let input = a.input.as_ref().expect("clap: input or --clip");
-    let mut m = OrtBackend::load(&a.models.join(LANDMARKS_FILE), opts)?;
+    let mut m =
+        OrtBackend::load_profiled(&a.models.join(LANDMARKS_FILE), opts, a.profile.as_deref())?;
     pin_main(plan)?;
     let data = std::fs::read(input).with_context(|| format!("read {}", input.display()))?;
     let f = Nv12::packed(&data, 640, 480).context("file too small for 640x480")?;
@@ -137,6 +144,9 @@ fn main() -> Result<()> {
     ];
     println!("threads {} gap {} ms", a.threads, a.gap_ms);
     for (label, input) in &inputs {
+        if a.profile.is_some() && *label != "real face crop" {
+            continue; // one input per profile, so its per-run numbers are not a blend
+        }
         m.input_mut().copy_from_slice(input);
         for _ in 0..20 {
             m.run()?;
@@ -152,6 +162,17 @@ fn main() -> Result<()> {
             "  {label:<28} p50 {:>6.0} us  p99 {:>6.0} us",
             pct(&us, 50),
             pct(&us, 99)
+        );
+    }
+    end_profile(&a, &mut m)
+}
+
+/// Write the profile, if one was started, and print where it went.
+fn end_profile(a: &Args, m: &mut OrtBackend) -> Result<()> {
+    if a.profile.is_some() {
+        println!(
+            "profile: {} (includes the 20 warm-up runs)",
+            m.end_profiling()?
         );
     }
     Ok(())
@@ -216,7 +237,8 @@ fn clip_mode(a: &Args, path: &Path, opts: OrtOptions, plan: Option<(usize, u64)>
     );
     anyhow::ensure!(!rois.is_empty(), "no face tracked in {}", path.display());
 
-    let mut m = OrtBackend::load(&a.models.join(LANDMARKS_FILE), opts)?;
+    let mut m =
+        OrtBackend::load_profiled(&a.models.join(LANDMARKS_FILE), opts, a.profile.as_deref())?;
     pin_main(plan)?;
     let prepare = |m: &mut OrtBackend, k: usize| -> Result<()> {
         let (i, roi) = rois[k % rois.len()];
@@ -244,5 +266,5 @@ fn clip_mode(a: &Args, path: &Path, opts: OrtOptions, plan: Option<(usize, u64)>
         pct(&us, 99),
         SLOW_US / 1e3
     );
-    Ok(())
+    end_profile(a, &mut m)
 }
