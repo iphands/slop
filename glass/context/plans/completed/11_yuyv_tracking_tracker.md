@@ -4,7 +4,7 @@
 
 - Status: 100% complete (2/2 tasks)
 - Start date: 2026-12-17
-- Plan: `context/plans/11_yuyv_tracking.md`
+- Plan: `context/plans/completed/11_yuyv_tracking.md`
 - Evidence: unit tests, `examples/yuyv_conv` timings, glassd + glass-cat live on cosmo.
 
 ## Resume Instructions

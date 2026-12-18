@@ -22,7 +22,6 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
 
 - **Plan 09** — Clock floor vs power: in progress, 1/4 tasks done; T1 done (`tools/smc_power.py`; glassd at 30 fps adds ~5.8 W system power over idle); next T2 (the matrix — tell the user first, laptop idle). Then Plan 06.
 - **Plan 10** — On-screen console in glass-window: in progress, 2/3 tasks done; T3 code landed, waiting on the user's live key check.
-- **Plan 11** — Track from YUYV webcams: in progress, 1/2 tasks done; next T2 (glassd converts YUYV, tracks at 640x480; live check on cosmo).
 
 ## Plans <!-- hp:plans -->
 
@@ -40,7 +39,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 08 | Recorded-frame replay source: tracking tests without a human at the camera | 02, 04 | done | Done 2026-12-17: `glass-probe --record` clips (still 90 s, moves 60 s), `glassd --replay --replay-fps N`; replay p50 within 0.15 ms of live; gate step 6 human-free. |
 | 09 | Clock floor vs power: is `uclamp.min` 1024 still worth it after the PRelu rewrite? | 05, 08 | in-progress | Latency + SMC power for `--uclamp-min` 0/512/768/1024 on replay; keep or lower glassd's default (user decides). |
 | 10 | On-screen console in glass-window: key feedback + key help | 03, 07 | in-progress | 8x8 bitmap-font overlay lower-left: each key echoes its new state; H lists the keys. User request 2026-12-17. |
-| 11 | Track from YUYV webcams (cosmo + Logitech C615) | 02, 04 | in-progress | YUYV → NV12 convert in glassd's camera loop; tracking default mode ≥ 640x480. cosmo's C615 has no NV12. User request 2026-12-17. |
+| 11 | Track from YUYV webcams (cosmo + Logitech C615) | 02, 04 | done | Done 2026-12-17: YUYV → NV12 (0.11 ms) in glassd; tracking default ≥ 640x480; C615 tracks, 29.9 fps with `--exposure locked`; capture→DQBUF ~32 ms (follow-up). |
 
 ## Dependency Chain
 ```text
@@ -65,6 +64,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 - After **04**: `glassd` publishes `FACE|EYES` packets from the real camera; `glass-window` follows a real head; G2 latency measured on the M2.
 - After **05**: on the M2, `glassd` (defaults) publishes at capture→publish p50 3.23 / p99 3.74 ms over 10 000 replayed frames (G2 met).
 - After **07**: `glass-window --view world|pip` shows a dummy user + laptop matching the real head's motion on every axis; keys 1/2/P/Tab switch views live.
+- After **11**: on cosmo, `glassd` with no flags tracks from the C615 (YUYV 640x480); `glass-cat --check` ok.
 - After **08**: `glassd --replay <clip> --replay-fps 30|60|120` tracks a recorded face with no one at the camera; `tools/replay_signs.py` checks every axis sign.
 
 ## Execution Order
