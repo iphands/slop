@@ -66,11 +66,12 @@ Wii-remote demo), done with nothing but the camera already on your laptop or mon
 5. **Eyes.** Iris centres are back-projected to the head's depth, giving each eye's 3D position.
    The **viewpoint** — the midpoint between the eyes — is what a head-coupled renderer needs.
    Per-eye positions are there for stereo clients.
-6. **Filter and predict.** A One Euro filter removes jitter at rest without adding lag when you
-   move. A constant-velocity model lets clients extrapolate the pose to the moment their frame
+6. **Correct, filter and predict.** Turning your head swings your eyes sideways; glassd removes part
+   of that ([corrections](#corrections)), so every client gets the better eye without doing anything.
+   A One Euro filter removes jitter at rest without adding lag when you move. A constant-velocity model lets clients extrapolate the pose to the moment their frame
    will actually be displayed, hiding the pipeline latency.
 7. **Publish.** One fixed-size 128-byte binary packet per processed frame is pushed to every
-   connected client. Clients that fall behind miss packets; they never slow the tracker down.
+   connected client; a client that asks gets the uncorrected data with it. Clients that fall behind miss packets; they never slow the tracker down.
 
 ---
 
@@ -193,44 +194,92 @@ down −Z). Identity means "upright, looking straight at the screen".
 ## Wire protocol
 
 **Transport:** AF_UNIX, `SOCK_SEQPACKET`, path `$XDG_RUNTIME_DIR/glass/track.sock` (override with
-`GLASS_SOCKET`). Connect and read: the server pushes one packet per processed camera frame. Each
-`recv` returns exactly one whole packet. Nothing needs to be sent to the server in v1.
+`GLASS_SOCKET`). Connect and read: the server pushes one message per processed camera frame. Each
+`recv` returns exactly one whole message.
 
-**Packet v1:** 128 bytes, little-endian, naturally aligned, no padding holes.
+**A client chooses what it gets:**
+
+| Mode | How | What arrives | For |
+|---|---|---|---|
+| **Corrected only** | connect; send nothing | the 128-byte packet | almost every client: `viewpoint` is the eye to render from, and improvements to glassd arrive by themselves |
+| **Corrected + raw** | after connecting, send the *raw on* message (`request_raw`, `glass_want_raw`) | the same packet, followed by a 192-byte raw block | a client that wants to filter, correct or analyse for itself |
+
+Both describe the same frame, in one message, so they are never out of step.
+
+**Packet (version 2):** 128 bytes, little-endian, naturally aligned, no padding holes.
 
 | Offset | Type | Field | Meaning |
 |---:|---|---|---|
 | 0 | `u8[4]` | `magic` | `"GLS1"` |
-| 4 | `u16` | `version` | `1` |
+| 4 | `u16` | `version` | `2` |
 | 6 | `u16` | `flags` | bit 0 `FACE` (head pose valid), bit 1 `EYES` (eye fields valid), bit 2 `PREDICTED` (extrapolated: no fresh measurement), bit 3 `SCREEN_CAL` (screen transform came from config, not defaults) |
 | 8 | `u64` | `seq` | Increments per published packet; gaps mean this client missed packets |
 | 16 | `u64` | `t_capture_ns` | V4L2 buffer timestamp, `CLOCK_MONOTONIC` |
 | 24 | `u64` | `t_publish_ns` | `CLOCK_MONOTONIC` just before send |
 | 32 | `f32[3]` | `head_pos` | Head centre, screen frame (m) |
 | 44 | `f32[4]` | `head_quat` | Head orientation `x,y,z,w`, screen frame |
-| 60 | `f32[3]` | `eye_l` | User's left eye centre, screen frame (m) |
-| 72 | `f32[3]` | `eye_r` | User's right eye centre, screen frame (m) |
-| 84 | `f32[3]` | `viewpoint` | Midpoint of the eyes, screen frame (m) — **use this for mono** |
+| 60 | `f32[3]` | `eye_l` | User's left eye centre, screen frame (m), corrected |
+| 72 | `f32[3]` | `eye_r` | User's right eye centre, screen frame (m), corrected |
+| 84 | `f32[3]` | `viewpoint` | Midpoint of the eyes, screen frame (m), smoothed and corrected — **render from this** |
 | 96 | `f32[3]` | `viewpoint_vel` | d(viewpoint)/dt (m/s), for client-side prediction |
 | 108 | `f32[2]` | `gaze_yaw_pitch` | Combined gaze direction relative to the head (rad); 0,0 = straight ahead; +yaw = looking toward the user's **left**, +pitch = looking **up** (right-handed about the head's +Y / +X) *(low accuracy; see GOALS)* |
 | 116 | `f32` | `confidence` | 0..1 |
 | 120 | `u32` | `cam_fps_milli` | Actual camera rate × 1000, for clients' info |
 | 124 | `u32` | `reserved` | 0 |
 
+**Raw block:** 192 bytes, directly after the packet, only for clients that asked.
+
+| Offset | Type | Field | Meaning |
+|---:|---|---|---|
+| 0 | `u8[4]` | `magic` | `"GLR1"` |
+| 4 | `u16` | `version` | `1` |
+| 6 | `u16` | `len` | Bytes in this block (192). It may grow at the end: skip what you do not know |
+| 8 | `u32` | `flags` | bit 0 `DETECTED`: the face detector ran on this frame |
+| 12 | `f32` | `fit_rms_px` | How well the head pose fits the landmarks (px) |
+| 16, 28, 40 | `f32[3]` | `raw_viewpoint`, `raw_eye_l`, `raw_eye_r` | Measured on this frame alone: no smoothing, no correction (m) |
+| 52, 64 | `f32[3]`, `f32[4]` | `raw_head_pos`, `raw_head_quat` | The same for the head |
+| 80, 92 | `f32[3]` | `smooth_viewpoint`, `smooth_viewpoint_vel` | Smoothed, no correction: what `viewpoint` was in version 1 |
+| 104, 116 | `f32[3]` | `smooth_eye_l`, `smooth_eye_r` | The same for the eyes |
+| 128, 132 | `f32`, `f32[3]` | `turn_gain`, `turn_pivot` | Settings in force (pivot in m, head axes) |
+| 144, 148 | `f32` | `z_gain`, `z_ref` | Settings in force (`z_ref` in m) |
+| 152–172 | `u32` × 6 | `t_deliver_ns`, `t_detect_ns`, `t_warp_ns`, `t_landmarks_ns`, `t_solve_ns`, `t_filter_ns` | Camera timestamp → frame received, then each stage; 0 = did not run |
+| 176 | `u32[4]` | `reserved` | 0 |
+
+The pose fields are valid when the packet has `FACE`; the settings always are. No setting changes
+the `raw_*` and `smooth_*` fields, so a client with its own correction cannot be upset by another
+client's. The head needs no second copy: the packet's `head_pos` / `head_quat` are smoothed and
+never corrected.
+
+**Control message** (client → glassd, optional): 16 bytes — `"GLC1"`, `u16` version `1`, `u16` op,
+`f32` value, `u32` 0.
+
+| Op | Effect | For |
+|---:|---|---|
+| 1 | raw block on (value ≠ 0) / off (0) | this connection |
+| 2 | `turn_gain` = value, 0–1 | **every client** |
+| 3 | `z_gain` = value, 0–2 | **every client** |
+| 4 | `z_ref` = value in metres, 0.1–3 | **every client** |
+| 5 | `z_ref` = the user's distance now | **every client** |
+
+glassd clamps values to those ranges and ignores (and counts) anything malformed. It reads the
+messages after publishing a frame, so they cost no latency. A setting lasts until glassd restarts;
+`glass.toml` sets where it starts. The raw block reports what is in force.
+
 The source of truth is [`crates/glass-proto/src/lib.rs`](crates/glass-proto/src/lib.rs) and its C
 mirror [`include/glass.h`](include/glass.h); both assert the size and every offset above at compile
 time.
 
 **Compatibility rules.** `magic` changes only for an incompatible layout. `version` increments
-when fields are added in reserved space; old clients ignore them. Clients must check `magic`
-and the packet length (receive into a buffer larger than 128 bytes so an over-long message is
-detected, not truncated) and must ignore unknown flag bits.
+when a field is added or changes meaning; clients accept any version ≥ 1. Version 2 (Plan 14) has
+version 1's layout, with the corrections applied to the eye fields, so a version 1 client inherits
+them without a rebuild. Clients must check `magic` and the packet length (receive into a buffer
+larger than the message, so an over-long one is detected, not truncated) and must ignore unknown
+flag bits.
 
 **Back-pressure.** The daemon never waits for a client. A client whose socket buffer is full
 misses packets (it sees a `seq` gap) while every other client is unaffected; a client that
 disconnects is dropped. Measured on the dev box: a client that never reads absorbs 278 packets
-(~2.3 s at 120 Hz) before it starts missing them. The camera frame raw values are
-available through a later packet type rather than by growing v1.
+(~2.3 s at 120 Hz) before it starts missing them.
 
 **Prediction.** To render at display time `t_disp` (a `CLOCK_MONOTONIC` estimate):
 
@@ -277,6 +326,27 @@ for (;;) {
 glass_close(gc);
 ```
 
+### More than the corrected eye
+
+Ask once per connection, then read both. Rust:
+
+```rust
+sub.request_raw(true)?;
+if let Some((p, Some(raw))) = sub.latest_full()? {
+    // p.viewpoint: corrected. raw.smooth_viewpoint: not corrected. raw.raw_viewpoint: not smoothed either.
+}
+```
+
+C:
+
+```c
+glass_raw raw;
+glass_want_raw(gc, 1);
+if (glass_latest_full(gc, &p, &raw) == 2) { /* both p and raw are from the same frame */ }
+```
+
+`raw` is missing for the first frame or so after asking, and with a glassd from before version 2.
+
 `glass_latest` returns 1 (new packet), 0 (nothing new) or `-errno`; `glass_recv` blocks;
 `glass_fd` exposes the socket for a host's own `poll` loop. `clients/c/example.c` is a complete
 program. The header also compiles as C++.
@@ -319,8 +389,8 @@ physical screen size must be right — a wrong size makes the world feel like it
 `glass.toml` (looked up as `--config <path>`, then `./glass.toml`, then
 `$XDG_CONFIG_HOME/glass/glass.toml`; example in `glass.example.toml`). **Implemented today:
 `[screen] width_mm` / `height_mm`**, read by `glass-window`; **`[camera] hfov_deg` / `offset_mm` /
-`tilt_deg` and `[filter]`**, parsed by `glass-track` (`config.rs`) and applied by glassd's tracker
-from Plan 04 T8. Everything else below is *(planned)*.
+`tilt_deg`, `[filter]` and `[viewpoint]`**, parsed by `glass-track` (`config.rs`) and applied by
+glassd's tracker. Everything else below is *(planned)*.
 
 ```toml
 [camera]
@@ -343,6 +413,12 @@ height_mm = 181.4        # (implemented)
 min_cutoff = 0.5         # Hz at rest: lower = less jitter when still
 beta = 50.0              # Hz per m/s: higher = less lag when moving
 d_cutoff = 1.0           # Hz, low-pass of the speed estimate
+
+[viewpoint]              # corrections every client inherits (implemented); gain 1 = none
+turn_gain = 0.4          # share of the eye motion kept when the head turns or nods, 0-1
+turn_pivot_mm = [0.0, 70.0, -118.0]  # neck pivot -> eyes: right, up, back
+z_gain = 1.0             # scale of distance changes around z_ref_mm, 0-2
+z_ref_mm = 600
 
 [output]
 socket = "auto"          # $XDG_RUNTIME_DIR/glass/track.sock
@@ -430,6 +506,7 @@ cargo build --release
 target/release/glassd --fake                  # synthetic head path at 120 Hz (--rate N), no camera
 target/release/glass-cat                      # one line per packet
 target/release/glass-cat --count 1200 --check --stats   # validate + rate/latency percentiles
+target/release/glass-cat --raw                # with the uncorrected eye, the settings and the stage times
 cc -std=c11 -Wall -Wextra -Werror -Iinclude clients/c/*.c -o target/glass_c_example
 target/glass_c_example 60                     # the C client reading the same stream
 glassd --version                              # shows the git SHA the binary was built from
@@ -455,7 +532,6 @@ target/release/glass-window                   # fullscreen; --windowed, --mouse,
 target/release/glass-window --debug-grid --screen-mm 290.3 181.4   # check the screen size with a ruler
 target/release/glass-window --bench 20        # frame-time / present-interval stats, then exit
 target/release/glass-window --view pip-swapped   # world view main, real view in the inset (keys 1/2/P/Tab)
-target/release/glass-window --z-gain 0.4      # calmer zoom when leaning in/out (keys [ / ] tune it live)
 ```
 
 glass-window runs on Wayland whenever a compositor answers, even from a shell that lacks
@@ -468,10 +544,10 @@ forces X11. The start-up log always names the backend.
 | mouse | eye x/y over ±15 cm (mouse source) |
 | wheel | eye distance 0.3–1.2 m (mouse source) |
 | `M` | toggle mouse ↔ auto (tracker when `glassd` runs, reconnecting every 2 s) |
-| `R` | recenter: the current eye position becomes straight ahead, and its distance the `z_gain` reference |
+| `R` | recenter: the current eye position becomes straight ahead (here only), and its distance glassd's `z_gain` reference (for every client) |
 | `C` | world view: webcam FOV cone on/off (off by default; `--webcam-cone` starts with it on) |
-| `[` / `]` | `z_gain` −/+ 0.1 (0–2); the log prints the `[window]` line to keep |
-| `,` / `.` | `turn_gain` −/+ 0.1 (0–1); the log prints the `[window]` line to keep |
+| `[` / `]` | glassd's [`z_gain`](#corrections) −/+ 0.1 (0–2), for every client; glassd logs the line to keep |
+| `,` / `.` | glassd's [`turn_gain`](#corrections) −/+ 0.1 (0–1), for every client; glassd logs the line to keep |
 | `F` | toggle borderless fullscreen |
 | `H` | key help in the on-screen console (`--show-keys` starts with it open) |
 | `S` | stats line on/off (`--no-stats` starts with it hidden) |
@@ -486,7 +562,7 @@ are the cheaper rendering variants; `--eye X Y Z` fixes the eye (metres) and `--
 reads a rendered frame back to a file.
 
 **On-screen console** (Plan 10): a small panel in the lower-left corner. Each key echoes the state
-it changed, e.g. `z gain 0.4  ref 600 mm`, `view: pip`, `webcam cone: on`. A repeated key updates
+it changed, e.g. `z gain 0.4`, `view: pip`, `webcam cone: on`. A repeated key updates
 its line in place instead of adding new ones. Lines fade after 4 s (+1 s fade); `H` keeps the key
 list open until pressed again. It draws over every layout (and into `--capture`), as one instanced
 pass with the 8x8 `font8x8` bitmap font at an integer scale (3x on a 1600-px panel); with nothing
@@ -508,10 +584,23 @@ with means over that window, e.g.
 
 Without glassd only the window part and the eye source show; connected but silent shows
 `glassd: no packets`. It stays left of a PiP inset and drops to a smaller integer scale to fit. glassd's per-stage
-times (convert, warp, landmarks) are not in the packet, so they are only in glassd's log.
+times are in its log and in the raw block (`glass-cat --raw`).
 
-**`z_gain`** (`--z-gain G`, `--z-ref-mm MM`, or `[window] z_gain` / `z_ref_mm` in glass.toml):
-the rendered eye distance is `z_ref + G·(z − z_ref)`, applied to every eye source. G = 1
+### Corrections
+
+glassd applies these to the eye before publishing it, so **every client inherits them**; the raw
+block has the eye without them. Set them in three ways: `[viewpoint]` in `glass.toml`, options of
+`glassd` (`--turn-gain G`, `--z-gain G`, `--z-ref-mm MM`), or live from any client, for all clients
+at once: `glass-window`'s keys, or
+
+```bash
+target/release/glass-cat --set turn-gain=0.4   # also z-gain=…, z-ref-mm=600, z-ref-mm=here
+```
+
+glassd logs the `glass.toml` line that keeps a live change. A `glass-window` built before Plan 14
+corrects a second time on its own: rebuild it together with glassd.
+
+**`z_gain`**: the eye distance becomes `z_ref + G·(z − z_ref)`. G = 1
 (default) is the true Kooima window. Leaning in then shrinks distant scenery on the panel
 (on-screen size ∝ z / (z + depth)), as a real window does, but without stereo the eye reads it as
 the picture zooming out. G < 1 damps that. The cost: the screen plane is no longer exactly pinned,
@@ -519,20 +608,17 @@ so it slides slightly as you lean. x/y and side-to-side parallax are unchanged. 
 shows `z gain G @ z_ref` whenever G ≠ 1. In the world view, the yellow frustum starts at the
 damped render eye, so it leaves the dummy's eyes when you lean.
 
-**`turn_gain`** (`--turn-gain G`, or `[window] turn_gain` / `turn_pivot_mm` in glass.toml; Plan 13):
-the eyes sit ~12 cm in front of the neck's pivot, so turning the head 25–30° carries them ~5 cm
+**`turn_gain`** (Plans 13 and 14): the eyes sit ~12 cm in front of the neck's pivot, so turning the head 25–30° carries them ~5 cm
 sideways, and the true window (G = 1) slides the scene for it. The default is 0.4, picked live: 40 % of
-that slide remains (~2 cm of eye travel). The rendered eye is
-`viewpoint − (1 − G)·(q·o − o)`, with q = `head_quat` and o = the pivot → eyes offset; its velocity is
-corrected the same way for the prediction. G = 0 leaves only real head movement. The cost: the
-perspective is slightly off while the head is turned. Tracked eyes only, not the mouse. Other
-clients can do the same from the packet; `viewpoint` itself stays the true eye midpoint. To measure
-o for another person, record `--prompts turns`, then run the `pose_log` example and
-`tools/turn_fit.py`.
+that slide remains (~2 cm of eye travel). The measured eye becomes
+`eye − (1 − G)·(q·o − o)`, with q = the measured head orientation and o = the pivot → eyes offset
+(`turn_pivot_mm`), and is then smoothed, so `viewpoint_vel` is right too. G = 0 leaves only real
+head movement. The cost: the perspective is slightly off while the head is turned. To measure o for
+another person, record `--prompts turns`, then run the `pose_log` example and `tools/turn_fit.py`.
 
 **World view** (Plan 07) — what the tracker believes, seen from a fixed camera behind your left
 shoulder (so your right is still on the right). **Tracked:** the head's position and orientation
-(drawn anchored on `eye_l`/`eye_r` + `head_quat`), the eyeballs, and the yellow **projection
+(drawn anchored on the raw block's uncorrected eyes + `head_quat`), the eyeballs, and the yellow **projection
 frustum** from the render eye through the screen corners into the virtual room (dimmer where the
 lid hides it). **From config:** the dummy laptop's screen is the configured `[screen]` size and shows
 the live real view; the webcam dot and its cyan **FOV cone** (hidden unless `C` / `--webcam-cone`) use `[camera] offset_mm / tilt_deg /

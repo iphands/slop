@@ -196,17 +196,17 @@ Non-finite values, unknown ops and malformed messages are ignored and counted. S
 2. **Risk: settings are shared.** A key press in one client changes the corrected data for all. *Mitigation*: intended (user); the raw block is never affected; stated in the README.
 3. **Risk: reading clients slows the hot loop.** *Mitigation*: after publish, non-blocking, bounded; IPC flood test; latency runs with the user's go-ahead.
 4. **Risk: a new client with an old `glassd`** gets no correction. *Mitigation*: `glass-window` says so when the packet is version 1.
-5. **Question: does correcting before the filter still feel right at 0.4?** *How we'll settle it*: T5 replay numbers, then the user live.
+5. **Question: does correcting before the filter still feel right at 0.4?** *How we'll settle it*: T5 replay numbers (done: same turns as Plan 13, less residue on fast shakes), then the user live (open).
 
 ---
 
 ## Verification Checklist
 
-- [ ] T1: `cargo test -p glass-proto -p glass-client` ok; the C example compiles with `-Werror` and its asserts hold
-- [ ] T2: at gains of 1 the corrected and uncorrected values are bit-identical in a test
-- [ ] T3: `glass-cat --set turn-gain=1` changes what a second client receives
-- [ ] T4: no correction maths left under `examples/window/src`
-- [ ] T5: benilla's unmodified `glass_poll` shows a turn-left of about −19 mm, not −49
+- [x] T1: `cargo test -p glass-proto -p glass-client` ok; the C example compiles with `-Werror` and its asserts hold
+- [x] T2: at gains of 1 the corrected and uncorrected values are bit-identical in a test
+- [x] T3: `glass-cat --set turn-gain=1` changes what a second client receives
+- [x] T4: no correction maths left under `examples/window/src`
+- [x] T5: benilla's unmodified `glass_poll` shows a turn-left of about −19 mm, not −49
 - [ ] All: the project gate (Rule A) passes on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
 - [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

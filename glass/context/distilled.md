@@ -359,8 +359,25 @@ not a G3 verdict.
 - One person, one sitting, uncalibrated camera (`captures/rec_2026-12-18_turns.glassrec`,
   `pose_log` + `tools/turn_fit.py`; Plan 13 tracker). **Provisional.** Turns of 24.5° / −29.9° moved x
   by −49 / +53 mm, and by +2 / −1 mm with the swing removed. Continuous ±32° shaking: 51 → 4.6 mm RMS.
-- `glass-window` removes 60 % of the swing by default (`turn_gain` 0.4, the user's live pick): a 25–30° turn
-  then moves the eye ~19 mm.
+- **glassd** removes 60 % of the swing by default (`turn_gain` 0.4, the user's live pick): a 25–30° turn
+  then moves the published eye ~19 mm. *(Corrected 2026-12-18, Plan 14: Plan 13 had put this in
+  `glass-window` only, on the reasoning that `viewpoint` must stay the true eye midpoint. The user's
+  contract is the opposite: the default stream is corrected for every client, and the true midpoint is in
+  the raw block, `smooth_viewpoint`.)*
+- **Remove the swing before the One Euro filter, measured eye with measured orientation.** Both then belong
+  to the same instant, and the filter's velocity needs no correction of its own. `glass-window` had to keep a
+  separate low-passed swing velocity to stop prediction from bringing the turn back; that code is gone.
 - Nods are cancelled less well (y: +52 → +6 mm, −53 → −12 mm): the neck bends at more than one joint.
 - A ~40° glance with the head still moves the (iris-based) viewpoint by ~8 mm.
 - The filtered orientation lags the raw one by ~32 ms, the filtered viewpoint by ~20 ms, at 30 fps.
+
+## Protocol v2: what made it safe, and two socket details [LIVE 2026-12-18]
+
+- Same 128-byte layout, new meaning of the eye fields, `version` 2. Every reader accepts version ≥ 1, so a
+  benilla-plus binary built the day before, against its vendored v1 client, got the correction (Plan 14 tracker).
+- The raw block travels **in the same message** as the packet: a second message could be dropped alone when a
+  client's buffer is full, and the halves would pair up wrong.
+- **A peer that closes with unread messages leaves `ECONNRESET`, once, ahead of what it sent.** Reading the error
+  clears it; the messages queued before the close can still be read (`glassd` `server.rs` `recv_control`, tested).
+  The same error is how a client sees glassd exit with its control message unread.
+- A control message sent to a glassd that never reads just queues, then gives `EAGAIN`: send with `DONTWAIT`.
