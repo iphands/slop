@@ -51,7 +51,8 @@ Wii-remote demo), done with nothing but the camera already on your laptop or mon
 
 1. **Capture.** Open the camera through V4L2 directly (memory-mapped buffers, no copies). Pick
    the *fastest* mode at a small resolution (e.g. 320x240 or 640x480 at the highest frame
-   rate the sensor offers). Lock exposure so auto-exposure cannot quietly halve the frame rate in
+   rate the sensor offers; with tracking on, at least 640x480). YUYV frames are converted to NV12
+   for the tracker (~0.11 ms at 640x480); NV12 frames are read in place. Lock exposure so auto-exposure cannot quietly halve the frame rate in
    a dim room. Always process the *newest* frame; stale queued frames are dropped.
 2. **Find the face.** A tiny face detector (BlazeFace, 128x128 input) runs only when we have no
    track. While tracking, the region of interest for the next frame comes from the previous
@@ -361,7 +362,7 @@ must match a ruler held to the screen.
 | | x86_64 | arm64 |
 |---|---|---|
 | OS | Linux | Linux (dev machine: Apple M2 under Asahi) |
-| Capture | V4L2 (UVC webcams) | V4L2 (`apple-isp` built-in camera: raw NV12, 30 fps nominal — **measured 29.29 fps in a lit room, 15 fps in a dark one**, unmirrored, no controls; 2026-12-17; or UVC) |
+| Capture | V4L2 (UVC webcams; tested: Logitech C615 on cosmo, YUYV/MJPG only, 30 fps max, tracked from YUYV 640x480; 2026-12-17) | V4L2 (`apple-isp` built-in camera: raw NV12, 30 fps nominal — **measured 29.29 fps in a lit room, 15 fps in a dark one**, unmirrored, no controls; 2026-12-17; or UVC) |
 | Inference default | ONNX Runtime CPU (MLAS, AVX2/AVX-512) | ONNX Runtime CPU (MLAS, NEON) — XNNPACK has no prebuilt Linux ORT build |
 | Inference optional | `--features cuda`, `--features tensorrt` (NVIDIA, first-class); `openvino`, `rocm` (later) | — |
 | Client GPU | Vulkan (wgpu) | Vulkan (wgpu on Mesa Honeykrisp) |
@@ -443,7 +444,7 @@ Camera (no tracking yet — packets carry the frame's capture time, `flags` 0):
 target/release/glass-probe --list             # video nodes, modes, the auto-selected mode
 target/release/glass-probe /dev/video1 --frames 300 --snapshot captures/probe.pgm
                                               # delivered fps / jitter / gaps / latency; exit 1 if fps is >2% off
-target/release/glassd                         # camera mode (--device auto|/dev/videoN, --mode WxH@fps, --cpu N)
+target/release/glassd                         # camera mode (--device auto|/dev/videoN, --mode WxH@fps[:NV12|YUYV], --cpu N)
 ```
 
 The demo client:
@@ -523,6 +524,7 @@ target/release/glassd --threads 2             # intra-op threads per model (defa
 target/release/glassd --uclamp-min 0          # no clock floor (default 1024: full clock at 30 fps)
 target/release/glassd --models /path/to/dir   # models elsewhere (default ./models)
 target/release/glassd --mirrored true         # only for a camera that mirrors its frames (default false)
+target/release/glassd --exposure locked       # UVC cameras whose auto exposure drops the frame rate in dim light (C615: 24 → 30 fps)
 target/release/glassd --no-track              # camera without tracking: capture-timestamped packets only
 target/release/glass-cat                      # FE-- = face + eyes; ---- = no face
 cargo run --release -p glass-track --example lm_timing -- <frame.nv12> --gap-ms 25   # landmark timing at a 30 fps duty cycle

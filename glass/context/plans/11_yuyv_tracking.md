@@ -122,18 +122,18 @@ the converted frame through `examples/track`).
 
 ## Open Questions / Risks
 
-1. **C615 mirroring and FOV.** Unknown whether frames are mirrored; `hfov_deg` default 70° vs the
+1. **C615 mirroring and FOV.** deferred — Plan 06 (T2 saw faces but checked no signs). Unknown whether frames are mirrored; `hfov_deg` default 70° vs the
    C615's ~60° horizontal (78° diagonal spec, unconfirmed). *Mitigation*: the user's live check
    reports left/right sign; FOV is Plan 06 (calibration) — a Follow-up row, not this plan.
 2. **No replay clips on cosmo**, so gate step 6 latency/sign parts cannot run. *Settle*: record
    N/A in the tracker; re-recording on cosmo needs `glass-probe --record` from YUYV (Follow-up).
-3. **x86 defaults** (`--uclamp-min 1024`, `--pin-threads`) were tuned on the M2. *Settle*: observe
-   their log lines on cosmo; they warn and continue rather than fail. Tuning is out of scope.
+3. ~~**x86 defaults** (`--uclamp-min 1024`, `--pin-threads`) were tuned on the M2.~~ RESOLVED (T2):
+   on cosmo both warn (EOPNOTSUPP; no P-cores found) and glassd runs on; compute is ~4 ms per frame.
 
 ## Verification Checklist
 
 - [x] T1: `convert` tests pass; 640x480 conversion < 500 µs (3 runs, mean + spread in Evidence). — 4 passed; p50 mean 113.4 µs (112.4–115.1).
-- [ ] T2: `glassd` with no flags on cosmo selects YUYV 640x480 and publishes `check: ok` at ~30 Hz.
-- [ ] T2: with the user at the camera, glassd's log shows `faces` > 0.
+- [x] T2: `glassd` with no flags on cosmo selects YUYV 640x480 and publishes `check: ok` at ~30 Hz. — `check: ok`; 29.87 Hz with `--exposure locked`, 21.4 Hz under auto exposure (camera rate, not glassd: see tracker).
+- [x] T2: with the user at the camera, glassd's log shows `faces` > 0. — faces 121/121 and 150/150 per window.
 - [ ] Findings harvested (Rule D): SERIES constraints, any pitfall.
 - [ ] Plan + tracker moved to `completed/`, SERIES updated (Rule C).

@@ -158,6 +158,24 @@ section**, which always stays last. Keep it dense.
 - Frames are **not mirrored** (Plan 04 T2 stills; confirmed by the user's live A/B, 2026-12-17 — an
   interim 'mirrored' conclusion that day was wrong and is withdrawn).
 
+## Logitech C615 (UVC, cosmo): YUYV/MJPG only, 30 fps max; capture→DQBUF ≈ one frame period [LIVE 2026-12-17]
+
+- Modes (`v4l2-ctl --list-formats-ext`): **YUYV** 160x120 … 640x480 / 640x360 / 432x240 at 30 fps,
+  864x480+ ≤ 24 fps; **MJPG** 160x120 … 1920x1080, all ≤ 30 fps. **No NV12, no mode above 30 fps.**
+  glassd converts YUYV → NV12 (Plan 11).
+- Controls: `auto_exposure` (default 3 = aperture priority), `exposure_time_absolute` (100 µs
+  units, 3–2047), `exposure_dynamic_framerate` (default 0, but read **1** on first look — state left
+  by some earlier program; UVC controls persist across opens).
+- With auto exposure + dynamic framerate in a dim room: 16.6–24.0 fps, DQBUF − buffer timestamp
+  p50 40–60 ms. `glassd --exposure locked` (dynamic framerate 0, manual 33.3 ms): **29.9 fps**,
+  DQBUF − timestamp p50 **32.0 ms** / p99 36.1 ms, 0 gaps, publish−capture p50 36.3 ms (glass-cat,
+  300 pkts). The ~1-frame delay before DQBUF is consistent with uvcvideo stamping the frame's
+  start and the 614 KB uncompressed frame taking the whole interval to cross USB (unconfirmed;
+  an MJPG or smaller mode would test it).
+- Tracking compute on the 5950X (ORT CPU, 4 threads, no pinning, no uclamp): build (convert +
+  track) p50 4.1 ms / p99 ~5.8 ms; landmarks p50 3.5–3.6 ms, warp 0.4 ms, detector 2.6–2.9 ms when it
+  runs.
+
 ## Tracked latency on the M2: ~9.3 ms p50 pinned, ~17.4 unpinned — the landmark model at schedutil clocks [LIVE 2026-12-17]
 
 *Superseded 2026-12-17 (Plan 05): with glassd's defaults the M2 now runs p50 3.23 / p99 3.74 ms —

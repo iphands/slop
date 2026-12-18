@@ -240,7 +240,17 @@ fn main() -> Result<()> {
                 let d = v4l::Device::with_path(&dev)
                     .with_context(|| format!("opening {}", dev.display()))?;
                 let modes = enumerate_modes(&d, &Prefs::default())?;
-                select_mode(&modes, &Prefs::default())
+                // Tracking has only been measured at 640x480 (apple-isp's smallest); a UVC camera
+                // would otherwise get 320x240, too few pixels on the face (Plan 11).
+                let track_prefs = Prefs {
+                    min_width: 640,
+                    min_height: 480,
+                    ..Prefs::default()
+                };
+                (!args.no_track)
+                    .then(|| select_mode(&modes, &track_prefs))
+                    .flatten()
+                    .or_else(|| select_mode(&modes, &Prefs::default()))
                     .with_context(|| format!("{}: no usable raw mode", dev.display()))?
             }
         };
@@ -251,8 +261,9 @@ fn main() -> Result<()> {
     let track_size = match (&cam, &clip) {
         (Some((_, mode)), _) if !args.no_track => {
             anyhow::ensure!(
-                &mode.fourcc == b"NV12",
-                "tracking needs an NV12 mode, got {mode} (pass --mode WxH@fps:NV12, or --no-track)"
+                matches!(&mode.fourcc, b"NV12" | b"YUYV"),
+                "tracking needs an NV12 or YUYV mode, got {mode} (pass --mode WxH@fps:NV12, \
+                 --mode WxH@fps:YUYV, or --no-track)"
             );
             Some((mode.width as usize, mode.height as usize))
         }

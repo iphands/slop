@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use glass_capture::convert::{nv12_len, yuyv_to_nv12};
 use glass_capture::{Capture, Exposure, Mode, apply_exposure};
 use glass_proto::{Packet, flags};
 use glass_track::backend::OrtBackend;
@@ -355,6 +356,15 @@ pub fn run(
     )?;
     tracing::info!(mode = %neg.mode, stride = neg.stride, exposure = ?exp, "camera source");
 
+    // YUYV cameras (no NV12, e.g. Logitech C615): each frame is converted into this buffer,
+    // allocated once here, before it is tracked (~0.11 ms at 640x480 on a 5950X; Plan 11).
+    let yuyv = &neg.mode.fourcc == b"YUYV";
+    let (w, h) = (neg.mode.width as usize, neg.mode.height as usize);
+    let mut nv12 = if yuyv && tracking.is_some() {
+        vec![0u8; nv12_len(w, h)]
+    } else {
+        Vec::new()
+    };
     let mut fl = FrameLoop::new(tracking);
     while !stop.load(Ordering::Relaxed) {
         let f = match cap.next_newest(Duration::from_millis(100)) {
@@ -368,7 +378,10 @@ pub fn run(
             }
             Err(e) => return Err(e).context("capturing a frame"),
         };
-        let frame = if fl.is_tracking() {
+        let frame = if fl.is_tracking() && yuyv {
+            yuyv_to_nv12(f.y, f.stride as usize, w, h, &mut nv12);
+            Nv12::packed(&nv12, w, h)
+        } else if fl.is_tracking() {
             let uv =
                 f.uv.context("tracking needs NV12 frames (no chroma plane)")?;
             Some(Nv12 {
