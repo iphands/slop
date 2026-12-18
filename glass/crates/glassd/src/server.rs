@@ -8,6 +8,9 @@
 //! * Every send is `MSG_DONTWAIT | MSG_NOSIGNAL`: a client whose socket buffer is full misses
 //!   that packet (`EAGAIN`, counted), a dead client is dropped (`EPIPE`/`ECONNRESET`), and the
 //!   caller — the tracker's hot loop — never blocks and never gets `SIGPIPE`.
+//! * Each client gets the corrected packet, or the packet and its raw block if it asked
+//!   ([`glass_proto::Control::raw`]). What clients send is read by [`Server::poll_controls`],
+//!   which the hot loop calls *after* publishing: non-blocking and a few messages per client.
 
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -17,21 +20,54 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 
-use glass_proto::Packet;
+use glass_proto::{CONTROL_LEN, Control, Full, ops};
 use rustix::io::Errno;
 use rustix::net::{
-    AddressFamily, SendFlags, Shutdown, SocketAddrUnix, SocketFlags, SocketType, accept_with, bind,
-    connect, listen, send, shutdown, socket_with,
+    AddressFamily, RecvFlags, SendFlags, Shutdown, SocketAddrUnix, SocketFlags, SocketType,
+    accept_with, bind, connect, listen, recv, send, shutdown, socket_with,
 };
 
 /// Clients beyond this many still work; the client list just reallocates once.
 const CLIENT_CAPACITY: usize = 64;
+/// Messages read per client and [`Server::poll_controls`] call, so that a client that floods costs
+/// the hot loop a few µs at most. The rest waits in its socket.
+const CONTROLS_PER_POLL: usize = 4;
+/// Last messages kept from clients that sent them and hung up.
+const INBOX_CAPACITY: usize = 64;
 
 #[derive(Debug)]
 struct Client {
     fd: OwnedFd,
     /// Packets this client missed because its receive buffer was full.
     dropped: u64,
+    /// It asked for the raw block.
+    raw: bool,
+}
+
+/// One message from a client.
+enum Incoming {
+    Control(Control),
+    Bad,
+    Nothing,
+}
+
+/// Read one message without blocking.
+fn recv_control(fd: &OwnedFd) -> Incoming {
+    // Longer than a control message, so that an over-long one is not cut down to a valid one.
+    let mut buf = [0u8; 2 * CONTROL_LEN];
+    loop {
+        return match recv(fd, &mut buf[..], RecvFlags::DONTWAIT) {
+            Ok((_, 0)) => Incoming::Nothing, // hung up: publish() removes it
+            Ok((_, n)) => match Control::decode(&buf[..n.min(buf.len())]) {
+                Ok(c) => Incoming::Control(c),
+                Err(_) => Incoming::Bad,
+            },
+            // A client that hung up with our packets unread leaves one ECONNRESET ahead of what
+            // it sent; reading the error clears it.
+            Err(Errno::INTR) | Err(Errno::CONNRESET) => continue,
+            Err(_) => Incoming::Nothing,
+        };
+    }
 }
 
 /// What one [`Server::publish`] call did.
@@ -56,6 +92,9 @@ pub struct Server {
     clients: Vec<Client>,
     accept_thread: Option<JoinHandle<()>>,
     total_dropped: u64,
+    /// What clients sent just before they hung up (fixed capacity).
+    inbox: Vec<Control>,
+    bad_controls: u64,
 }
 
 fn seqpacket() -> io::Result<OwnedFd> {
@@ -146,6 +185,8 @@ impl Server {
             clients: Vec::with_capacity(CLIENT_CAPACITY),
             accept_thread: Some(accept_thread),
             total_dropped: 0,
+            inbox: Vec::with_capacity(INBOX_CAPACITY),
+            bad_controls: 0,
         })
     }
 
@@ -164,6 +205,11 @@ impl Server {
         self.total_dropped
     }
 
+    /// Messages from clients that were no valid control message, since start.
+    pub fn bad_controls(&self) -> u64 {
+        self.bad_controls
+    }
+
     /// Per-client missed-packet counts, in connection order.
     pub fn client_drops(&self) -> impl Iterator<Item = u64> + '_ {
         self.clients.iter().map(|c| c.dropped)
@@ -175,20 +221,25 @@ impl Server {
     /// [`publish`]: Self::publish
     pub fn accept_pending(&mut self) -> usize {
         while let Ok(fd) = self.incoming.try_recv() {
-            self.clients.push(Client { fd, dropped: 0 });
+            self.clients.push(Client {
+                fd,
+                dropped: 0,
+                raw: false,
+            });
         }
         self.clients.len()
     }
 
-    /// Send `pkt` to every client. Never blocks.
-    pub fn publish(&mut self, pkt: &Packet) -> PublishStats {
+    /// Send the packet to every client, with its raw block to those that asked. Never blocks.
+    pub fn publish(&mut self, out: &Full) -> PublishStats {
         self.accept_pending();
 
-        let bytes = pkt.as_bytes();
+        let (packet, full) = (&out.packet.as_bytes()[..], out.as_bytes());
         let mut st = PublishStats::default();
         let mut i = 0;
         while i < self.clients.len() {
             let c = &mut self.clients[i];
+            let bytes = if c.raw { full } else { packet };
             match send(&c.fd, bytes, SendFlags::DONTWAIT | SendFlags::NOSIGNAL) {
                 Ok(_) => st.sent += 1,
                 Err(Errno::AGAIN) => {
@@ -199,7 +250,15 @@ impl Server {
                 Err(Errno::INTR) => continue, // retry this client
                 Err(_) => {
                     // EPIPE / ECONNRESET / anything else: the client is gone.
-                    self.clients.swap_remove(i);
+                    let gone = self.clients.swap_remove(i);
+                    // `glass-cat --set` style: it may have sent something and left.
+                    while self.inbox.len() < INBOX_CAPACITY {
+                        match recv_control(&gone.fd) {
+                            Incoming::Control(c) => self.inbox.push(c),
+                            Incoming::Bad => self.bad_controls += 1,
+                            Incoming::Nothing => break,
+                        }
+                    }
                     st.removed += 1;
                     continue;
                 }
@@ -208,6 +267,25 @@ impl Server {
         }
         st.clients = self.clients.len() as u32;
         st
+    }
+
+    /// Read what the clients have sent, without blocking. Requests for the raw block are handled
+    /// here; every other control message goes to `setting`. Invalid messages are counted and
+    /// dropped. Call it after [`publish`](Self::publish), so that it adds nothing to the latency.
+    pub fn poll_controls(&mut self, mut setting: impl FnMut(&Control)) {
+        for c in self.inbox.drain(..).filter(|c| c.op != ops::RAW) {
+            setting(&c);
+        }
+        for client in &mut self.clients {
+            for _ in 0..CONTROLS_PER_POLL {
+                match recv_control(&client.fd) {
+                    Incoming::Control(c) if c.op == ops::RAW => client.raw = c.value != 0.0,
+                    Incoming::Control(c) => setting(&c),
+                    Incoming::Bad => self.bad_controls += 1,
+                    Incoming::Nothing => break,
+                }
+            }
+        }
     }
 }
 
@@ -298,7 +376,7 @@ pub(crate) mod tests {
         connect(&c, &SocketAddrUnix::new(&path).unwrap()).unwrap();
         let mut seen = 0;
         for _ in 0..200 {
-            seen = a.publish(&Packet::new_empty()).clients;
+            seen = a.publish(&Full::default()).clients;
             if seen == 1 {
                 break;
             }

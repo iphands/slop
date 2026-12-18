@@ -16,7 +16,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use glass_capture::convert::{nv12_len, yuyv_to_nv12};
 use glass_capture::{Capture, Exposure, Mode, apply_exposure};
-use glass_proto::{Full, Packet, Raw, flags, raw_flags};
+use glass_proto::{Control, Full, Packet, Raw, flags, raw_flags};
 use glass_track::backend::OrtBackend;
 use glass_track::pipeline::{Pipeline, Sample, Times};
 use glass_track::tuning::ViewTuning;
@@ -163,6 +163,20 @@ pub fn fill_settings(raw: &mut Raw, t: &ViewTuning) {
     raw.z_ref = t.z_ref as f32;
 }
 
+/// A client's setting, applied from the next frame on. `last` is what was just published.
+pub fn apply_setting(t: &mut ViewTuning, c: &Control, last: &Full) {
+    let z = last.packet.has(flags::FACE);
+    if t.apply(c, z.then_some(last.raw.smooth_viewpoint[2] as f64)) {
+        tracing::info!(
+            "a client changed the corrections, for all clients; to keep them, in glass.toml: \
+             [viewpoint] turn_gain = {:.2}, z_gain = {:.2}, z_ref_mm = {:.0}",
+            t.turn_gain,
+            t.z_gain,
+            t.z_ref * 1e3
+        );
+    }
+}
+
 /// The raw block's stage times.
 fn fill_times(raw: &mut Raw, deliver_ns: u64, t: &Times) {
     let ns = |v: u64| v.min(u32::MAX as u64) as u32;
@@ -304,8 +318,15 @@ impl<'a> FrameLoop<'a> {
         pkt.cam_fps_milli = self.fps.milli();
         let t_built = now_ns();
         pkt.t_publish_ns = t_built;
-        server.publish(&self.out.packet);
+        server.publish(&self.out);
         let t_sent = now_ns();
+        // After the send, so that clients' messages never delay the packet.
+        let (tracking, out) = (&mut self.tracking, &self.out);
+        server.poll_controls(|c| {
+            if let Some((pipe, _)) = tracking {
+                apply_setting(pipe.tuning_mut(), c, out);
+            }
+        });
 
         self.dq.push(t_dq.saturating_sub(t_cap));
         self.build.push(t_built.saturating_sub(t_dq));

@@ -156,7 +156,7 @@ fn set_clock_floor(value: u32) {
     }
 }
 
-fn run_fake(server: &mut Server, rate: f64, tuning: ViewTuning, stop: &AtomicBool) {
+fn run_fake(server: &mut Server, rate: f64, mut tuning: ViewTuning, stop: &AtomicBool) {
     let period_ns = (1e9 / rate) as u64;
     let start = now_ns();
     let mut next = start;
@@ -173,7 +173,8 @@ fn run_fake(server: &mut Server, rate: f64, tuning: ViewTuning, stop: &AtomicBoo
         pkt.t_capture_ns = now.saturating_sub(1_000_000);
         pkt.cam_fps_milli = (rate * 1000.0) as u32;
         pkt.t_publish_ns = now_ns();
-        server.publish(&out.packet);
+        server.publish(&out);
+        server.poll_controls(|c| camera::apply_setting(&mut tuning, c, &out));
         seq += 1;
         win_count += 1;
 

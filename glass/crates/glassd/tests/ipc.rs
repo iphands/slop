@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use glass_client::Subscriber;
-use glass_proto::Packet;
+use glass_client::{Control, Subscriber, ops};
+use glass_proto::{Full, Packet, Raw};
 use glassd::Server;
 
 fn temp_sock() -> PathBuf {
@@ -49,6 +49,18 @@ fn pkt(seq: u64) -> Packet {
     }
 }
 
+/// A packet with a raw block that differs from packet to packet.
+fn full(seq: u64) -> Full {
+    Full {
+        packet: pkt(seq),
+        raw: Raw {
+            raw_viewpoint: [seq as f32, 0.5, 0.7],
+            turn_gain: 0.4,
+            ..Raw::new_empty()
+        },
+    }
+}
+
 #[test]
 fn round_trip_1000_packets_field_for_field() {
     let path = temp_sock();
@@ -65,7 +77,7 @@ fn round_trip_1000_packets_field_for_field() {
     });
     for seq in 0..1000 {
         // Lossless for this test: if the reader's buffer is momentarily full, retry.
-        while s.publish(&pkt(seq)).sent != 1 {
+        while s.publish(&full(seq)).sent != 1 {
             std::thread::sleep(Duration::from_micros(50));
         }
     }
@@ -112,7 +124,7 @@ fn stalled_client_never_blocks_publisher_or_starves_others() {
     let t0 = Instant::now();
     for seq in 0..N {
         let t = Instant::now();
-        let st = s.publish(&pkt(seq));
+        let st = s.publish(&full(seq));
         publish_us.push(t.elapsed().as_secs_f64() * 1e6);
         if absorbed.is_none() && st.dropped > 0 {
             absorbed = Some(seq); // packets the stalled client's buffer took before EAGAIN
@@ -128,7 +140,7 @@ fn stalled_client_never_blocks_publisher_or_starves_others() {
             Instant::now() < deadline,
             "live reader never saw the last packet"
         );
-        s.publish(&pkt(N - 1));
+        s.publish(&full(N - 1));
         std::thread::sleep(Duration::from_millis(1));
     }
     publish_us.sort_by(f64::total_cmp);
@@ -173,11 +185,97 @@ fn disconnected_client_is_removed_without_sigpipe() {
     let a = Subscriber::connect(&path).unwrap();
     let mut b = Subscriber::connect(&path).unwrap();
     wait_clients(&mut s, 2);
-    assert_eq!(s.publish(&pkt(0)).sent, 2);
+    assert_eq!(s.publish(&full(0)).sent, 2);
     drop(a);
     // A send to a closed peer fails with EPIPE (MSG_NOSIGNAL: no signal kills the test).
-    let st = s.publish(&pkt(1));
+    let st = s.publish(&full(1));
     assert_eq!((st.sent, st.removed, st.clients), (1, 1, 1));
     assert_eq!(b.recv().unwrap().seq, 0);
     assert_eq!(b.recv().unwrap().seq, 1);
+}
+
+/// What the server's clients have sent so far, read the way glassd's loops do.
+fn controls(s: &mut Server) -> Vec<Control> {
+    let mut got = Vec::new();
+    s.poll_controls(|c| got.push(*c));
+    got
+}
+
+#[test]
+fn each_client_gets_the_form_it_asked_for() {
+    let path = temp_sock();
+    let mut s = Server::bind(&path).unwrap();
+    let mut simple = Subscriber::connect(&path).unwrap();
+    let mut verbose = Subscriber::connect(&path).unwrap();
+    wait_clients(&mut s, 2);
+
+    verbose.request_raw(true).unwrap();
+    assert_eq!(controls(&mut s), [], "handled by the server itself");
+    for seq in 0..5 {
+        assert_eq!(s.publish(&full(seq)).sent, 2);
+        assert_eq!(simple.recv_full().unwrap(), (pkt(seq), None));
+        let (p, raw) = verbose.recv_full().unwrap();
+        assert_eq!((p, raw), (pkt(seq), Some(full(seq).raw)), "same frame");
+    }
+    verbose.request_raw(false).unwrap();
+    s.poll_controls(|_| {});
+    s.publish(&full(9));
+    assert_eq!(verbose.recv_full().unwrap(), (pkt(9), None));
+    assert_eq!(simple.stats().decode_errors, 0);
+    assert_eq!(verbose.stats().decode_errors, 0);
+}
+
+#[test]
+fn settings_arrive_even_from_a_client_that_hangs_up() {
+    let path = temp_sock();
+    let mut s = Server::bind(&path).unwrap();
+    let a = Subscriber::connect(&path).unwrap();
+    let mut b = Subscriber::connect(&path).unwrap();
+    wait_clients(&mut s, 2);
+    let gain = Control::new(ops::TURN_GAIN, 0.7);
+    a.send_control(&gain).unwrap();
+    assert_eq!(controls(&mut s), [gain]);
+    assert_eq!(controls(&mut s), [], "once");
+
+    // Hangs up with a packet unread, so the server meets ECONNRESET before the message.
+    s.publish(&full(0));
+    let late = Control::new(ops::Z_GAIN, 0.5);
+    a.send_control(&late).unwrap();
+    drop(a);
+    assert_eq!(s.publish(&full(1)).removed, 1);
+    assert_eq!(controls(&mut s), [late]);
+    assert_eq!(b.recv().unwrap().seq, 0);
+    assert_eq!(b.recv().unwrap().seq, 1);
+}
+
+#[test]
+fn garbage_and_floods_are_bounded_and_harmless() {
+    use rustix::net::{SendFlags, send};
+    let path = temp_sock();
+    let mut s = Server::bind(&path).unwrap();
+    let mut a = Subscriber::connect(&path).unwrap();
+    wait_clients(&mut s, 1);
+    let mut long = [0u8; 64];
+    long[..16].copy_from_slice(&Control::new(ops::Z_REF, 1.0).encode());
+    let nan = Control::new(ops::TURN_GAIN, f32::NAN).encode();
+    for junk in [&b"hello"[..], &[0u8; 16][..], &long[..], &nan[..]] {
+        send(&a, junk, SendFlags::NOSIGNAL).unwrap();
+    }
+    assert_eq!(controls(&mut s), []);
+    assert_eq!(s.bad_controls(), 4);
+
+    let mut sent = 0;
+    while a.send_control(&Control::new(ops::TURN_GAIN, 0.5)).is_ok() {
+        sent += 1;
+    }
+    assert!(sent > 8, "the socket took {sent}");
+    for seq in 0..3 {
+        assert_eq!(s.publish(&full(seq)).sent, 1, "still served");
+        assert_eq!(
+            controls(&mut s).len(),
+            4,
+            "a few per call, not the whole queue"
+        );
+        assert_eq!(a.recv().unwrap().seq, seq);
+    }
 }

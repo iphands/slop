@@ -3,13 +3,16 @@
 //! * default: one line per packet
 //! * `--check`: exit 1 on a bad packet (magic/length → decode error) or a non-increasing `seq`
 //! * `--stats`: rate and latency percentiles at the end (gate steps 5 and 6)
+//! * `--raw`: ask for the raw block too and print it under each packet
+//! * `--set turn-gain=0.4`: change one of glassd's corrections, for every client, and exit
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use glass_client::{Packet, Subscriber, now_monotonic_ns};
+use glass_client::{Control, Packet, Raw, Subscriber, now_monotonic_ns, ops};
+use glass_proto::limits;
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::time::Timespec;
 
@@ -28,12 +31,115 @@ struct Args {
     /// Print rate and latency percentiles at the end.
     #[arg(long)]
     stats: bool,
+    /// Also ask for the raw data: the uncorrected and unsmoothed eye, the settings, the timings.
+    #[arg(long)]
+    raw: bool,
+    /// Change a correction for every client of this glassd, then exit: turn-gain=0..1,
+    /// z-gain=0..2, z-ref-mm=100..3000 or z-ref-mm=here. Repeatable. Lasts until glassd restarts;
+    /// `[viewpoint]` in glass.toml sets where it starts.
+    #[arg(long, value_name = "NAME=VALUE", value_parser = parse_set, conflicts_with_all = ["count", "check", "stats", "raw"])]
+    set: Vec<Control>,
     /// Don't print a line per packet.
     #[arg(long, short)]
     quiet: bool,
     /// Give up if no packet arrives for this many seconds.
     #[arg(long, default_value_t = 5.0)]
     timeout: f64,
+}
+
+/// `--set`: refuse what glassd would clamp or ignore, so that a typo is an error and not a surprise.
+fn parse_set(s: &str) -> Result<Control, String> {
+    let (name, value) = s.split_once('=').ok_or("expected NAME=VALUE")?;
+    let (op, (lo, hi), unit) = match name {
+        "turn-gain" => (ops::TURN_GAIN, limits::TURN_GAIN, 1.0),
+        "z-gain" => (ops::Z_GAIN, limits::Z_GAIN, 1.0),
+        "z-ref-mm" if value == "here" => return Ok(Control::new(ops::Z_REF_HERE, 0.0)),
+        "z-ref-mm" => (ops::Z_REF, limits::Z_REF, 1e3),
+        _ => {
+            return Err(format!(
+                "unknown setting {name}: turn-gain, z-gain or z-ref-mm"
+            ));
+        }
+    };
+    let v: f32 = value.parse().map_err(|_| format!("{value} is no number"))?;
+    if !(lo * unit..=hi * unit).contains(&v) {
+        return Err(format!("{name} must be in {}..={}", lo * unit, hi * unit));
+    }
+    Ok(Control::new(op, v / unit))
+}
+
+fn settings_str(r: &Raw) -> String {
+    let p = r.turn_pivot.map(|v| v * 1e3);
+    format!(
+        "turn-gain {:.2}  z-gain {:.2}  z-ref-mm {:.0}  (pivot {:.0}, {:.0}, {:.0} mm)",
+        r.turn_gain,
+        r.z_gain,
+        r.z_ref * 1e3,
+        p[0],
+        p[1],
+        p[2]
+    )
+}
+
+/// The raw block as lines under its packet.
+fn raw_str(r: &Raw) -> String {
+    let mm = |v: [f32; 3]| {
+        let [x, y, z] = v.map(|c| c * 1e3);
+        format!("({x:>7.1}, {y:>7.1}, {z:>7.1}) mm")
+    };
+    let us = |ns: u32| ns as f32 / 1e3;
+    format!(
+        "    uncorrected {}  unsmoothed {}  fit {:.2} px\n    {}\n    us: deliver {:.0} detect {:.0} \
+         warp {:.0} landmarks {:.0} solve {:.0} filter {:.1}",
+        mm(r.smooth_viewpoint),
+        mm(r.raw_viewpoint),
+        r.fit_rms_px,
+        settings_str(r),
+        us(r.t_deliver_ns),
+        us(r.t_detect_ns),
+        us(r.t_warp_ns),
+        us(r.t_landmarks_ns),
+        us(r.t_solve_ns),
+        us(r.t_filter_ns)
+    )
+}
+
+/// Send the settings, then wait until glassd reports them in force.
+fn set(args: &Args, sub: &mut Subscriber) -> Result<()> {
+    sub.request_raw(true)?;
+    for c in &args.set {
+        sub.send_control(c)?;
+    }
+    let in_force = |r: &Raw| {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        args.set.iter().all(|c| match c.op {
+            ops::TURN_GAIN => close(r.turn_gain, c.value),
+            ops::Z_GAIN => close(r.z_gain, c.value),
+            ops::Z_REF => close(r.z_ref, c.value),
+            _ => true,
+        })
+    };
+    let t0 = now_monotonic_ns();
+    let mut last = None;
+    while (now_monotonic_ns() - t0) as f64 * 1e-9 < args.timeout {
+        if !wait_readable(sub, args.timeout)? {
+            break;
+        }
+        let (p, raw) = sub.recv_full()?;
+        last = Some((p.version, raw));
+        if let Some((_, Some(r))) = &last
+            && in_force(r)
+        {
+            println!("{}", settings_str(r));
+            return Ok(());
+        }
+    }
+    match last {
+        None => bail!("no packet for {:.1} s", args.timeout),
+        Some((1, _)) => bail!("this glassd is too old (packet version 1): rebuild and restart it"),
+        Some((_, None)) => bail!("glassd sent no raw data, so the change is not confirmed"),
+        Some((_, Some(r))) => bail!("not applied; glassd has {}", settings_str(&r)),
+    }
 }
 
 fn flag_str(f: u16) -> String {
@@ -91,6 +197,13 @@ fn run(args: &Args) -> Result<()> {
     let mut sub = Subscriber::connect(&path)
         .with_context(|| format!("connecting to {} (is glassd running?)", path.display()))?;
 
+    if !args.set.is_empty() {
+        return set(args, &mut sub);
+    }
+    if args.raw {
+        sub.request_raw(true)?;
+    }
+
     let cap = if args.count > 0 {
         args.count as usize
     } else {
@@ -100,13 +213,14 @@ fn run(args: &Args) -> Result<()> {
     let mut pub_to_recv = Vec::with_capacity(cap);
     let (mut first, mut last): (Option<Packet>, Option<Packet>) = (None, None);
     let mut n: u64 = 0;
+    let mut with_raw: u64 = 0;
 
     while args.count == 0 || n < args.count {
         if !wait_readable(&sub, args.timeout)? {
             bail!("no packet for {:.1} s (received {n})", args.timeout);
         }
-        let p = match sub.recv() {
-            Ok(p) => p,
+        let (p, raw) = match sub.recv_full() {
+            Ok(got) => got,
             Err(e) if args.count == 0 && e.kind() == std::io::ErrorKind::ConnectionAborted => {
                 break;
             }
@@ -122,7 +236,15 @@ fn run(args: &Args) -> Result<()> {
                     bail!("seq not increasing: {} then {}", prev.seq, p.seq);
                 }
             }
+            // The raw block starts a packet or so after the request, and then never stops.
+            if raw.is_some() && !args.raw {
+                bail!("packet {}: a raw block nobody asked for", p.seq);
+            }
+            if raw.is_none() && with_raw > 0 {
+                bail!("packet {}: the raw block is missing", p.seq);
+            }
         }
+        with_raw += raw.is_some() as u64;
         cap_to_pub.push(p.t_publish_ns.saturating_sub(p.t_capture_ns));
         pub_to_recv.push(t_recv.saturating_sub(p.t_publish_ns));
         if !args.quiet {
@@ -137,6 +259,9 @@ fn run(args: &Args) -> Result<()> {
                 p.confidence,
                 t_recv.saturating_sub(p.t_capture_ns) as f64 / 1e3
             );
+            if let Some(r) = &raw {
+                println!("{}", raw_str(r));
+            }
         }
         first.get_or_insert(p);
         last = Some(p);
@@ -145,8 +270,11 @@ fn run(args: &Args) -> Result<()> {
 
     let st = sub.stats();
     if args.check {
+        if args.raw && with_raw == 0 {
+            bail!("no raw block in {n} packets (is this glassd too old?)");
+        }
         println!(
-            "check: ok ({n} packets, {} seq gaps, {} decode errors)",
+            "check: ok ({n} packets, {with_raw} with raw data, {} seq gaps, {} decode errors)",
             st.seq_gaps, st.decode_errors
         );
     }
@@ -196,6 +324,25 @@ mod tests {
         assert_eq!(pct(&v, 100.0), 100);
         assert_eq!(pct(&[7], 99.0), 7);
         assert_eq!(pct(&[], 50.0), 0);
+    }
+
+    #[test]
+    fn set_parses_units_and_refuses_nonsense() {
+        let ok = |s: &str| parse_set(s).unwrap();
+        assert_eq!(ok("turn-gain=0.4"), Control::new(ops::TURN_GAIN, 0.4));
+        assert_eq!(ok("z-gain=2"), Control::new(ops::Z_GAIN, 2.0));
+        assert_eq!(ok("z-ref-mm=600"), Control::new(ops::Z_REF, 0.6));
+        assert_eq!(ok("z-ref-mm=here"), Control::new(ops::Z_REF_HERE, 0.0));
+        for bad in [
+            "turn-gain",
+            "turn-gain=",
+            "turn-gain=1.5",
+            "turn-gain=nan",
+            "z-ref-mm=0.6",
+            "turn_gain=0.4",
+        ] {
+            assert!(parse_set(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

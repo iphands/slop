@@ -10,7 +10,7 @@
 //! is kept next to the result ([`Corrected::smooth`]), for clients that ask for the raw data.
 
 use anyhow::{Result, ensure};
-use glass_proto::limits;
+use glass_proto::{Control, limits, ops};
 use nalgebra::{UnitQuaternion, Vector3};
 
 use crate::filter::{OneEuro3, OneEuroParams, Smoother};
@@ -81,6 +81,27 @@ impl ViewTuning {
             (p * 1e3).as_slice()
         );
         Ok(())
+    }
+
+    /// Apply a client's message. `eye_z` is the user's uncorrected distance now, if a face is
+    /// tracked. Returns whether a setting changed; out-of-range values are clamped, and messages
+    /// that are not a setting are ignored.
+    pub fn apply(&mut self, c: &Control, eye_z: Option<f64>) -> bool {
+        let before = *self;
+        let clamp = |v: f64, (lo, hi): (f32, f32)| v.clamp(lo as f64, hi as f64);
+        let v = c.value as f64;
+        match c.op {
+            ops::TURN_GAIN => self.turn_gain = clamp(v, limits::TURN_GAIN),
+            ops::Z_GAIN => self.z_gain = clamp(v, limits::Z_GAIN),
+            ops::Z_REF => self.z_ref = clamp(v, limits::Z_REF),
+            ops::Z_REF_HERE => {
+                if let Some(z) = eye_z {
+                    self.z_ref = clamp(z, limits::Z_REF);
+                }
+            }
+            _ => {}
+        }
+        *self != before
     }
 
     /// How far the orientation `q` (head → screen) has carried the eyes from where they are when
@@ -348,6 +369,28 @@ mod tests {
         let out = c.update(1.0, &m);
         assert_eq!(out.eyes.viewpoint, m.viewpoint);
         assert_eq!(out.eyes.viewpoint_vel, Vector3::zeros());
+    }
+
+    #[test]
+    fn tuning_messages_are_clamped_and_unknown_ones_ignored() {
+        let mut t = ViewTuning::default();
+        let mut send = |op, v, z| {
+            let changed = t.apply(&Control::new(op, v), z);
+            (changed, t.turn_gain, t.z_gain, t.z_ref)
+        };
+        assert_eq!(send(ops::TURN_GAIN, 1.0, None), (true, 1.0, 1.0, 0.6));
+        assert_eq!(send(ops::TURN_GAIN, 7.0, None), (false, 1.0, 1.0, 0.6));
+        assert_eq!(send(ops::TURN_GAIN, -7.0, None), (true, 0.0, 1.0, 0.6));
+        assert_eq!(send(ops::Z_GAIN, 9.0, None), (true, 0.0, 2.0, 0.6));
+        assert_eq!(send(ops::Z_REF, 0.5, None), (true, 0.0, 2.0, 0.5));
+        assert_eq!(send(ops::Z_REF_HERE, 0.0, None), (false, 0.0, 2.0, 0.5));
+        assert_eq!(
+            send(ops::Z_REF_HERE, 0.0, Some(0.71)),
+            (true, 0.0, 2.0, 0.71)
+        );
+        assert_eq!(send(ops::RAW, 1.0, None), (false, 0.0, 2.0, 0.71));
+        assert_eq!(send(999, 1.0, None), (false, 0.0, 2.0, 0.71));
+        t.check().unwrap();
     }
 
     #[test]
