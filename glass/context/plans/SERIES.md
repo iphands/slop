@@ -8,7 +8,7 @@ Plan status: `pending` | `in-progress` | `blocked` | `done` | `abandoned`.
 Plans further out are intentionally light: an untouched pending plan is a **hypothesis, not a
 contract** — re-read and revise it before starting (RULES.md Rule C).
 
-**Next free plan number: `15`.** <!-- hp:next-free -->
+**Next free plan number: `16`.** <!-- hp:next-free -->
 
 > **North star (user directive, 2026-12-16):** With an ordinary webcam, a person moving their head in front of the screen sees a 3D scene through it as if through a window — tracked in 6DoF (head + eyes), streamed over a local Unix socket with capture→publish p99 < 8 ms (M2) / < 5 ms (x86 + NVIDIA), consumed by an example wgpu scene first and other 3D programs (an N64 emulator, injected renderers) later. See `GOALS.md`. <!-- hp:north-star -->
 >
@@ -44,6 +44,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 12 | Glass-to-glass latency on cosmo: measure it, then cut it | 10, 11 | in-progress | Screen-flash → camera test (window flash, probe luma log, g2g.py); matrix: mode, exposure, TV game mode. User request 2026-12-17. |
 | 13 | Turn gain: stop head swivels reading as sideways moves | 03, 04, 08 | done | Done 2026-12-18: `turn_gain` in glass-window, default 0.4 (user, live): a 25–30° turn moves the eye ~19 mm, was ~50 (~2 at 0); real moves kept. Glances not damped. |
 | 14 | glassd corrects the data; clients choose corrected, or corrected + raw | 01, 04, 08, 13 | done | Done 2026-12-18: turn and z gain in glassd (both default 0.5, user, live), inherited by an un-rebuilt benilla-plus client; raw block on request; live settings; latency within noise. |
+| 15 | No clients: no tracking, then no camera | 02, 04, 08, 14 | pending | glassd tracks only for clients; closes the camera after 30 s without one, reopens on connect (~1.2 s). Today: 99 % of a core with none. User request 2026-12-18. |
 
 ## Dependency Chain
 ```text
@@ -62,6 +63,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 10 + 11 ── 12_glass_to_glass_latency
 03 + 04 + 08 ── 13_turn_gain
 01 + 13 ── 14_corrected_and_raw
+02 + 04 + 08 + 14 ── 15_idle_without_clients   (pending)
 ```
 
 ## Milestones
