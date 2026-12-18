@@ -160,6 +160,9 @@ section**, which always stays last. Keep it dense.
 
 ## Tracked latency on the M2: ~9.3 ms p50 pinned, ~17.4 unpinned — the landmark model at schedutil clocks [LIVE 2026-12-17]
 
+*Superseded 2026-12-17 (Plan 05): with glassd's defaults the M2 now runs p50 3.23 / p99 3.74 ms —
+see "PRelu … rewriting it at load" below. The numbers here are the pre-Plan-05 baseline.*
+
 - glassd tracking, 640x480 NV12 @ 29.3 fps, face in view, tuned `balanced` (schedutil), Plan 04 T9
   (3 runs × 1000 packets per setting, `captures/t9_2026-12-17/`): `taskset -c 4-7 --threads 4`
   capture→publish p50 9.1–9.4 / p99 9.6–9.9 ms; `--threads 2` 12.0 / 12.4; unpinned 17.4 / 18.7–19.3.
@@ -226,6 +229,22 @@ section**, which always stays last. Keep it dense.
   > 9 ms 263–834 → 1–3 of 2700, p99 13.4–23.2 → 5.83–6.02 ms. glassd replay 3 × 1000 + 10 000:
   slow windows 5/90 → 0/90, p99 6.52–16.20 → 6.58–6.68 ms, p50 unchanged (6.07–6.19 ms).
 - `taskset -c 4-7` alone does not prevent it (T11's pinned-to-cluster runs show it).
+
+## PRelu is ~64 % of FaceMeshV2 on ORT's CPU EP; rewriting it at load halves the model and meets G2 [LIVE 2026-12-17][REPO]
+
+- Per-op profile (Plan 05 T5, `lm_timing --profile` + `tools/ort_profile_summary.py`): 69 PRelu
+  nodes = 63.6–65.8 % of node time, the convs ~34 %. Not the expected conv-bound model.
+- Rewrite (T8): `PRelu(x,s)` → `Mul+Max` (all slopes ≤ 1), `Mul+Min` (all ≥ 1), else
+  `Relu(x) + Mul(Min(x,0), s)`. Exact: parity < 0.00005 px on every frame of both clips (4 500).
+  Landmark model p50 5.62–5.76 → 2.80–2.97 ms (`lm_timing --clip`, 3 interleaved rounds).
+- Adopted at load (T9, `glass_track::onnx_rewrite`, `--prelu-rewrite`, default on): it edits the
+  ONNX protobuf on the wire (fields not rewritten are copied byte for byte), then ORT loads it from
+  memory. Replay 10 000 frames: **capture→publish p50 3.23 / p99 3.74 ms** (G2: < 5 / < 8), in
+  glassd landmarks p50 2.81–2.84 ms in all 69 windows; rewrite off in the same session p50
+  6.06–6.15 ms. 120 fps: p99 4.08–4.15 ms, 1 drained frame in 3000.
+- Rejected levers: `tract` 1.6–2.4× slower (T7); the PINTO archive has no other ONNX variant
+  (fp16/int8 are TFLite only, T8a); XNNPACK (T6) not built — not needed for G2.
+- Raw: `captures/p05_t5_2026-12-17/`, `p05_t8_2026-12-17/`, `p05_t9_2026-12-17/`.
 
 ---
 

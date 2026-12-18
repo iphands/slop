@@ -15,9 +15,9 @@ Wii-remote demo), done with nothing but the camera already on your laptop or mon
 > `glassd --fake`, `glass-cat`, the Rust and C client libraries, V4L2 capture (`glass-probe`), the
 > demo scene (`glass-window`) and **live tracking** (face detection, 478 landmarks with iris, EPnP
 > head pose, eyes, One Euro filter — `glassd` in camera mode) exist. Measured on the M2:
-> capture→publish p50 9.1–9.4 ms when pinned to the performance cores, above the 5 ms goal (see
-> GOALS G2). Sections or items marked *(planned)* do not exist yet. Anything not yet measured is
-> labelled as an estimate or a target.
+> capture→publish **p50 3.23 ms, p99 3.74 ms** over 10 000 frames of a recorded clip, inside the
+> G2 goal of 5 / 8 ms (Plan 05; see GOALS G2). Sections or items marked *(planned)* do not exist
+> yet. Anything not yet measured is labelled as an estimate or a target.
 
 ---
 
@@ -125,10 +125,10 @@ the "window" turns into a "screen showing a video of a window".
 | Driver → DQBUF | < 0.5 ms | V4L2 buffer timestamp marks the start of the pipeline |
 | ROI warp + normalise | < 0.3 ms | Small crop only, SIMD-friendly |
 | Detector | ~0 ms (amortised) | Runs only on track loss |
-| Landmark model | 1–3 ms (estimate) | **Measured on the M2 (ORT CPU EP, 4 threads): 8.8–9.0 ms live, 5.6 ms at full clock** — schedutil runs the cores at ~1.7 GHz between 30 fps frames. MLAS or TensorRT on x86 |
+| Landmark model | 1–3 ms (estimate) | **Measured on the M2 (ORT CPU EP, 4 threads): p50 2.81–2.84 ms in glassd** (every 5 s window of a 10 000-frame replay, Plan 05 T9). It was 8.8–9.0 ms before Plan 05: a clock floor (`--uclamp-min`) took it to 5.7, and rewriting PRelu at load to 2.8. MLAS or TensorRT on x86 |
 | PnP + eyes + filter | < 0.2 ms | ~100 points, a few LM iterations |
 | Encode + send | < 0.05 ms | 128-byte packet per client |
-| **Capture → publish** | **< 8 ms p99 (M2), < 5 ms p99 (x86 + NVIDIA)** | Measured from the V4L2 timestamp to the socket send. **M2 today: p50 9.1–9.4 ms, p99 9.6–9.9 ms** pinned with `taskset -c 4-7` (17.4 ms unpinned), tuned `balanced` — Plan 04 T9 |
+| **Capture → publish** | **< 8 ms p99 (M2), < 5 ms p99 (x86 + NVIDIA)** | Measured from the V4L2 timestamp to the socket send. **M2 today: p50 3.23 ms, p99 3.74 ms** over 10 000 frames (replay at 29.29 fps, glassd defaults, tuned `balanced` — Plan 05 T9); p50 9.1–9.4 ms before Plan 05 (Plan 04 T9) |
 | Client render + present | 1 frame of the display | Use Mailbox/Immediate present plus prediction. glass-window on the M2 (2559x1599, Mailbox): CPU 0.09 ms/frame, steady 60 Hz present, p99 17.2 ms (measured 2026-12-17) |
 
 Every packet carries `t_capture_ns` (the V4L2 timestamp, `CLOCK_MONOTONIC`) and
@@ -144,7 +144,7 @@ Every packet carries `t_capture_ns` (the V4L2 timestamp, `CLOCK_MONOTONIC`) and
 | Language | Rust | Predictable latency (no GC), zero-cost abstractions, good SIMD, one toolchain on x86_64 and arm64 |
 | Capture | `v4l` crate (V4L2, MMAP streaming) | Direct control of mode, frame interval, exposure and buffer count. Higher-level crates (`nokhwa`, GStreamer) hide those knobs and add copies |
 | Pixel formats | GREY / NV12 / YUYV preferred; MJPEG only as a last resort | Raw formats give free grayscale (the Y plane) and no decode cost. MJPEG would put a JPEG decode on the hot path |
-| Inference | ONNX Runtime via `ort`, behind a `Backend` trait | Fastest practical runtime for tiny CNNs on both architectures; execution providers for XNNPACK (arm64), CUDA and TensorRT (NVIDIA), OpenVINO and ROCm later. A pure-Rust backend such as `tract` can slot in behind the same trait |
+| Inference | ONNX Runtime via `ort`, behind a `Backend` trait | Fastest practical runtime for tiny CNNs on both architectures; execution providers for XNNPACK (arm64), CUDA and TensorRT (NVIDIA), OpenVINO and ROCm later. A pure-Rust `tract` backend exists behind the `tract` feature (off): exact, but 1.6–2.4× slower than ORT on the M2 (Plan 05 T7) |
 | Models | MediaPipe BlazeFace (short range) + Face Landmarker (478 pts with iris) | Apache-2.0, designed for real-time use on phones, iris included, and the canonical 3D face model that pairs with the landmarks is public |
 | Pose solver | Own EPnP + Levenberg–Marquardt with `nalgebra` | Avoids an OpenCV dependency for one function; small enough to own and optimise |
 | Filter | One Euro filter + constant-velocity prediction | The standard low-lag jitter filter for interactive tracking; two intuitive parameters |

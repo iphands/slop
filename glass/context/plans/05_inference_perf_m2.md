@@ -560,7 +560,7 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 - [x] T7: tract p50 and parity recorded; default build unaffected
 - [x] T8: every candidate has a p50 + parity row, negatives included (or parts skipped with T5's evidence)
 - [x] T9: winner adopted; replay 3 × 1000 + 10 000; G2 verdict in GOALS, citing Plan 08 T5 parity
-- [ ] T10: README/GOALS/ort.md/distilled/pitfalls updated and re-read
+- [x] T10: README/GOALS/ort.md/distilled/pitfalls updated and re-read
 - [ ] All: the project gate (Rule A) passes on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
 - [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

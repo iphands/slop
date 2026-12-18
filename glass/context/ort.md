@@ -12,7 +12,7 @@ Rust) can be swapped in.
 | Target | EP | cargo feature (ort) | Notes |
 |---|---|---|---|
 | arm64 (dev box) | CPU (MLAS, NEON) | default | **Prebuilt, in use.** See measured timings below |
-| arm64 | XNNPACK | `xnnpack` | **No prebuilt Linux build** [SOURCE] — enabling the feature finds no matching `dist.tsv` row; needs ORT built from source. Only if the CPU EP misses G2 |
+| arm64 | XNNPACK | `xnnpack` | **No prebuilt Linux build** [SOURCE] — enabling the feature finds no matching `dist.tsv` row; needs ORT built from source. Only if the CPU EP misses G2 — *2026-12-17: it no longer does (Plan 05 T9, PRelu rewrite); the source build (`tools/build_ort_xnnpack.sh`) was not run* |
 | x86_64 | CPU (MLAS) | default | AVX2/AVX-512 |
 | x86_64 NVIDIA | CUDA, TensorRT | `cuda`, `tensorrt` | Prebuilt `cuda13,tensorrt,nvrtx` build exists for x86_64 and aarch64 Linux. TensorRT builds an engine on first run: cache it or the first frames stall |
 | later | OpenVINO, ROCm | `openvino`, `rocm` | stubs |
@@ -85,7 +85,8 @@ input. Real crops are ~1.7× slower — landmarks at 4 threads: constant 3.22–
 5.59–5.76, real wall 4.68–4.84, noise 5.85–6.03 ms p50 (3 runs, `examples/lm_timing`); 1 thread
 7.1 vs 11.0 ms. Not subnormals: `SessionBuilder::with_flush_to_zero()` (config
 `session.set_denormal_as_zero`) plus FPCR.FZ on the calling thread (verified to flush) changed
-nothing. Suspect PReLU (69 of the model's ops). **Benchmark with real crops.**
+nothing. Suspect PReLU (69 of the model's ops) — *confirmed 2026-12-17, see the profile below.*
+**Benchmark with real crops.**
 
 ## Per-op profile: FaceMeshV2 on ORT 1.31 CPU EP (M2) [LIVE 2026-12-17]
 - `lm_timing --profile <prefix>` + `tools/ort_profile_summary.py` (Plan 05 T5). 186 nodes/run:
@@ -94,6 +95,16 @@ nothing. Suspect PReLU (69 of the model's ops). **Benchmark with real crops.**
   the rest < 2 % (6 profiles, 4 threads pinned, uclamp 1024, 30 fps pacing). PRelu costs
   0.45–2.8 ns/element on large maps and up to 16 ns on 2×2 maps: per-call overhead, not bandwidth.
   ORT does not fuse PRelu into Conv (FusedConv takes Relu/LeakyRelu-style activations only).
+- **Fix: rewrite PRelu before ORT sees it** (Plan 05 T8/T9) [LIVE 2026-12-17]. `PRelu(x, s)` =
+  `Max(x, s·x)` if every slope ≤ 1, `Min(x, s·x)` if every slope ≥ 1, else
+  `Relu(x) + s·Min(x, 0)` — exact (each element is `x` or `s·x`). This model's slopes span
+  [−5.36, 19.8]: 26 nodes take `Mul+Max`, 43 the 4-op form. Landmark model p50 5.62–5.76 →
+  2.80–2.97 ms (`lm_timing --clip`, 3 rounds), parity < 0.00005 px over 4 500 frames. Profile of
+  the all-4-op variant (one 300-run profile): Conv family 54 % of node time, Min/Add/Mul/Relu
+  10–13 % each. Done at load on the protobuf
+  bytes (`glass_track::onnx_rewrite`, `Session::builder().commit_from_memory`); a model with
+  external data must stay on `commit_from_file` (the detector has no PRelu, so it does).
+  Why ORT's PRelu is slow was not checked in its source.
 - The profiler adds ~4 µs per node (+0.78 ms/run here): compare profiled runs with profiled runs.
 - The JSON is written by `Session::end_profiling()`; the path given is a prefix (ORT appends
   `_<date>_<time>_<ms>.json`). Node events: `cat == "Node"`, name `…_kernel_time`,
@@ -110,3 +121,8 @@ nothing. Suspect PReLU (69 of the model's ops). **Benchmark with real crops.**
   process to the cluster: two on one core = 2.2× for seconds (Plan 05 T12, `distilled.md`).
   Benchmark at the real duty cycle (`--gap-ms`): back to back hides this.
 - Run 10+ warm-up inferences before reporting latency.
+- Profile per op before choosing a lever (`--profile`): the expensive op may be a cheap-looking
+  element-wise one (PRelu here, not the convs), and graph surgery can beat a new EP.
+- `tract` (pure Rust, 0.23.11, feature `tract`) is 2.0–2.4× slower single-threaded and 1.6–1.7×
+  with a 4-thread `multithread-mm` pool than ORT's CPU EP on this model (Plan 05 T7) [LIVE
+  2026-12-17]; `Executor` is set process-wide (`tract_linalg::multithread::set_default_executor`).

@@ -64,9 +64,14 @@ subshell, so `$S` is empty in the main shell (`/t6_out.txt: Permission denied`),
 subshell, so `kill $G` leaves glassd running. Put assignments, `export` and the backgrounded
 daemon in **separate statements**, and check `pgrep -a glassd` afterwards.
 
+[OBSERVED 2026-12-17, a third time] Plan 05 T9's glass-window look: same shape, same symptom
+(`/gw_a.log: Permission denied`, glassd left running and stopped by pid). Write the launch as a
+multi-line script (one statement per line), not one long `&&` chain.
+
 ## Sources
 - glass: `context/plans/completed/01_workspace_protocol_ipc.md` (T7 Verify), Plan 01 T8 live check
 - glass: Plan 08 T6 (first end-to-end sign check; glassd stopped by pid, re-run)
+- glass: Plan 05 T9 (glass-window look on replay)
 
 # Procedural mesh winding: "u × v = normal" assumed, grid emitted "v × u"
 
@@ -297,3 +302,21 @@ catches an explicit spelling; enforce the precedence in code too
 - glass: `crates/glass-track/examples/lm_timing.rs` (`--runs`), `crates/glassd/src/main.rs`
   (`--pin-threads`), Plan 05 T11/T12
 
+# grep finds nothing in glassd logs and shell tools: ANSI colour codes sit inside the text
+
+## Problem
+[OBSERVED 2026-12-17] glassd's `tracing_subscriber::fmt()` logger writes ANSI colour codes even
+when stderr goes to a file, and puts them *between* a field's key and its `=`
+(`ESC[3mdrained ESC[0m ESC[2m= ESC[0m0`). `grep -o 'drained=[0-9]*'` over the T9 logs printed
+nothing for any run, which reads as "no drains" rather than "no match". Same family: in this
+shell `ls` is aliased to `ls --color`, so `O=$(ls -d …/ort-*)` held escape codes and every path
+built from it failed (`No such file or directory`) on a directory that exists.
+
+## How to avoid
+Strip before matching: `sed 's/\x1b\[[0-9;]*m//g' x.log | grep -o 'drained=[0-9]*'`. Treat an
+empty result from a log grep as suspect: check that a line you know is there matches first. In
+scripts use globs or `\ls` / `command ls`, never `$(ls …)`. (A glassd fix — no ANSI when stderr
+is not a terminal — is a Plan 05 follow-up.)
+
+## Sources
+- glass: Plan 05 T9 (`captures/p05_t9_2026-12-17/*.glassd.log`, `drained` check), Plan 05 T8 (ort crate path)
