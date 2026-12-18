@@ -47,6 +47,11 @@ Rust) can be swapped in.
   accepts only tensors made with `Tensor::new` (pre-allocated); `bind_input` of an owned tensor may
   clone it.
 - `ort` logs every graph transform at INFO through `tracing` → filter `ort=warn`.
+- Per-session worker pinning: `builder.with_config_entry("session.intra_op_thread_affinities",
+  "6;7;8")` — one `;`-separated entry per pool worker (`intra_threads − 1`; the caller is not
+  pinned by ORT), logical processors numbered **from 1** on Linux too (`6;7;8` → CPUs 5, 6, 7,
+  checked in `/proc/<pid>/task/*/status`, Plan 05 T12) [LIVE 2026-12-17]. `commit_from_file` takes
+  `&mut self` in rc.15. The `Environment` method `with_intra_affinity` is for the *global* pool only.
 - External weights (`model.onnx` + `model.data`) load when the `.data` file sits next to the model.
 
 ## Models in use (Plan 04) [LIVE 2026-12-17]
@@ -89,5 +94,7 @@ nothing. Suspect PReLU (69 of the model's ops). **Benchmark with real crops.**
   `examples/alloc_check`) [LIVE 2026-12-17]. glass keeps plain `run`; IoBinding was not adopted.
 - Graph optimisation level All; fixed batch 1, static shapes (the backend rejects dynamic dims).
 - Pin thread counts explicitly (4 beats 2 by ~2.6 ms live on the M2); spinning on for the tail.
-- Pin the process to the performance cores and benchmark at the real duty cycle (`--gap-ms`).
+- Pin **each run thread to its own** performance core (caller + every worker), not just the
+  process to the cluster: two on one core = 2.2× for seconds (Plan 05 T12, `distilled.md`).
+  Benchmark at the real duty cycle (`--gap-ms`): back to back hides this.
 - Run 10+ warm-up inferences before reporting latency.

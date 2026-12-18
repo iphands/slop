@@ -554,7 +554,7 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 - [x] T3: all tracking threads on cpus 4–7 by default — or skipped with T1's placement evidence
 - [x] T4: replay 3 × 1000 + 10 000 packets with new defaults; p50/p99, stage timings and thread placement in Evidence
 - [x] T11: `lm_timing --clip` times all clip frames with tracker ROIs; clip vs single-frame p50 recorded (3 runs each, both gaps)
-- [ ] T12: main + landmark workers pinned to distinct P-cores (masks read back); replay 3 × 1000 + 10 000 with no slow window and p99 < 8 ms, or the refutation recorded
+- [x] T12: main + landmark workers pinned to distinct P-cores (masks read back); replay 3 × 1000 + 10 000 with no slow window and p99 < 8 ms, or the refutation recorded
 - [ ] T5: per-op profile summary recorded; total within 10 % of `lm_timing`
 - [ ] T6: XNNPACK build reproducible from `tools/build_ort_xnnpack.sh`; p50 and parity recorded (or `blocked` with reason)
 - [ ] T7: tract p50 and parity recorded; default build unaffected

@@ -276,3 +276,24 @@ still means that run's exit status is not trustworthy.
 ## Sources
 - glass: Plan 08 close, gate step 5 on HEAD a7982dc (re-run without `head`: exit 0)
 
+---
+
+# clap ignores `requires` and `conflicts_with` in two quiet cases
+
+## Problem
+[OBSERVED 2026-12-17] (1) `lm_timing`'s `--runs` had `requires = "clip"`, yet `lm_timing frame.nv12
+--runs 5` ran single-frame mode: clap waives a missing required argument when a present argument
+conflicts with it (`input` conflicts with `--clip`). (2) glassd's `--pin-threads` got
+`conflicts_with = "cpu"` and a default of `true`: clap does not apply conflicts to default values,
+so `--cpu 4` alone would have pinned the hot thread twice (`--cpu`, then `--pin-threads`).
+
+## How to avoid
+Say the rule in the form clap enforces: for "only with X" against a positional that conflicts
+with X, write `conflicts_with = "<positional>"`. For a defaulted flag, `conflicts_with` only
+catches an explicit spelling; enforce the precedence in code too
+(`args.pin_threads && args.cpu.is_none()`). Test every bad combination for exit 2.
+
+## Sources
+- glass: `crates/glass-track/examples/lm_timing.rs` (`--runs`), `crates/glassd/src/main.rs`
+  (`--pin-threads`), Plan 05 T11/T12
+

@@ -370,7 +370,15 @@ Other latency knobs the daemon will expose:
 - pin the hot thread to a performance core (`--cpu N`, implemented). On the M2, a reader left to
   the scheduler wakes on an efficiency core: DQBUF p99 ~0.5 ms vs 70–80 µs with `taskset -c 4-7`
   (Plan 02 T5), and tracked capture→publish doubles: p50 17.4 ms vs 9.3 ms pinned (Plan 04 T9).
-  Until glassd pins itself, run it as `taskset -c 4-7 target/release/glassd`
+  Superseded by `--pin-threads` (below), which glassd does by default; `--cpu` turns it off.
+- one P-core per landmark-run thread (`--pin-threads true|false`, implemented, **default true**):
+  the hot thread on the first P-core, each ORT intra-op worker on the next (ORT's
+  `session.intra_op_thread_affinities`; the accept thread is left free). ORT runs every parallel op
+  over the calling thread plus its workers, and threads that sleep between 30 fps frames get
+  re-placed at each wake-up: when two land on one core, the landmark model runs ~2.2× slower
+  (12.4 ms) for seconds at a time. Pinned: 0 of 90 slow 5 s windows on replay vs 5 of 90, p99
+  6.6 ms vs 12.9 ms over 10 000 frames (Plan 05 T4, T12). With fewer P-cores than `--threads`
+  it warns and does not pin.
 - a clock floor for the tracking threads (`--uclamp-min N`, implemented, **default 1024**, `0` =
   none): `sched_setattr` sets `uclamp.min` before the model sessions load, so ORT's pool threads
   inherit it. No root needed. Under schedutil, the P-cluster otherwise drops to ~1.7 GHz between
@@ -481,7 +489,8 @@ Live tracking (Plan 04):
 
 ```bash
 tools/fetch_models.sh                         # once: detector, 478-point landmarks, canonical face → models/
-taskset -c 4-7 target/release/glassd          # camera + tracking; pin to the P-cores (M2: cpu4-7)
+target/release/glassd                         # camera + tracking; pins itself to the P-cores (M2: cpu4-7)
+target/release/glassd --pin-threads false     # leave thread placement to the kernel (default true)
 target/release/glassd --threads 2             # intra-op threads per model (default 4)
 target/release/glassd --uclamp-min 0          # no clock floor (default 1024: full clock at 30 fps)
 target/release/glassd --models /path/to/dir   # models elsewhere (default ./models)

@@ -72,9 +72,10 @@ struct Args {
     uclamp_min: u32,
     /// One P-core per landmark-run thread: this (hot) thread on the first P-core, each ORT pool
     /// worker on the next (Plan 05 T12: when two share a core, the model runs ~2.2× slower for
-    /// seconds at a time). true | false. Skipped with a warning when there are fewer P-cores than
-    /// --threads. Ignored with --fake and --no-track.
-    #[arg(long, default_value_t = false, action = clap::ArgAction::Set, conflicts_with = "cpu")]
+    /// seconds at a time; pinned, replay p99 6.6 ms vs 12.9). true | false (default true).
+    /// Skipped with a warning when there are fewer P-cores than --threads; `--cpu` turns it off.
+    /// Ignored with --fake and --no-track.
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set, conflicts_with = "cpu")]
     pin_threads: bool,
     /// The camera delivers mirrored frames: true | false (overrides `[camera] mirrored`; default
     /// false).
@@ -272,8 +273,8 @@ fn main() -> Result<()> {
             );
             // Before the sessions load: ORT's intra-op pool threads inherit this thread's clamp.
             set_clock_floor(args.uclamp_min);
-            pin = args
-                .pin_threads
+            // clap does not apply `conflicts_with` to a default, so `--cpu` alone must win here.
+            pin = (args.pin_threads && args.cpu.is_none())
                 .then(|| pin_plan(args.threads.max(1)))
                 .flatten();
             let opts = OrtOptions {

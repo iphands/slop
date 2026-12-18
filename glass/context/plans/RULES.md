@@ -148,7 +148,9 @@ no `glassd`), that step is `N/A — <reason>` in the tracker, never silently ski
      `glass-cat --stats --count 1000`, ≥ 3 runs (Rule P1) → p50/p99 capture→publish, rate, seq gaps
      and the stage windows from glassd's log in the tracker Evidence. glassd's log must show
      `hot path clock floor set uclamp_min=1024 effective=1024` (the default; Plan 05 T2). Without
-     it, the landmark stage runs at the idle clock and the numbers are not comparable.
+     it, the landmark stage runs at the idle clock and the numbers are not comparable. On the M2
+     it must also show `threads pinned, one P-core each main=4 workers=[5, 6, 7]` (the default;
+     Plan 05 T12); without it, whole 5 s windows can run the landmark model ~2.2× slower.
    - **Axis signs:** `glassd --replay <moves clip> --replay-fps 120` + `glass-cat --count 3700 >
      out.txt` (one full ping-pong cycle), then
      `python3 -I tools/replay_signs.py out.txt <moves clip>.cues 1800` → `signs: ok`, exit 0

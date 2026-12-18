@@ -44,6 +44,10 @@ section**, which always stays last. Keep it dense.
 
 - `crates/glassd/build.rs` running `git status -- ..` saw only `crates/`, not `glass/`; the SHA
   banner missed `-dirty` for edits elsewhere. Name paths from `env!("CARGO_MANIFEST_DIR")`.
+- [LIVE 2026-12-17] After a commit (`refs/heads/main` mtime moved; `build.rs` watches it), a
+  `cargo build` still printed the pre-commit banner `a018160-dirty` instead of `815c7fb`; cause
+  not found. `touch crates/glassd/build.rs` forces the rerun. Check `glassd --version` = HEAD
+  before every measurement (Rule A.3).
 
 ---
 
@@ -199,12 +203,31 @@ section**, which always stays last. Keep it dense.
   6.05 ms live (1 × 1000) vs 6.11–6.20 ms replay at 29.29 fps (3 × 1000); landmarks 5.69 vs
   5.69–5.80 ms in normal windows. Replay leaves out sensor readout, ISP, driver delivery and camera
   jitter.
-- **Intermittent slow mode [TODO cause]:** whole 5 s windows run the landmark model at ~12.4 ms
+- **Intermittent slow mode:** whole 5 s windows run the landmark model at ~12.4 ms
   (≈ 2.2×) on the same input, in 1/7 live windows and 6/21 replay windows, at start-up and mid-run.
-  It sets p90/p99 (13–16 ms). Suspects: tracking threads on the E-cores for seconds, or a P-cluster
-  clock drop. Plan 05 T4 samples placement and frequency on replay.
+  It sets p90/p99 (13–16 ms). *Updated 2026-12-17:* cause found and fixed in Plan 05 T4/T12; see
+  the next entry (two run threads on one P-core; fixed by `--pin-threads`, now the default).
 - The moves clip passes the axis-sign check (`tools/replay_signs.py`): left −129, right +179 mm (x),
   up +109, down −94 mm (y), near −352, far +362 mm (z), relative to the neighbouring centre segments.
+
+## ORT's caller + workers sharing a P-core run the landmark model 2.2× slower; pin one per core [LIVE 2026-12-17][REPO]
+
+- ORT runs each parallel op over the calling thread plus its `intra_threads − 1` pool workers. At
+  30 fps they sleep between frames and the kernel re-places them at every wake-up (preferring each
+  one's previous CPU, so a bad placement sticks for seconds). With 4 run threads on the M2's 4
+  P-cores, a shared core does two shards in a row → landmarks ~12.4 ms instead of ~5.7 ms.
+- Evidence (Plan 05 T4, replay 29.29 fps, unpinned): main shared a CPU with a landmark worker in
+  4 of 4 sampled slow windows vs 1 of 94 fast; 0 of 5887 thread samples on E-cores, and the
+  *requested* clock was higher in slow windows (achieved clock unmeasured: `cpuinfo_cur_freq` is
+  root-only). `lm_timing --gap-ms 25` reproduces it without camera or detector; back to back
+  (workers stay hot) it never happens.
+- Fix (T12): main thread `sched_setaffinity` → first P-core, workers via
+  `session.intra_op_thread_affinities` → one P-core each. `lm_timing --clip --gap-ms 25`: runs
+  > 9 ms 263–834 → 1–3 of 2700, p99 13.4–23.2 → 5.83–6.02 ms. glassd replay 3 × 1000 + 10 000:
+  slow windows 5/90 → 0/90, p99 6.52–16.20 → 6.58–6.68 ms, p50 unchanged (6.07–6.19 ms).
+- `taskset -c 4-7` alone does not prevent it (T11's pinned-to-cluster runs show it).
+
+---
 
 ## Packet `head_pos` is the canonical-face origin, not the head's centre [REPO][LIVE 2026-12-17]
 
