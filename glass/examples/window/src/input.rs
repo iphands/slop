@@ -2,11 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use crate::eye::{self, Recenter, SwingTrack, TurnGain};
+use crate::eye::{self, Recenter};
 use crate::world::{DummyPose, PoseInput, TrackedHead, dummy_pose};
-use glam::{Quat, Vec3};
-use glass_client::proto::MAX_PREDICT_S;
-use glass_client::{Packet, Subscriber, flags, now_monotonic_ns};
+use glam::Vec3;
+use glass_client::proto::limits;
+use glass_client::{Control, Packet, Raw, Subscriber, flags, now_monotonic_ns, ops};
 
 const RECONNECT_EVERY: Duration = Duration::from_secs(2);
 
@@ -38,19 +38,27 @@ impl Source {
     }
 }
 
+/// glassd's corrections, as it last reported them. They apply to every client of that glassd.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    pub turn_gain: f32,
+    pub z_gain: f32,
+    /// Metres.
+    pub z_ref: f32,
+}
+
 #[derive(Debug)]
 pub struct EyeSource {
     pub mode: Mode,
     sub: Option<Subscriber>,
     last_packet: Option<Packet>,
+    /// The raw block that came with `last_packet`.
+    last_raw_block: Option<Raw>,
     last_try: Option<Instant>,
     /// Last cursor position (physical px); `None` until the first move → eye straight ahead.
     pub cursor: Option<(f64, f64)>,
     pub mouse_z: f32,
     pub predict: bool,
-    /// Damps eye motion from head turns (tracked eyes only).
-    pub turn: TurnGain,
-    swing: SwingTrack,
     recenter: Recenter,
     last_raw: Vec3,
     last_pose: Option<DummyPose>,
@@ -74,7 +82,7 @@ pub struct EyeSample {
     pub source: Source,
     /// now − t_capture of the pose used, if any.
     pub pose_age_ns: Option<u64>,
-    /// Where the tracker believes the user is (world view): raw packet pose, frozen on
+    /// Where the tracker believes the user is (world view): the uncorrected pose, frozen on
     /// no-face/stale, or a dummy facing the screen at the render eye.
     pub pose: DummyPose,
     /// Time spent draining + decoding the socket this frame (`None` = not connected).
@@ -86,17 +94,16 @@ pub struct EyeSample {
 }
 
 impl EyeSource {
-    pub fn new(mode: Mode, predict: bool, turn: TurnGain) -> Self {
+    pub fn new(mode: Mode, predict: bool) -> Self {
         let mut s = Self {
             mode,
             sub: None,
             last_packet: None,
+            last_raw_block: None,
             last_try: None,
             cursor: None,
             mouse_z: eye::Z_DEFAULT,
             predict,
-            turn,
-            swing: SwingTrack::default(),
             recenter: Recenter::default(),
             last_raw: Vec3::new(0.0, 0.0, eye::Z_DEFAULT),
             last_pose: None,
@@ -110,6 +117,10 @@ impl EyeSource {
         match Subscriber::connect_default() {
             Ok(sub) => {
                 tracing::info!("connected to glassd");
+                // For the settings and for where the head really is; per connection.
+                if let Err(e) = sub.request_raw(true) {
+                    tracing::warn!("could not ask glassd for the raw data: {e}");
+                }
                 self.sub = Some(sub);
             }
             Err(e) => tracing::debug!("glassd not available: {e}"),
@@ -124,14 +135,61 @@ impl EyeSource {
         tracing::info!(mode = ?self.mode, "eye source mode");
     }
 
-    /// The last eye before recentering, turn gain applied (`R` takes its distance as the z-gain reference).
-    pub fn last_raw(&self) -> Vec3 {
-        self.last_raw
-    }
-
+    /// `R`: the eye is straight ahead from now on (here only), and its distance becomes the one
+    /// glassd's `z_gain` leaves alone (for every client).
     pub fn recenter(&mut self) {
         self.recenter.set(self.last_raw);
         tracing::info!(offset = %self.last_raw, "recentered");
+        if self.settings().is_ok()
+            && let Some(sub) = &self.sub
+            && let Err(e) = sub.send_control(&Control::new(ops::Z_REF_HERE, 0.0))
+        {
+            tracing::warn!("could not set the distance reference: {e}");
+        }
+    }
+
+    /// The raw block of the newest packet, if glassd sends it.
+    pub fn raw(&self) -> Option<&Raw> {
+        self.sub.as_ref().and(self.last_raw_block.as_ref())
+    }
+
+    /// The corrections in force, or why they are not known.
+    pub fn settings(&self) -> Result<Settings, &'static str> {
+        if let Some(r) = self.raw() {
+            return Ok(Settings {
+                turn_gain: r.turn_gain,
+                z_gain: r.z_gain,
+                z_ref: r.z_ref,
+            });
+        }
+        Err(match (&self.sub, &self.last_packet) {
+            (None, _) => "no glassd running",
+            (_, Some(p)) if p.version < 2 => "this glassd is too old: rebuild and restart it",
+            _ => "no data from glassd yet",
+        })
+    }
+
+    /// `,` / `.`: step glassd's turn gain; returns the new value.
+    pub fn step_turn_gain(&mut self, steps: f32) -> Result<f32, String> {
+        let g = eye::step_gain(self.settings()?.turn_gain, steps, limits::TURN_GAIN);
+        self.send(ops::TURN_GAIN, g, |r| &mut r.turn_gain)
+    }
+
+    /// `[` / `]`: step glassd's distance gain; returns the new value.
+    pub fn step_z_gain(&mut self, steps: f32) -> Result<f32, String> {
+        let g = eye::step_gain(self.settings()?.z_gain, steps, limits::Z_GAIN);
+        self.send(ops::Z_GAIN, g, |r| &mut r.z_gain)
+    }
+
+    fn send(&mut self, op: u16, v: f32, field: fn(&mut Raw) -> &mut f32) -> Result<f32, String> {
+        let sub = self.sub.as_ref().ok_or("no glassd running")?;
+        sub.send_control(&Control::new(op, v))
+            .map_err(|e| format!("glassd did not take it: {e}"))?;
+        // Until the next packet reports it: a second key press steps on from here.
+        if let Some(r) = &mut self.last_raw_block {
+            *field(r) = v;
+        }
+        Ok(v)
     }
 
     /// The eye for a frame expected on screen `present_delay_ns` from now.
@@ -146,30 +204,25 @@ impl EyeSource {
             }
             if let Some(sub) = self.sub.as_mut() {
                 let t0 = now_monotonic_ns();
-                let got = sub.latest();
+                let got = sub.latest_full();
                 let t1 = now_monotonic_ns();
                 read_ns = Some(t1.saturating_sub(t0));
                 match got {
-                    Ok(Some(p)) => {
+                    Ok(Some((p, raw))) => {
                         packet = Some(PacketTiming {
                             cap_to_pub_ns: p.t_publish_ns.saturating_sub(p.t_capture_ns),
                             pub_to_read_ns: t1.saturating_sub(p.t_publish_ns),
                             cam_fps: p.cam_fps_milli as f32 / 1000.0,
                         });
-                        if p.has(flags::FACE) {
-                            let q = Quat::from_array(p.head_quat).normalize();
-                            self.swing.push(p.t_capture_ns, self.turn.swing(q));
-                        } else {
-                            self.swing.reset();
-                        }
                         self.last_packet = Some(p);
+                        self.last_raw_block = raw;
                     }
                     Ok(None) => {}
                     Err(e) => {
                         tracing::warn!("glassd went away: {e}");
                         self.sub = None;
                         self.last_packet = None;
-                        self.swing.reset();
+                        self.last_raw_block = None;
                         read_ns = None;
                     }
                 }
@@ -183,7 +236,11 @@ impl EyeSource {
                     PoseInput::Tracked(TrackedHead {
                         head_pos: p.head_pos,
                         head_quat: p.head_quat,
-                        eyes: p.has(flags::EYES).then_some((p.eye_l, p.eye_r)),
+                        // The uncorrected eyes: where they really are.
+                        eyes: p.has(flags::EYES).then(|| {
+                            self.last_raw_block
+                                .map_or((p.eye_l, p.eye_r), |r| (r.smooth_eye_l, r.smooth_eye_r))
+                        }),
                     })
                 } else {
                     PoseInput::Hold
@@ -193,16 +250,12 @@ impl EyeSource {
                 } else if eye::is_stale(now, p.t_capture_ns) {
                     (self.last_raw, Source::GlassStale)
                 } else {
-                    let (v, dt) = if self.predict {
-                        let target = now + present_delay_ns;
-                        // The same span `predict_viewpoint` extrapolates over.
-                        let dt = target.saturating_sub(p.t_capture_ns) as f32 * 1e-9;
-                        (p.predict_viewpoint(target), dt.min(MAX_PREDICT_S))
+                    let v = if self.predict {
+                        p.predict_viewpoint(now + present_delay_ns)
                     } else {
-                        (p.viewpoint, 0.0)
+                        p.viewpoint
                     };
-                    let v = Vec3::from(v);
-                    (self.turn.apply(v, self.swing.at(dt)), Source::Glass)
+                    (Vec3::from(v), Source::Glass)
                 };
                 out = Some((raw, source, Some(age)));
             }
@@ -232,5 +285,103 @@ impl EyeSource {
             seq: pose_age_ns.and(self.last_packet.as_ref()).map(|p| p.seq),
             packet,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glass_client::proto::Full;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixDatagram;
+
+    /// An eye source on one end of a socket pair; the test plays glassd on the other.
+    fn connected() -> (EyeSource, UnixDatagram) {
+        let (ours, glassd) = UnixDatagram::pair().unwrap();
+        glassd.set_nonblocking(true).unwrap();
+        let mut s = EyeSource::new(Mode::Mouse, false);
+        s.mode = Mode::Auto;
+        s.sub = Some(Subscriber::from_fd(OwnedFd::from(ours)));
+        (s, glassd)
+    }
+
+    fn full() -> Full {
+        let mut f = Full::default();
+        f.packet.flags = flags::FACE | flags::EYES;
+        f.packet.t_capture_ns = now_monotonic_ns();
+        f.packet.viewpoint = [0.01, 0.02, 0.6];
+        f.packet.eye_l = [-0.02, 0.02, 0.6];
+        f.packet.eye_r = [0.04, 0.02, 0.6];
+        f.raw.smooth_eye_l = [0.03, 0.02, 0.6];
+        f.raw.smooth_eye_r = [0.09, 0.02, 0.6];
+        (f.raw.turn_gain, f.raw.z_gain, f.raw.z_ref) = (0.4, 1.0, 0.6);
+        f
+    }
+
+    fn sent(glassd: &UnixDatagram) -> Vec<(u16, f32)> {
+        let mut buf = [0u8; 64];
+        std::iter::from_fn(|| glassd.recv(&mut buf).ok().map(|n| buf[..n].to_vec()))
+            .map(|b| Control::decode(&b).unwrap())
+            .map(|c| (c.op, c.value))
+            .collect()
+    }
+
+    #[test]
+    fn input_renders_the_corrected_eye_and_draws_the_true_ones() {
+        let (mut s, glassd) = connected();
+        glassd.send(full().as_bytes()).unwrap();
+        let out = s.sample((1, 1), 0);
+        assert_eq!(out.source, Source::Glass);
+        assert_eq!(
+            out.eye,
+            Vec3::new(0.01, 0.02, 0.6),
+            "as sent: nothing added here"
+        );
+        assert_eq!(out.pose.eye_l, Vec3::new(0.03, 0.02, 0.6));
+        // Without the raw block the packet's eyes have to do.
+        glassd.send(&full().packet.encode()).unwrap();
+        assert_eq!(s.sample((1, 1), 0).pose.eye_l, Vec3::new(-0.02, 0.02, 0.6));
+    }
+
+    #[test]
+    fn input_gain_keys_step_what_glassd_reports() {
+        let (mut s, glassd) = connected();
+        assert!(s.step_turn_gain(1.0).is_err(), "nothing known yet");
+        glassd.send(full().as_bytes()).unwrap();
+        s.sample((1, 1), 0);
+        // Two presses before the next packet: the second steps on from the first.
+        assert!((s.step_turn_gain(1.0).unwrap() - 0.5).abs() < 1e-6);
+        assert!((s.step_turn_gain(1.0).unwrap() - 0.6).abs() < 1e-6);
+        assert!((s.step_z_gain(-1.0).unwrap() - 0.9).abs() < 1e-6);
+        s.recenter();
+        let got = sent(&glassd);
+        let ops: Vec<u16> = got.iter().map(|c| c.0).collect();
+        assert_eq!(
+            ops,
+            [ops::TURN_GAIN, ops::TURN_GAIN, ops::Z_GAIN, ops::Z_REF_HERE]
+        );
+        assert!((got[1].1 - 0.6).abs() < 1e-6);
+        // The next packet is the truth again, whoever changed it.
+        glassd.send(full().as_bytes()).unwrap();
+        s.sample((1, 1), 0);
+        assert_eq!(s.settings().unwrap().turn_gain, 0.4);
+    }
+
+    #[test]
+    fn input_says_why_the_gains_are_unknown() {
+        let (mut s, glassd) = connected();
+        let mut old = full().packet;
+        old.version = 1;
+        glassd.send(&old.encode()).unwrap();
+        assert_eq!(s.sample((1, 1), 0).source, Source::Glass, "still usable");
+        assert!(s.settings().unwrap_err().contains("too old"));
+        s.recenter();
+        assert_eq!(
+            sent(&glassd),
+            [],
+            "nothing is sent to one that cannot read it"
+        );
+        s.sub = None;
+        assert!(s.settings().unwrap_err().contains("no glassd"));
     }
 }

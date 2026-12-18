@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use glam::Vec3;
 use serde::Deserialize;
 
-use crate::eye::{TurnGain, ZGain, check_turn_gain, check_z_gain, check_z_ref};
 use crate::offaxis::Screen;
 
 /// Spec-derived default for the M2 Air 13.6" panel: 2560x1600 px at 224 ppi = 290.3 x 181.4 mm.
@@ -121,72 +120,6 @@ pub fn resolve_camera(explicit: Option<&Path>) -> Result<(CameraGeom, Option<Pat
         }
     }
     Ok((CameraGeom::default(), None))
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct WinFile {
-    window: Option<WindowSection>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct WindowSection {
-    z_gain: Option<f32>,
-    z_ref_mm: Option<f32>,
-    turn_gain: Option<f32>,
-    turn_pivot_mm: Option<[f32; 3]>,
-}
-
-/// `[window]`: how glass-window maps the tracked eye to the eye it renders from.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ViewTuning {
-    pub z: ZGain,
-    pub turn: TurnGain,
-}
-
-/// Parse the `[window]` section (glass-window's own view tuning): `z_gain`, `z_ref_mm`,
-/// `turn_gain`, `turn_pivot_mm`. Absent keys keep the defaults (gain 1 = the true window).
-pub fn parse_view_tuning(text: &str) -> Result<ViewTuning, String> {
-    let f: WinFile = toml::from_str(text).map_err(|e| e.to_string())?;
-    let w = f.window.unwrap_or_default();
-    let mut z = ZGain::default();
-    if let Some(g) = w.z_gain {
-        z.gain = check_z_gain(g).map_err(|e| format!("[window] {e}"))?;
-    }
-    if let Some(mm) = w.z_ref_mm {
-        z.z_ref = check_z_ref(mm * 1e-3).map_err(|e| format!("[window] {e}"))?;
-    }
-    let mut turn = TurnGain::default();
-    if let Some(g) = w.turn_gain {
-        turn.gain = check_turn_gain(g).map_err(|e| format!("[window] {e}"))?;
-    }
-    if let Some(mm) = w.turn_pivot_mm {
-        // z is negative: the eyes are in front of the pivot and +Z points out of the back.
-        if !(mm.iter().all(|v| v.abs() <= 300.0) && mm[2] < 0.0) {
-            return Err(format!(
-                "[window] turn_pivot_mm {mm:?}: expected [right, up, back] in mm, each within \
-                 ±300, back < 0"
-            ));
-        }
-        turn.pivot_to_eyes = Vec3::from(mm) / 1000.0;
-    }
-    Ok(ViewTuning { z, turn })
-}
-
-/// The `[window]` tuning from the first config file that exists (an explicit one must).
-pub fn resolve_view_tuning(
-    explicit: Option<&Path>,
-) -> Result<(ViewTuning, Option<PathBuf>), String> {
-    for path in candidates(explicit) {
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let t = parse_view_tuning(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-                return Ok((t, Some(path)));
-            }
-            Err(e) if explicit.is_some() => return Err(format!("{}: {e}", path.display())),
-            Err(_) => {}
-        }
-    }
-    Ok((ViewTuning::default(), None))
 }
 
 /// Where the screen size came from.
@@ -325,41 +258,6 @@ mod tests {
             "a bad file is an error, not skipped"
         );
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn config_window_tuning() {
-        let parse_z_gain = |t: &str| parse_view_tuning(t).map(|v| v.z);
-        let ex = parse_view_tuning(include_str!("../../../glass.example.toml")).unwrap();
-        assert_eq!(
-            ex,
-            ViewTuning::default(),
-            "the example file shows the defaults"
-        );
-        assert_eq!(parse_view_tuning("").unwrap(), ViewTuning::default());
-        let t = parse_view_tuning("[window]\nturn_gain = 0.3\nturn_pivot_mm = [1, 80, -100]\n")
-            .unwrap()
-            .turn;
-        assert!((t.gain - 0.3).abs() < 1e-6);
-        assert!((t.pivot_to_eyes - Vec3::new(0.001, 0.080, -0.100)).length() < 1e-6);
-        for bad in [
-            "turn_gain = 1.5",
-            "turn_gain = -0.1",
-            "turn_pivot_mm = [0, 70, 118]",
-            "turn_pivot_mm = [0, 700, -118]",
-        ] {
-            assert!(
-                parse_view_tuning(&format!("[window]\n{bad}\n")).is_err(),
-                "{bad}"
-            );
-        }
-        let z = parse_z_gain("[window]\nz_gain = 0.4\nz_ref_mm = 550\n").unwrap();
-        assert!((z.gain - 0.4).abs() < 1e-6 && (z.z_ref - 0.55).abs() < 1e-6);
-        assert!(parse_z_gain("[window]\nz_gain = -1\n").is_err());
-        assert!(
-            parse_z_gain("[window]\nz_ref_mm = 0.6\n").is_err(),
-            "mm, not metres"
-        );
     }
 
     #[test]

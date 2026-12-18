@@ -101,20 +101,6 @@ struct Args {
     /// Flash: time between changes (ms), plus 0–100 ms of pseudo-random jitter.
     #[arg(long, default_value_t = 300.0)]
     flash_ms: f64,
-    /// Damp the eye's distance: z' = z_ref + G·(z − z_ref). 1 = true window (default), 0.3–0.5
-    /// calms the zoom when leaning in/out, 0 pins it. Overrides `[window] z_gain`; keys [ / ]
-    /// step it by 0.1 at run time.
-    #[arg(long, value_name = "G", value_parser = parse_z_gain)]
-    z_gain: Option<f32>,
-    /// Distance (mm) at which --z-gain changes nothing. Overrides `[window] z_ref_mm`
-    /// (default 600); R sets it to the current eye distance.
-    #[arg(long, value_name = "MM", value_parser = parse_z_ref_mm)]
-    z_ref_mm: Option<f32>,
-    /// Damp the sideways / up-down slide caused by turning or nodding the head. 1 = true window,
-    /// 0 = only moving the head shifts the view (default 0.4). Overrides `[window] turn_gain`; keys
-    /// , / . step it by 0.1 at run time.
-    #[arg(long, value_name = "G", value_parser = parse_turn_gain)]
-    turn_gain: Option<f32>,
 }
 
 /// `--flash-log` state: the current level, when it next flips, and the CSV.
@@ -156,8 +142,6 @@ struct App {
     /// Physical size of the whole panel (mm) from CLI / config / default.
     panel_mm: (f32, f32),
     eye_src: input::EyeSource,
-    /// Distance damping applied to every eye source before rendering (`--z-gain`, `[window]`).
-    z_map: eyemath::ZGain,
     last_frame: Option<Instant>,
     frame_ema: Ema,
     cpu_ema: Ema,
@@ -194,34 +178,24 @@ impl App {
         self.console.post(now, topic, msg);
     }
 
-    fn step_z_gain(&mut self, steps: f32) {
-        self.z_map.step(steps);
-        self.report_z_gain();
-    }
-
+    /// The gain keys: glassd holds the setting and applies it for every client.
     fn step_turn_gain(&mut self, steps: f32) {
-        self.eye_src.turn.step(steps);
-        let g = self.eye_src.turn.gain;
-        let what = match g {
-            1.0 => "  (true window)",
-            0.0 => "  (turns ignored)",
-            _ => "",
+        let msg = match self.eye_src.step_turn_gain(steps) {
+            Ok(1.0) => "turn gain 1.0  (true window)".to_string(),
+            Ok(0.0) => "turn gain 0.0  (turns ignored)".to_string(),
+            Ok(g) => format!("turn gain {g:.1}"),
+            Err(e) => format!("turn gain unchanged: {e}"),
         };
-        self.say("turn", format!("turn gain {g:.1}{what}"));
-        tracing::info!("turn gain (keep it: [window] turn_gain = {g:.1})");
+        self.say("turn", msg);
     }
 
-    fn report_z_gain(&mut self) {
-        let (g, r) = (self.z_map.gain, self.z_map.z_ref * 1e3);
-        let what = if g == 1.0 { "  (true window)" } else { "" };
-        self.say("z", format!("z gain {g:.1}  ref {r:.0} mm{what}"));
-        tracing::info!(
-            gain = self.z_map.gain,
-            z_ref_mm = self.z_map.z_ref * 1e3,
-            "z gain (keep it: [window] z_gain = {:.1}, z_ref_mm = {:.0})",
-            self.z_map.gain,
-            self.z_map.z_ref * 1e3
-        );
+    fn step_z_gain(&mut self, steps: f32) {
+        let msg = match self.eye_src.step_z_gain(steps) {
+            Ok(1.0) => "z gain 1.0  (true window)".to_string(),
+            Ok(g) => format!("z gain {g:.1}"),
+            Err(e) => format!("z gain unchanged: {e}"),
+        };
+        self.say("z", msg);
     }
 
     fn set_layout(&mut self, key: ViewKey) {
@@ -315,7 +289,7 @@ impl App {
             },
             None => self.eye_src.sample(size, present_delay_ns),
         };
-        let eye = self.z_map.apply(sample.eye);
+        let eye = sample.eye;
         if self.args.eye.is_none() && self.last_source != Some(sample.source) {
             tracing::info!(source = sample.source.label(), %eye, "eye source");
             self.last_source = Some(sample.source);
@@ -527,21 +501,20 @@ impl App {
                 eye_r = %d.eye_r,
                 "dummy pose"
             );
-            let zg = if self.z_map.gain == 1.0 {
-                String::new()
-            } else {
-                format!(
-                    " | z gain {:.1} @ {:.0} mm",
-                    self.z_map.gain,
-                    self.z_map.z_ref * 1e3
-                )
-            };
-            let tg = match self.eye_src.turn.gain {
-                1.0 => String::new(),
-                g => format!(" | turn gain {g:.1}"),
+            // glassd's corrections, as it reports them.
+            let gains = match self.eye_src.settings() {
+                Ok(s) => {
+                    let z = if s.z_gain == 1.0 {
+                        String::new()
+                    } else {
+                        format!(" | z gain {:.1} @ {:.0} mm", s.z_gain, s.z_ref * 1e3)
+                    };
+                    format!("{z} | turn gain {:.1}", s.turn_gain)
+                }
+                Err(_) => String::new(),
             };
             gpu.window.set_title(&format!(
-                "glass-window | {fps:.0} fps | {cpu_ms:.1} ms | pose {pose} | {source} | {}{zg}{tg}",
+                "glass-window | {fps:.0} fps | {cpu_ms:.1} ms | pose {pose} | {source} | {}{gains}",
                 self.layout.label()
             ));
         }
@@ -620,9 +593,7 @@ impl ApplicationHandler for App {
                 }
                 Key::Character(c) if c.eq_ignore_ascii_case("r") => {
                     self.eye_src.recenter();
-                    self.z_map.z_ref = self.eye_src.last_raw().z;
                     self.say("recenter", "recentered: you are straight ahead");
-                    self.report_z_gain();
                 }
                 Key::Character(c) if c.eq_ignore_ascii_case("c") => {
                     self.show_cone = !self.show_cone;
@@ -742,21 +713,6 @@ fn parse_msaa(s: &str) -> Result<u32, String> {
     }
 }
 
-fn parse_z_gain(s: &str) -> Result<f32, String> {
-    let g: f32 = s.parse().map_err(|e| format!("{s:?}: {e}"))?;
-    eyemath::check_z_gain(g)
-}
-
-fn parse_turn_gain(s: &str) -> Result<f32, String> {
-    let g: f32 = s.parse().map_err(|e| format!("{s:?}: {e}"))?;
-    eyemath::check_turn_gain(g)
-}
-
-fn parse_z_ref_mm(s: &str) -> Result<f32, String> {
-    let mm: f32 = s.parse().map_err(|e| format!("{s:?}: {e}"))?;
-    eyemath::check_z_ref(mm * 1e-3).map(|_| mm)
-}
-
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -795,18 +751,6 @@ fn main() -> Result<()> {
         from = ?camera_from,
         "webcam geometry (world view)"
     );
-    let (tuning, tuning_from) =
-        config::resolve_view_tuning(args.config.as_deref()).map_err(anyhow::Error::msg)?;
-    let (mut z_map, mut turn) = (tuning.z, tuning.turn);
-    if let Some(g) = args.turn_gain {
-        turn.gain = g;
-    }
-    tracing::info!(
-        gain = turn.gain,
-        pivot_to_eyes_mm = %(turn.pivot_to_eyes * 1e3),
-        from = ?tuning_from,
-        "turn gain (1 = true window)"
-    );
     let eye_src = input::EyeSource::new(
         if args.mouse {
             input::Mode::Mouse
@@ -814,19 +758,6 @@ fn main() -> Result<()> {
             input::Mode::Auto
         },
         !args.no_predict,
-        turn,
-    );
-    if let Some(g) = args.z_gain {
-        z_map.gain = g;
-    }
-    if let Some(mm) = args.z_ref_mm {
-        z_map.z_ref = mm * 1e-3;
-    }
-    tracing::info!(
-        gain = z_map.gain,
-        z_ref_mm = z_map.z_ref * 1e3,
-        from = ?tuning_from,
-        "z gain (1 = true window)"
     );
     let start_layout = args.view;
     let show_cone = args.webcam_cone;
@@ -867,7 +798,6 @@ fn main() -> Result<()> {
         }),
         panel_mm,
         eye_src,
-        z_map,
         last_frame: None,
         frame_ema: Ema::new(0.1),
         cpu_ema: Ema::new(0.1),

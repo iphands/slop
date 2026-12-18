@@ -33,9 +33,9 @@ const DESC_RGB: [f32; 3] = [0.82, 0.84, 0.88];
 /// lists the keys it matches in `HANDLED_KEYS` and a test keeps the two in step.
 pub const KEYS: &[(&str, &str)] = &[
     ("M", "eye source: tracker <-> mouse"),
-    ("R", "recenter (and set the z gain ref)"),
-    ("[ ]", "z gain -/+ 0.1 (1 = true window)"),
-    (", .", "turn gain -/+ 0.1 (0 = ignore head turns)"),
+    ("R", "recenter (and set glassd's z gain ref)"),
+    ("[ ]", "glassd z gain -/+ 0.1 (1 = true window)"),
+    (", .", "glassd turn gain -/+ 0.1 (0 = ignore turns)"),
     ("1 2", "real view / world view"),
     ("P", "picture-in-picture on/off"),
     ("Tab", "swap PiP main and inset"),
