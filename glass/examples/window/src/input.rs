@@ -52,6 +52,17 @@ pub struct EyeSource {
     last_pose: Option<DummyPose>,
 }
 
+/// Timings carried by (or measured on) the newest packet, on the frame it was read (for the HUD).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PacketTiming {
+    /// `t_publish − t_capture`: glassd's whole pipeline, driver delay included.
+    pub cap_to_pub_ns: u64,
+    /// Read time − `t_publish`: how long the packet waited in the socket.
+    pub pub_to_read_ns: u64,
+    /// glassd's camera rate (`cam_fps_milli` / 1000).
+    pub cam_fps: f32,
+}
+
 /// One frame's answer.
 #[derive(Clone, Copy, Debug)]
 pub struct EyeSample {
@@ -62,6 +73,10 @@ pub struct EyeSample {
     /// Where the tracker believes the user is (world view): raw packet pose, frozen on
     /// no-face/stale, or a dummy facing the screen at the render eye.
     pub pose: DummyPose,
+    /// Time spent draining + decoding the socket this frame (`None` = not connected).
+    pub read_ns: Option<u64>,
+    /// Set on the frames where a new packet arrived.
+    pub packet: Option<PacketTiming>,
 }
 
 impl EyeSource {
@@ -116,18 +131,31 @@ impl EyeSource {
         let now = now_monotonic_ns();
         let mut out = None;
         let mut pose_in = None;
+        let (mut read_ns, mut packet) = (None, None);
         if self.mode == Mode::Auto {
             if self.sub.is_none() && self.last_try.is_none_or(|t| t.elapsed() >= RECONNECT_EVERY) {
                 self.try_connect();
             }
             if let Some(sub) = self.sub.as_mut() {
-                match sub.latest() {
-                    Ok(Some(p)) => self.last_packet = Some(p),
+                let t0 = now_monotonic_ns();
+                let got = sub.latest();
+                let t1 = now_monotonic_ns();
+                read_ns = Some(t1.saturating_sub(t0));
+                match got {
+                    Ok(Some(p)) => {
+                        packet = Some(PacketTiming {
+                            cap_to_pub_ns: p.t_publish_ns.saturating_sub(p.t_capture_ns),
+                            pub_to_read_ns: t1.saturating_sub(p.t_publish_ns),
+                            cam_fps: p.cam_fps_milli as f32 / 1000.0,
+                        });
+                        self.last_packet = Some(p);
+                    }
                     Ok(None) => {}
                     Err(e) => {
                         tracing::warn!("glassd went away: {e}");
                         self.sub = None;
                         self.last_packet = None;
+                        read_ns = None;
                     }
                 }
             }
@@ -181,6 +209,8 @@ impl EyeSource {
             source,
             pose_age_ns,
             pose,
+            read_ns,
+            packet,
         }
     }
 }

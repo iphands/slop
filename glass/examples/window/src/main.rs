@@ -89,6 +89,9 @@ struct Args {
     /// Start with the key help open in the on-screen console (H toggles it).
     #[arg(long)]
     show_keys: bool,
+    /// Start with the upper-left stats line hidden (S toggles it).
+    #[arg(long)]
+    no_stats: bool,
     /// Damp the eye's distance: z' = z_ref + G·(z − z_ref). 1 = true window (default), 0.3–0.5
     /// calms the zoom when leaning in/out, 0 pins it. Overrides `[window] z_gain`; keys [ / ]
     /// step it by 0.1 at run time.
@@ -132,10 +135,16 @@ struct App {
     console: glass_window::console::Console,
     console_quads: Vec<glass_window::console::GlyphInst>,
     overlay: Option<overlay::Overlay>,
+    /// Upper-left stats line (Plan 10 T4): samples since the last refresh, the current text.
+    hud: glass_window::hud::Window,
+    hud_text: String,
+    hud_at: Instant,
+    show_hud: bool,
     /// CPU frame time (acquire → present returned) and present-to-present interval, ms.
     cpu_ms: Samples,
     present_ms: Samples,
     last_present: Option<Instant>,
+    present_ms_last: Option<f32>,
     started: Instant,
     error: Option<anyhow::Error>,
     captured: bool,
@@ -239,6 +248,7 @@ impl App {
             self.frame_ema.update((t_start - prev).as_secs_f64());
         }
         let Some(frame) = gpu.acquire() else { return };
+        let t_acquired = Instant::now();
         let t = self.started.elapsed().as_secs_f32();
         self.scene.animate(t);
         // Expected time until this frame is on screen: about one frame interval (Mailbox/Fifo).
@@ -250,6 +260,8 @@ impl App {
                 source: input::Source::Mouse,
                 pose_age_ns: None,
                 pose: glass_window::world::DummyPose::facing_screen(Vec3::from_slice(e)),
+                read_ns: None,
+                packet: None,
             },
             None => self.eye_src.sample(size, present_delay_ns),
         };
@@ -332,12 +344,25 @@ impl App {
                 );
             }
         }
-        // The console goes on last, over every layout, and before the --capture readback.
+        // The console and the stats line go on last, over every layout, and before the --capture
+        // readback. One draw for both; skipped when neither has anything to show.
         let now_s = self.started.elapsed().as_secs_f64();
-        if let Some(ov) = self.overlay.as_mut()
-            && !self.console.is_idle(now_s)
-        {
+        if self.console.is_idle(now_s) {
+            self.console_quads.clear();
+        } else {
             self.console.layout(now_s, win, &mut self.console_quads);
+        }
+        if self.show_hud {
+            // Stay left of a PiP inset (top-right): its border's left edge bounds the line.
+            let avail_w = match self.layout.inset() {
+                Some(_) => inset_rect(win).1.x,
+                None => win.0,
+            };
+            glass_window::hud::layout(&self.hud_text, win, avail_w, &mut self.console_quads);
+        }
+        if let Some(ov) = self.overlay.as_mut()
+            && !self.console_quads.is_empty()
+        {
             ov.draw(
                 &gpu.device,
                 &gpu.queue,
@@ -374,10 +399,37 @@ impl App {
         let now = Instant::now();
         let cpu = (now - t_start).as_secs_f64() * 1e3;
         self.cpu_ms.push(cpu as f32);
-        if let Some(prev) = self.last_present.replace(now) {
-            self.present_ms.push((now - prev).as_secs_f32() * 1e3);
-        }
+        self.present_ms_last = self.last_present.replace(now).map(|prev| {
+            let ms = (now - prev).as_secs_f32() * 1e3;
+            self.present_ms.push(ms);
+            ms
+        });
         let cpu_ms = self.cpu_ema.update(cpu);
+        let ms = |ns: u64| ns as f32 / 1e6;
+        self.hud.push(&glass_window::hud::FrameSample {
+            frame_ms: self.present_ms_last,
+            acquire_ms: (t_acquired - t_start).as_secs_f32() * 1e3,
+            draw_ms: (now - t_acquired).as_secs_f32() * 1e3,
+            read_us: sample.read_ns.map(|ns| ns as f32 / 1e3),
+            packet: sample
+                .packet
+                .map(|p| (ms(p.cap_to_pub_ns), ms(p.pub_to_read_ns), p.cam_fps)),
+            age_ms: sample.pose_age_ns.map(ms),
+        });
+        let hud_elapsed = self.hud_at.elapsed().as_secs_f64();
+        if hud_elapsed >= glass_window::hud::REFRESH_S {
+            self.hud_at = Instant::now();
+            let source = if self.args.eye.is_some() {
+                "fixed"
+            } else {
+                sample.source.label()
+            };
+            self.hud.finish(
+                hud_elapsed,
+                &[source, self.layout.label()],
+                &mut self.hud_text,
+            );
+        }
         if self.title_at.elapsed() >= Duration::from_millis(250) {
             self.title_at = Instant::now();
             let fps = self.frame_ema.get().map_or(0.0, |dt| 1.0 / dt);
@@ -499,6 +551,11 @@ impl ApplicationHandler for App {
                 }
                 Key::Character(c) if c.eq_ignore_ascii_case("h") => {
                     self.console.toggle_help();
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("s") => {
+                    self.show_hud = !self.show_hud;
+                    let on = if self.show_hud { "on" } else { "off" };
+                    self.say("stats", format!("stats line: {on}"));
                 }
                 Key::Character("[") => self.step_z_gain(-1.0),
                 Key::Character("]") => self.step_z_gain(1.0),
@@ -677,6 +734,7 @@ fn main() -> Result<()> {
     let mut console = glass_window::console::Console::new();
     console.push(0.0, "H: keys");
     console.set_help(args.show_keys);
+    let show_hud = !args.no_stats;
     tracing::info!(view = start_layout.label(), "view");
     let mut app = App {
         args,
@@ -703,10 +761,15 @@ fn main() -> Result<()> {
         show_cone,
         console,
         console_quads: Vec::new(),
+        hud: glass_window::hud::Window::default(),
+        hud_text: String::new(),
+        hud_at: Instant::now(),
+        show_hud,
         overlay: None,
         cpu_ms: Samples::with_capacity(1 << 16),
         present_ms: Samples::with_capacity(1 << 16),
         last_present: None,
+        present_ms_last: None,
         started: Instant::now(),
         error: None,
         captured: false,
@@ -754,7 +817,9 @@ fn main() -> Result<()> {
 /// The keys `window_event` matches, as named in [`glass_window::console::KEYS`]. Keep it beside
 /// the match: adding a key there without a help line fails the test below.
 #[cfg(test)]
-const HANDLED_KEYS: &[&str] = &["M", "R", "C", "H", "[ ]", "1 2", "P", "Tab", "F", "Esc"];
+const HANDLED_KEYS: &[&str] = &[
+    "M", "R", "C", "H", "S", "[ ]", "1 2", "P", "Tab", "F", "Esc",
+];
 
 #[cfg(test)]
 mod tests {

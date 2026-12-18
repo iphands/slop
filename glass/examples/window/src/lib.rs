@@ -4,6 +4,7 @@
 pub mod config;
 pub mod console;
 pub mod eye;
+pub mod hud;
 pub mod mesh;
 pub mod offaxis;
 pub mod platform;

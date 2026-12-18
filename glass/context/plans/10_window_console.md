@@ -178,5 +178,5 @@ plausible vs `glass-cat --stats`; PiP inset (top-right) not covered; project gat
 - [ ] T2: a `--show-keys` capture shows the key list lower-left on a dark panel; a capture with no
       recent keys shows no console; the rest of each layout is unchanged.
 - [ ] T3: every handled key is in `KEYS` (test); README lists `H` and the console.
-- [ ] T4: a capture with glassd running shows one stats line top-left with window fps, frame/acq/draw ms, cam fps, cap>pub, pub>rd, rd and age; without glassd only the window part + `mouse`.
+- [x] T4: a capture with glassd running shows one stats line top-left with window fps, frame/acq/draw ms, cam fps, cap>pub, pub>rd, rd and age; without glassd only the window part + `mouse`. — `captures/window_2026-12-17_hud2_*.ppm` (glassd) and `..._hud_mouse.ppm` (none), looked at. `S` toggle not yet pressed live.
 - [ ] Findings harvested (Rule D); plan + tracker moved to `completed/` and SERIES updated (Rule C).

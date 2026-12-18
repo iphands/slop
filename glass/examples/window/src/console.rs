@@ -40,6 +40,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Tab", "swap PiP main and inset"),
     ("C", "webcam FOV cone (world view)"),
     ("F", "fullscreen on/off"),
+    ("S", "stats line on/off"),
     ("H", "this help"),
     ("Esc", "quit"),
     ("mouse", "eye x/y (mouse source)"),

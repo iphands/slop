@@ -21,7 +21,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
 - **Plan 09** — Clock floor vs power: in progress, 1/4 tasks done; T1 done (`tools/smc_power.py`; glassd at 30 fps adds ~5.8 W system power over idle); next T2 (the matrix — tell the user first, laptop idle). Then Plan 06.
-- **Plan 10** — On-screen console in glass-window: in progress, 2/4 tasks done; T3 code landed, waiting on the user's live key check; next T4 (stats HUD line, upper-left).
+- **Plan 10** — On-screen console in glass-window: in progress, 2/4 tasks done; T3 + T4 (stats line upper-left) code landed and captured; both wait on the user's live key check (keys incl. `S`).
 
 ## Plans <!-- hp:plans -->
 

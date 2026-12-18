@@ -167,6 +167,9 @@ no `glassd`), that step is `N/A — <reason>` in the tracker, never silently ski
    tracked head, no cyan cone by default; PiP: bordered inset top-right, 25 % wide; `H: keys` on a
    dark panel lower-left). Once more with `--view world --webcam-cone`: cyan webcam cone from the
    top bezel. Once with `--view real --show-keys`: the key list lower-left, crisp, not mirrored.
+   Every layout also shows the stats line top-left (`…fps … | cam …fps cap>pub … | glass real`
+   with glassd running; take the captures with `--capture-at 2 --exit-after 2.5` so it has data),
+   left of the PiP inset, never over it.
 
 **Build actually loaded:** `glassd` logs its version + git SHA at start-up; it must equal
 `git rev-parse --short HEAD` (with `-dirty` if uncommitted) before steps 5–6 count.

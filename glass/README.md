@@ -473,6 +473,7 @@ forces X11. The start-up log always names the backend.
 | `[` / `]` | `z_gain` −/+ 0.1 (0–2); the log prints the `[window]` line to keep |
 | `F` | toggle borderless fullscreen |
 | `H` | key help in the on-screen console (`--show-keys` starts with it open) |
+| `S` | stats line on/off (`--no-stats` starts with it hidden) |
 | `1` / `2` | real (window) view / world view fullscreen. World view = a fixed third-person look at a dummy user (head at the tracked pose; neck/torso untracked, grey) and a dummy laptop showing the live real view, with the projection frustum (yellow); the webcam's FOV cone (cyan) only with `C` / `--webcam-cone` |
 | `P` | picture-in-picture on (real main, world inset top-right) / off |
 | `Tab` | swap main ↔ inset while PiP is on |
@@ -489,6 +490,24 @@ its line in place instead of adding new ones. Lines fade after 4 s (+1 s fade); 
 list open until pressed again. It draws over every layout (and into `--capture`), as one instanced
 pass with the 8x8 `font8x8` bitmap font at an integer scale (3x on a 1600-px panel); with nothing
 to show the pass is skipped. At start-up it shows `H: keys` for a few seconds.
+
+**Stats line** (Plan 10 T4): one always-on line in the upper-left corner, refreshed every 250 ms
+with means over that window, e.g.
+`60fps 16.7/16.8ms acq 0.0 draw 0.21 | cam 24.0fps cap>pub 46.4 pub>rd 5.0 rd 1us age 63.8ms | glass real`:
+
+| Field | Meaning |
+|---|---|
+| `60fps 16.7/16.8ms` | glass-window frame rate; present-to-present interval mean/max |
+| `acq` / `draw` | ms waiting for the surface image (vsync back-pressure) / acquire → present returned |
+| `cam` | glassd's camera rate (from the packet) |
+| `cap>pub` | glassd's whole pipeline per packet: capture timestamp → publish (driver delay included) |
+| `pub>rd` | how long a packet waited in the socket before glass-window read it (~half a frame) |
+| `rd` | µs glass-window spent draining + decoding the socket per frame |
+| `age` | render time − capture time of the pose drawn (end to end, before display) |
+
+Without glassd only the window part and the eye source show; connected but silent shows
+`glassd: no packets`. It stays left of a PiP inset and drops to a smaller integer scale to fit. glassd's per-stage
+times (convert, warp, landmarks) are not in the packet, so they are only in glassd's log.
 
 **`z_gain`** (`--z-gain G`, `--z-ref-mm MM`, or `[window] z_gain` / `z_ref_mm` in glass.toml):
 the rendered eye distance is `z_ref + G·(z − z_ref)`, applied to every eye source. G = 1
