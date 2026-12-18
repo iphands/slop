@@ -8,7 +8,7 @@ Plan status: `pending` | `in-progress` | `blocked` | `done` | `abandoned`.
 Plans further out are intentionally light: an untouched pending plan is a **hypothesis, not a
 contract** — re-read and revise it before starting (RULES.md Rule C).
 
-**Next free plan number: `12`.** <!-- hp:next-free -->
+**Next free plan number: `13`.** <!-- hp:next-free -->
 
 > **North star (user directive, 2026-12-16):** With an ordinary webcam, a person moving their head in front of the screen sees a 3D scene through it as if through a window — tracked in 6DoF (head + eyes), streamed over a local Unix socket with capture→publish p99 < 8 ms (M2) / < 5 ms (x86 + NVIDIA), consumed by an example wgpu scene first and other 3D programs (an N64 emulator, injected renderers) later. See `GOALS.md`. <!-- hp:north-star -->
 >
@@ -40,6 +40,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 09 | Clock floor vs power: is `uclamp.min` 1024 still worth it after the PRelu rewrite? | 05, 08 | in-progress | Latency + SMC power for `--uclamp-min` 0/512/768/1024 on replay; keep or lower glassd's default (user decides). |
 | 10 | On-screen console in glass-window: key feedback + key help | 03, 07 | in-progress | 8x8 bitmap-font overlay lower-left: each key echoes its new state; H lists the keys; T4 adds an always-on stats line upper-left. User request 2026-12-17. |
 | 11 | Track from YUYV webcams (cosmo + Logitech C615) | 02, 04 | done | Done 2026-12-17: YUYV → NV12 (0.11 ms) in glassd; tracking default ≥ 640x480; C615 tracks, 29.9 fps with `--exposure locked`; capture→DQBUF ~32 ms (follow-up). |
+| 12 | Glass-to-glass latency on cosmo: measure it, then cut it | 10, 11 | pending | Screen-flash → camera test (window flash, probe luma log, g2g.py); matrix: mode, exposure, TV game mode. User request 2026-12-17. |
 
 ## Dependency Chain
 ```text
@@ -55,6 +56,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 05 + 08 ── 09_clock_floor_power   (pending)
 03 + 07 ── 10_window_console
 02 + 04 ── 11_yuyv_tracking
+10 + 11 ── 12_glass_to_glass_latency
 ```
 
 ## Milestones
