@@ -22,6 +22,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
 
 - **Plan 09** — Clock floor vs power: in progress, 1/4 tasks done; T1 done (`tools/smc_power.py`; glassd at 30 fps adds ~5.8 W system power over idle); next T2 (the matrix — tell the user first, laptop idle). Then Plan 06.
 - **Plan 10** — On-screen console in glass-window: in progress, 2/3 tasks done; T3 code landed, waiting on the user's live key check.
+- **Plan 11** — Track from YUYV webcams: in progress, 1/2 tasks done; next T2 (glassd converts YUYV, tracks at 640x480; live check on cosmo).
 
 ## Plans <!-- hp:plans -->
 
@@ -39,7 +40,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 08 | Recorded-frame replay source: tracking tests without a human at the camera | 02, 04 | done | Done 2026-12-17: `glass-probe --record` clips (still 90 s, moves 60 s), `glassd --replay --replay-fps N`; replay p50 within 0.15 ms of live; gate step 6 human-free. |
 | 09 | Clock floor vs power: is `uclamp.min` 1024 still worth it after the PRelu rewrite? | 05, 08 | in-progress | Latency + SMC power for `--uclamp-min` 0/512/768/1024 on replay; keep or lower glassd's default (user decides). |
 | 10 | On-screen console in glass-window: key feedback + key help | 03, 07 | in-progress | 8x8 bitmap-font overlay lower-left: each key echoes its new state; H lists the keys. User request 2026-12-17. |
-| 11 | Track from YUYV webcams (cosmo + Logitech C615) | 02, 04 | pending | YUYV → NV12 convert in glassd's camera loop; tracking default mode ≥ 640x480. cosmo's C615 has no NV12. User request 2026-12-17. |
+| 11 | Track from YUYV webcams (cosmo + Logitech C615) | 02, 04 | in-progress | YUYV → NV12 convert in glassd's camera loop; tracking default mode ≥ 640x480. cosmo's C615 has no NV12. User request 2026-12-17. |
 
 ## Dependency Chain
 ```text

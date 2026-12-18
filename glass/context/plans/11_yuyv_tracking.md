@@ -1,6 +1,6 @@
 # Plan 11 — Track from YUYV webcams (cosmo + Logitech C615)
 
-> **Status**: pending
+> **Status**: in-progress
 > **Created**: 2026-12-17
 > **Depends on**: Plan 02, Plan 04
 > **Goal**: `glassd` with no flags tracks a face on a YUYV-only UVC webcam (cosmo's Logitech C615) by converting each frame to NV12 into a pre-allocated buffer.
@@ -132,7 +132,7 @@ the converted frame through `examples/track`).
 
 ## Verification Checklist
 
-- [ ] T1: `convert` tests pass; 640x480 conversion < 500 µs (3 runs, mean + spread in Evidence).
+- [x] T1: `convert` tests pass; 640x480 conversion < 500 µs (3 runs, mean + spread in Evidence). — 4 passed; p50 mean 113.4 µs (112.4–115.1).
 - [ ] T2: `glassd` with no flags on cosmo selects YUYV 640x480 and publishes `check: ok` at ~30 Hz.
 - [ ] T2: with the user at the camera, glassd's log shows `faces` > 0.
 - [ ] Findings harvested (Rule D): SERIES constraints, any pitfall.

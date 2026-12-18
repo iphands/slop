@@ -2,6 +2,7 @@
 //!
 //! * [`list_devices`] / [`auto_device`]: find capture nodes (`VIDEO_CAPTURE` + `STREAMING`).
 //! * [`mode`]: enumerate what a device offers and pick the fastest small raw mode (GOALS G1).
+//! * [`convert`]: YUYV → NV12 for cameras without NV12 (Plan 11).
 //! * [`rec`]: the `.glassrec` recorded-clip format (`glass-probe --record`, `glassd --replay`).
 //!
 //! Device, format and control handling use the `v4l` crate. Streaming uses our own MMAP ring
@@ -9,6 +10,7 @@
 //! (Plan 02, *Why our own MMAP ring*).
 
 pub mod controls;
+pub mod convert;
 pub mod frame;
 pub mod mode;
 pub mod rec;
