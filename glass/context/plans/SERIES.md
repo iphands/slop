@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 05** — Inference performance on the M2 (meet G2): in progress, 4/12 tasks done; T4 found the p99 breaker (2.2× slow mode when the main thread shares a P-core with a landmark worker); next T11 (`lm_timing --clip`), then T12 (pin those threads to distinct P-cores); ask the user before every measurement, `balanced` first.
+- **Plan 05** — Inference performance on the M2 (meet G2): in progress, 5/12 tasks done; T4 found the p99 breaker (2.2× slow mode when the main thread shares a P-core with a landmark worker); T11 done (clip ≈ single frame; slow mode reproduces in `lm_timing` at 30 fps pacing); next T12 (pin those threads to distinct P-cores); ask the user before every measurement, `balanced` first.
 
 ## Plans <!-- hp:plans -->
 
