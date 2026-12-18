@@ -3,7 +3,7 @@
 
 ## Overview
 
-- Status: 33% complete (1/3 tasks)
+- Status: 67% complete (2/3 tasks)
 - Start date: 2026-12-17
 - Plan: `context/plans/10_window_console.md`
 - Evidence: `--capture` PPMs in `captures/` (gitignored), looked at; unit tests.
@@ -22,7 +22,7 @@
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
 | 1 | T1: Console model, key table, `font8x8` dep | `examples/window/src/console.rs` | done | 6 unit tests (fade, ring, lower-right anchoring at 3 sizes, help rows, scale/fallback/cut); `font8x8 = "0.3"`; high_level.md row. |
-| 2 | T2: Overlay pass | `examples/window/src/overlay.rs` | pending | |
+| 2 | T2: Overlay pass | `examples/window/src/overlay.rs` | done | One instanced draw after every layout, before readback; skipped when idle. Font in the uniform, not a texture (see Deviations). `H: keys` hint + `--show-keys`. Captures looked at. |
 | 3 | T3: Key messages, `H`, docs | `examples/window/src/main.rs` | pending | |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
@@ -33,8 +33,16 @@ the last three always carry a reason in the row's Notes cell.
 | Date | What ran (command / build / input) | Result | Runs | Spread / notes |
 |------|------------------------------------|--------|------|----------------|
 | 2026-12-17 | `cargo test -q -p glass-window console` | 6 passed, 0 failed | 1 | pure model, deterministic |
+| 2026-12-17 | `cargo test -q -p glass-window overlay` (font packing round-trip vs `BASIC_LEGACY`, struct sizes 784 / 48 B) | 1 passed | 1 | |
+| 2026-12-17 | `glass-window --windowed --view real --show-keys --exit-after 1.5 --capture captures/window_2026-12-17_console_keys.ppm` (1200x900, scale 2, mouse source: no glassd running) | LOOKED: help panel lower-right, 16 px glyphs crisp and not mirrored (bit 0 = leftmost confirmed), key column yellow, heading cyan, `H: keys` at the bottom; scene unchanged | 1 | log: 0 validation errors |
+| 2026-12-17 | same, `--view pip` (`..._console_hint.ppm`) | LOOKED: only `H: keys` on a small dark panel lower-right; PiP inset top-right unchanged | 1 | |
+| 2026-12-17 | same, `--view real --capture-at 6 --exit-after 6.5` (`..._console_faded.ppm`) | LOOKED: no console (hint faded after 4 + 1 s; pass skipped) | 1 | |
 
 ## Notes / Deviations
+
+- **T2: font in the uniform buffer, not an R8 atlas texture** (the plan said atlas). 96 glyphs x 8 B =
+  768 B fit a uniform (`array<vec4<u32>, 48>`); the fragment shader tests one bit per pixel. No
+  texture upload, no sampler, same pixel-exact result. Packing checked by a unit test.
 
 ## Follow-ups
 

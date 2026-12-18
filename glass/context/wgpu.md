@@ -22,6 +22,8 @@ winit 0.30.13, glam 0.34.3. Tags per `CLAUDE.md` here.
   (push constants are now "immediates").
 - Pipelines and render passes take **`multiview_mask: Option<NonZeroU32>`**; pipelines `cache: None`.
 - `DepthStencilState.depth_write_enabled` / `depth_compare` are `Option`s.
+- `VertexState.buffers` is **`&[Option<VertexBufferLayout>]`**: wrap each layout in `Some(..)`
+  (compile error E0308 otherwise; hit in Plan 10 `overlay.rs`, 2026-12-17). [REPO]
 - `Buffer::get_mapped_range(..)` returns **`Result<BufferView, _>`**; `device.poll(PollType::wait_indefinitely())`.
 - No `TextureFormat::is_srgb()`: test `f.remove_srgb_suffix() != f`.
 - `RenderPassColorAttachment` needs `depth_slice: None` for 2D targets.

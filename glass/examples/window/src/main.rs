@@ -24,6 +24,7 @@ mod capture;
 mod compose;
 mod gpu;
 mod input;
+mod overlay;
 mod render;
 mod render_world;
 
@@ -85,6 +86,9 @@ struct Args {
     /// World view: draw the webcam's cyan FOV cone (off by default; key C toggles it).
     #[arg(long)]
     webcam_cone: bool,
+    /// Start with the key help open in the on-screen console (H toggles it).
+    #[arg(long)]
+    show_keys: bool,
     /// Damp the eye's distance: z' = z_ref + G·(z − z_ref). 1 = true window (default), 0.3–0.5
     /// calms the zoom when leaning in/out, 0 pins it. Overrides `[window] z_gain`; keys [ / ]
     /// step it by 0.1 at run time.
@@ -124,6 +128,10 @@ struct App {
     layout: Layout,
     /// World view draws the webcam FOV cone (`--webcam-cone`, key C).
     show_cone: bool,
+    /// Lower-right on-screen console (Plan 10): key feedback + key help.
+    console: glass_window::console::Console,
+    console_quads: Vec<glass_window::console::GlyphInst>,
+    overlay: Option<overlay::Overlay>,
     /// CPU frame time (acquire → present returned) and present-to-present interval, ms.
     cpu_ms: Samples,
     present_ms: Samples,
@@ -171,6 +179,7 @@ impl App {
                 comp.bind_group_layout(),
             ));
             self.compositor = Some(comp);
+            self.overlay = Some(overlay::Overlay::new(&g.device, g.config.format));
         }
         let px = (g.config.width, g.config.height);
         let monitor_px = g
@@ -312,6 +321,21 @@ impl App {
                     layout.inset().map(|_| (inset_t, content, border)),
                 );
             }
+        }
+        // The console goes on last, over every layout, and before the --capture readback.
+        let now_s = self.started.elapsed().as_secs_f64();
+        if let Some(ov) = self.overlay.as_mut()
+            && !self.console.is_idle(now_s)
+        {
+            self.console.layout(now_s, win, &mut self.console_quads);
+            ov.draw(
+                &gpu.device,
+                &gpu.queue,
+                &mut enc,
+                &view,
+                win,
+                &self.console_quads,
+            );
         }
         let want_capture = !self.captured
             && self.args.capture.is_some()
@@ -617,6 +641,9 @@ fn main() -> Result<()> {
     );
     let start_layout = args.view;
     let show_cone = args.webcam_cone;
+    let mut console = glass_window::console::Console::new();
+    console.push(0.0, "H: keys");
+    console.set_help(args.show_keys);
     tracing::info!(view = start_layout.label(), "view");
     let mut app = App {
         args,
@@ -641,6 +668,9 @@ fn main() -> Result<()> {
         last_source: None,
         layout: start_layout,
         show_cone,
+        console,
+        console_quads: Vec::new(),
+        overlay: None,
         cpu_ms: Samples::with_capacity(1 << 16),
         present_ms: Samples::with_capacity(1 << 16),
         last_present: None,
