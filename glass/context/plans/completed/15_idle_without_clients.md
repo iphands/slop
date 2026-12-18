@@ -1,6 +1,6 @@
 # Plan 15 — No clients: no tracking, then no camera
 
-> **Status**: in-progress
+> **Status**: done
 > **Created**: 2026-12-18
 > **Depends on**: Plan 02, Plan 04, Plan 08, Plan 14 (all done)
 > **Goal**: With no client connected, `glassd` tracks nothing, and after 30 s closes the camera and sleeps until a client connects.
@@ -300,7 +300,7 @@ cargo run -q --release -p glass-capture --example reopen   # → 10 cycles, no e
 - [x] T2: replay with no client → < 1 % CPU (was ~99 %); `signs: ok`
 - [x] T3: `/proc/<pid>/fd` shows no camera at start and after the grace period; a client gets `check: ok` each time
 - [x] T3: a second `glassd`'s probe leaves the camera closed; SIGTERM while asleep exits and unlinks the socket
-- [ ] T4: latency within noise of 5dd9957, 3 + 3 runs; the user saw the camera light go off and on
-- [ ] All: the project gate (Rule A) passes on the final commit
-- [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
-- [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
+- [x] T4: latency within noise of 5dd9957, 3 + 3 runs; the user's live check passed (their log shows the camera open and close; the light itself was not mentioned)
+- [x] All: the project gate (Rule A) passes on the final commit
+- [x] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
+- [x] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

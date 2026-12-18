@@ -22,7 +22,6 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
 
 - **Plan 09** — Clock floor vs power: in progress, 1/4 tasks done; T1 done (`tools/smc_power.py`; glassd at 30 fps adds ~5.8 W system power over idle); next T2 (the matrix — tell the user first, laptop idle). Then Plan 06.
 - **Plan 12** — Glass-to-glass latency on cosmo: in progress, 0/2 tasks done; T1 tools landed, first (windowed) run too faint; next a fullscreen / camera-at-TV run with the user.
-- **Plan 15** — No clients: no tracking, then no camera: in progress, 3/4 tasks done; tracking stops without clients, the camera closes after 30 s and reopens on connect; user's live check done; next T4 (latency runs with the user's go-ahead, then close).
 - **Plan 10** — On-screen console in glass-window: in progress, 2/4 tasks done; T3 + T4 (stats line upper-left) code landed and captured; both wait on the user's live key check (keys incl. `S`).
 
 ## Plans <!-- hp:plans -->
@@ -45,7 +44,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 12 | Glass-to-glass latency on cosmo: measure it, then cut it | 10, 11 | in-progress | Screen-flash → camera test (window flash, probe luma log, g2g.py); matrix: mode, exposure, TV game mode. User request 2026-12-17. |
 | 13 | Turn gain: stop head swivels reading as sideways moves | 03, 04, 08 | done | Done 2026-12-18: `turn_gain` in glass-window, default 0.4 (user, live): a 25–30° turn moves the eye ~19 mm, was ~50 (~2 at 0); real moves kept. Glances not damped. |
 | 14 | glassd corrects the data; clients choose corrected, or corrected + raw | 01, 04, 08, 13 | done | Done 2026-12-18: turn and z gain in glassd (both default 0.5, user, live), inherited by an un-rebuilt benilla-plus client; raw block on request; live settings; latency within noise. |
-| 15 | No clients: no tracking, then no camera | 02, 04, 08, 14 | in-progress | glassd tracks only for clients; closes the camera after 30 s without one, reopens on connect (~1.2 s). Today: 99 % of a core with none. User request 2026-12-18. |
+| 15 | No clients: no tracking, then no camera | 02, 04, 08, 14 | done | Done 2026-12-18: 0.1 % CPU without clients (was 99 %); camera closed after 30 s (`--idle-close-s`), ~1.2 s to reopen on connect; latency within noise; user-confirmed live. |
 
 ## Dependency Chain
 ```text
@@ -64,7 +63,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 10 + 11 ── 12_glass_to_glass_latency
 03 + 04 + 08 ── 13_turn_gain
 01 + 13 ── 14_corrected_and_raw
-02 + 04 + 08 + 14 ── 15_idle_without_clients   (in progress)
+02 + 04 + 08 + 14 ── 15_idle_without_clients
 ```
 
 ## Milestones
@@ -77,6 +76,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 - After **11**: on cosmo, `glassd` with no flags tracks from the C615 (YUYV 640x480); `glass-cat --check` ok.
 - After **13**: turning the head in front of `glass-window` slides the scene 40 % as much as a true window; `,` / `.` or `--turn-gain` change it.
 - After **14**: every client gets the corrected eye from glassd with no change of its own; `glass-cat --raw` shows the uncorrected one; `glass-cat --set` or the window's keys change the gains for all (defaults 0.5).
+- After **15**: `glassd` can be left running: with no client the camera is off and it uses no CPU; a client gets data ~1.2 s after connecting.
 - After **08**: `glassd --replay <clip> --replay-fps 30|60|120` tracks a recorded face with no one at the camera; `tools/replay_signs.py` checks every axis sign.
 
 ## Execution Order

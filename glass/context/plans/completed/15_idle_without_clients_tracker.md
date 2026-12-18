@@ -2,9 +2,9 @@
 
 ## Overview
 
-- Status: 75% complete (3/4 tasks)
+- Status: 100% complete (4/4 tasks)
 - Start date: 2026-12-18 (T2 first: it needs no camera)
-- Plan: `context/plans/15_idle_without_clients.md`
+- Plan: `context/plans/completed/15_idle_without_clients.md`
 - Evidence: this file; raw output in `captures/p15_*` (gitignored). Dev box M2 Air, `apple-isp` on `/dev/video1`.
 
 ## Resume Instructions
@@ -31,7 +31,7 @@
 | 1 | T1: Measure opening, closing and a busy camera | `crates/glass-capture/examples/reopen.rs` | done | 11 of 11 reopen; the 1.13 s is all `STREAMON`, so only a running stream is warm. T3 as planned. |
 | 2 | T2: No clients, no maths | `crates/glassd/src/{camera,replay}.rs`, `crates/glass-track/src/pipeline.rs`, `crates/glassd/src/server.rs` | done | `FrameLoop::wanted`, `Pipeline::reset`, `Server::wait_client` (came forward from T3: replay waits with it). The camera loop has the same gate; not yet run on a live camera (T3). |
 | 3 | T3: Close the camera after the grace period, wake on a client | `crates/glassd/src/{camera,server,main}.rs`, `crates/glass-track/src/config.rs` | done | Wait → open → stream → close in `camera::run`; `--idle-close-s` / `[camera] idle_close_s`, default 30; busy camera retried. A connection must last 20 ms to open the camera. |
-| 4 | T4: Latency unchanged, live check, close | `GOALS.md`, `context/` | in-progress | GOALS G7, `distilled.md`, gate step 6 done. User's live check done ("Live test works great!!"). **Left:** latency runs (ask first). |
+| 4 | T4: Latency unchanged, live check, close | `GOALS.md`, `context/` | done | GOALS G7, `distilled.md`, gate step 6; the user's live check ("Live test works great!!"); latency within noise. |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
 the last three always carry a reason in the row's Notes cell.
@@ -53,6 +53,8 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-18 | T3: same run: a second `glassd`; a client while `glass-probe` streamed; SIGTERM asleep | "already listening", camera stayed closed; one warning, then 30 packets ok once the probe ended; exit 0 in 47 and 215 ms, socket gone | 1 | openings in the whole log: 6 for the 6 expected. The probe's exit 1 is its known G1 check (29.3 vs 30 fps) |
 | 2026-12-18 | T3: `--idle-close-s 0`, then `glass-cat --set turn-gain=0.8` from asleep → `set.log` | confirmed, exit 0; still 0.80 after the camera closed and reopened; `--idle-close-s` −1 / NaN refused | 1 | |
 | 2026-12-18 | T4: the user's live check, their own `glassd` and client, log pasted in the session | "Live test works great!!" Tracking 22:34:55.070, client left 22:34:59.468, camera closed 22:35:29.484 (**30.0 s**); a setting sent live was applied (`z_ref_mm` 411) | 1 | which client was not said |
+| 2026-12-18 | T4: latency (gate step 6; the user's go-ahead). `glassd --replay <still clip> --replay-fps 29.29` + `glass-cat --stats --quiet --count 1000`, before (5dd9957) and after (fdd1bd7), order old/new/new/old/old/new → `captures/p15_latency_2026-12-18/` | capture→publish p50 3145 → 3168 µs, p99 4946 → 4537 µs: **within noise**. 29.29 Hz, 0 gaps in all six | 3 + 3 × 1000 packets | p50 spread 49 / 60 µs, p99 spread 1593 / 843 µs. `balanced`, 98.3 % idle before the first run; clock floor 1024 and pinning 4 + 5–7 in every run. The user's own `glassd` was running, asleep, camera closed |
+| 2026-12-18 | Close: project gate steps 1–4 on the final tree | exit 0, 0 failed | 1 | no code change since T3, whose step 5 and live runs stand |
 
 ## Notes / Deviations
 
