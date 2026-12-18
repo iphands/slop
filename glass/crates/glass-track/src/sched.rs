@@ -330,6 +330,13 @@ mod tests {
     #[test]
     fn sched_uclamp_round_trip() {
         std::thread::spawn(|| {
+            // Kernels built without CONFIG_UCLAMP_TASK (cosmo, 2026-12-17) answer EOPNOTSUPP.
+            if let Err(e) = set_uclamp_min(0)
+                && e.kind() == io::ErrorKind::Unsupported
+            {
+                eprintln!("skipped: kernel has no uclamp support ({e})");
+                return;
+            }
             for v in [256, 0] {
                 set_uclamp_min(v).expect("unprivileged sched_setattr(UTIL_CLAMP_MIN)");
                 let (req, _eff) = uclamp_min().unwrap();

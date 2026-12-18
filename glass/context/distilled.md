@@ -193,6 +193,9 @@ see "PRelu … rewriting it at load" below. The numbers here are the pre-Plan-05
   cluster stays up through most of the 25 ms gaps.
 - `libc` 0.2.191's `sched_attr` is the 48-byte VER0 layout, without `sched_util_min/max`. Use a
   56-byte VER1 `#[repr(C)]` struct (`crates/glass-track/src/sched.rs`). rustix 1.1 has no `sched_setattr`.
+- **Not every kernel has it:** cosmo's (x86_64, `7.3.9-gentoo`, built without `CONFIG_UCLAMP_TASK`)
+  answers `sched_setattr(UTIL_CLAMP_MIN)` with `EOPNOTSUPP` (os error 95) [LIVE 2026-12-17]. glassd's
+  clock floor then logs a warning and runs on; `sched_uclamp_round_trip` skips.
 
 ## Replay (`glassd --replay`) matches live at p50; both show an intermittent 12.4 ms landmark mode [LIVE 2026-12-17][REPO]
 
