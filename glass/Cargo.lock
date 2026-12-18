@@ -924,6 +924,7 @@ dependencies = [
  "libc",
  "nalgebra",
  "ort",
+ "prost",
  "serde",
  "toml",
  "tracing",

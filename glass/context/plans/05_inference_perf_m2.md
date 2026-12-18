@@ -558,7 +558,7 @@ Priority values: `P0` = blocking, `P1` = important, `P2` = nice-to-have.
 - [x] T5: per-op profile summary recorded; total within 10 % of `lm_timing`
 - [ ] T6: XNNPACK build reproducible from `tools/build_ort_xnnpack.sh`; p50 and parity recorded (or `blocked` with reason)
 - [x] T7: tract p50 and parity recorded; default build unaffected
-- [ ] T8: every candidate has a p50 + parity row, negatives included (or parts skipped with T5's evidence)
+- [x] T8: every candidate has a p50 + parity row, negatives included (or parts skipped with T5's evidence)
 - [ ] T9: winner adopted; replay 3 × 1000 + 10 000; G2 verdict in GOALS, citing Plan 08 T5 parity
 - [ ] T10: README/GOALS/ort.md/distilled/pitfalls updated and re-read
 - [ ] All: the project gate (Rule A) passes on the final commit
