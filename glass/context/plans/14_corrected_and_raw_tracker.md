@@ -23,7 +23,7 @@
 | 2 | T2: Correction in the tracker | `glass-track/src/{tuning,pipeline,filter,config}.rs`, `glassd` | done | New `tuning.rs`: `ViewTuning`, `Corrector`. `[viewpoint]` in glass.toml (old `[window]` keys warn), `glassd --turn-gain --z-gain --z-ref-mm`; `--fake` is corrected too. glass-window's own gain is set to 1 until T4 removes it, so nothing is corrected twice. |
 | 3 | T3: Modes and live control | `glassd/src/server.rs`, `glass-cat` | done | Mode per client; `Server::poll_controls` after each publish (≤ 4 messages per client, non-blocking, no allocation); messages of a client that hangs up still count. `glass-cat --raw`, `--set` (waits until glassd reports the value). |
 | 4 | T4: Slim down glass-window | `examples/window` | done | All correction maths, config and flags removed (−544 / +146 lines before the new tests). Keys step the value glassd reports; the console says why when it cannot. New tests play glassd on a socket pair. |
-| 5 | T5: Prove the contract, document, close | `README.md`, `context/` | in-progress | Contract proven on replay with an unmodified, un-rebuilt client; README and `distilled.md` done. **Left:** latency runs (gate step 6, a benchmark: the user's go-ahead) and the user's live check. `pose_log` was done in T2. |
+| 5 | T5: Prove the contract, document, close | `README.md`, `context/` | in-progress | Contract proven on replay with an unmodified, un-rebuilt client; README and `distilled.md` done. Latency within noise. **Left:** the user's live check. `pose_log` was done in T2. |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
 the last three always carry a reason in the row's Notes cell.
@@ -44,10 +44,11 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-18 | T5: then `glass-cat --set turn-gain=1` from another client | benilla's eye follows glassd again (max 0.00 mm over 69 shared packets) and is back at the uncorrected one: 2.2 mm off on the first packet, ≤ 0.1 from the 10th (the filter settling) | 1 | |
 | 2026-12-18 | T5: `eye_trace` (the window's real eye code, 60 Hz, prediction on), same clip → `captures/p14_eye_turns_{g04,g0}.csv` | gain 0.4: −18.6 / +19.7 x, +24.4 / −27.9 y, shake x RMS 20.5; gain 0: +1.6 / −2.3 x, +6.1 / −11.1 y, shake **3.0**; uncorrected in both: −48.9 / +52.7 x, +51.8 / −53.2 y, shake 52.6 | 1 pass each | 1859 and 1858 of 1860 frames. Plan 13 at gain 0, corrected after the filter: shake 4.9 |
 | 2026-12-18 | T5: moves clip at 120 fps, gain 0.4, `tools/replay_signs.py` | `signs: ok`, exit 0: left −137.8, right +189.7, up +104.3, down −86.4, near −345.2, far +337.4 mm | 1 pass | |
+| 2026-12-18 | T5: latency (gate step 6; the user's go-ahead). `glassd --replay <still clip> --replay-fps 29.29` + `glass-cat --stats --quiet --count 1000`, before (a0de949) and after (45de5b7), order old/new/new/old/old/new → `captures/p14_latency_2026-12-18/` | capture→publish p50 3168 → 3192 µs, p99 4559 → 4433 µs: **within noise**. Filter stage p50 0.1 µs in both. 29.29 Hz, 0 gaps in all six | 3 + 3 × 1000 packets | p50 spread 68 / 75 µs, p99 spread 1660 / 1386 µs. `balanced`, AC, 98.5 % idle before the first run; clock floor 1024 and pinning 4 + 5–7 logged in every run. One corrected-only client |
 
 ## Notes / Deviations
 
-- **Latency is not measured yet.** The added work per frame is one more One Euro step, one quaternion rotation and,
+- **The latency change is within noise** (Evidence). The added work per frame is one more One Euro step, one quaternion rotation and,
   after the send, one non-blocking `recv` per client. Heap allocations per tracked frame are unchanged (8, all ONNX
   Runtime; `alloc_check`, 2026-12-18).
 
