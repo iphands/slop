@@ -49,7 +49,7 @@
 | 8 | T8: model-level options (conditional on T5) | `tools/` | pending | human: python venv |
 | 9 | T9: adopt the winner, measure on replay, G2 verdict | backend default, GOALS | pending | replay (Plan 08) |
 | 10 | T10: docs and harvest | README, GOALS, `context/` | pending | |
-| 11 | T11: `lm_timing --clip` (runs before T5) | `examples/lm_timing.rs`, `tracker.rs` | pending | Added by revision 2026-12-17 (user request) |
+| 11 | T11: `lm_timing --clip` (runs before T5) | `examples/lm_timing.rs`, `tracker.rs` | in-progress | Added by revision 2026-12-17 (user request). Code landed: `Tracker::roi()` (+ test asserts), `lm_timing --clip/--runs`; gate 1–4 green. Functional check on the still clip: `clip: 2700 frames, tracked 2700, re-detections 1`, exit 0, 18.6 s wall, 1.27 GB RSS (smoke, 300 runs back to back, unpinned: p50 5.64 ms; not a measurement). Single-frame output unchanged (5 inputs). **Measurement set pending the user's go-ahead.** |
 | 12 | T12: distinct P-cores for the landmark-run threads (after T11, before T5) | `backend.rs`, `sched.rs`, `glassd/src/main.rs` | pending | Added by revision 2026-12-17 (user decision after T4) |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
@@ -82,6 +82,8 @@ the last three always carry a reason in the row's Notes cell.
 - **T4, slow mode explained (likely):** ORT runs each landmark inference as a parallel-for over the caller (glassd's main thread) plus 3 pool workers, with intra-op spinning on (`backend.rs:48`). With 4 P-cores and the threads sleeping between frames, wake-up placement prefers each thread's previous CPU; when the main thread and a worker end up on the same core, that core does two shards serially while a spinning worker competes for it. That fits the near-constant 2.2× (12.28–12.46 ms vs 5.6–5.8 ms) and the stickiness (whole 5 s windows; placement is stable once settled). Plan 08 T5's live slow window and T2's 12.7 ms live run look the same, so it is not a replay artefact. Pinning the 4 threads to distinct cores would test it directly (Follow-ups).
 - **T4, `measure.log` wording:** the script's "tracking-thread samples on E-cores" counts all 7 glassd-named threads (main + 6 ORT workers), not only the tracking thread; `glass-accept` is excluded. The Evidence rows use the precise wording.
 - **T4, glassd banner:** the release binary read `a7982dc` at HEAD 11e0101 (built before the P8 close and P5 revise commits); rebuilt before measuring, banner `11e0101` in every run log.
+- **T11, clap pitfall:** `#[arg(requires = "clip")]` on `--runs` did nothing when `input` was given: clap waives a missing required argument when a present argument conflicts with it (`input` conflicts with `--clip`). Fixed by `conflicts_with = "input"` on `--runs`; both bad forms now exit 2 (checked).
+- **T11, pre-pass ROI rule:** a frame's ROI is the one carried into its step, or on a re-detection frame the ROI after the step (the detector's own ROI is not exposed; the post-step ROI is the face in the same frame). The pre-pass sessions are dropped before the timed session loads, so their pools are gone during timing.
 - **Gate note:** glassd's banner read `5fb3e64` (no `-dirty`) with unstaged edits. This is known (`distilled.md`, build.rs reruns only on HEAD/index/ref changes). T1 does not change glassd; for T2, stage before building so the banner proves the build.
 
 ## Follow-ups

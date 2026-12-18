@@ -4,19 +4,36 @@
 //!   cargo run --release -p glass-track --example lm_timing -- captures/frame_..._centre_640x480.nv12 --threads 4
 //!
 //! `--gap-ms 25` reproduces glassd's 30 fps duty cycle; `--uclamp-min N` sets a clock floor (Plan 05).
+//!
+//! `--clip <file.glassrec>` (Plan 05 T11) times the model over every frame of a recorded clip
+//! instead: an untimed tracking pre-pass finds the ROI each frame's landmark run uses, then the
+//! timed loop warps each frame with its ROI (outside the timing) and times `run()` only.
 
-use std::path::PathBuf;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use glass_capture::Clip;
 use glass_track::backend::{Backend, OrtBackend, OrtOptions};
+use glass_track::detect::Detector;
+use glass_track::landmarks::{LM_N, LandmarkModel};
+use glass_track::pipeline::{DETECTOR_FILE, LANDMARKS_FILE};
+use glass_track::tracker::Tracker;
 use glass_track::warp::{Norm, Nv12, Roi, warp_nv12};
 
 #[derive(Debug, Parser)]
 struct Args {
-    /// NV12 dump with a face (640x480).
-    input: PathBuf,
+    /// NV12 dump with a face (640x480). Give this or `--clip`.
+    #[arg(required_unless_present = "clip", conflicts_with = "clip")]
+    input: Option<PathBuf>,
+    /// Recorded clip (`.glassrec`, Plan 08): time the model over all its frames.
+    #[arg(long)]
+    clip: Option<PathBuf>,
+    /// Timed runs in `--clip` mode (default: one per tracked frame). Not with `input`: clap waives
+    /// a `requires = "clip"` when `input` (which conflicts with `--clip`) is present.
+    #[arg(long, conflicts_with = "input")]
+    runs: Option<usize>,
     #[arg(long, default_value = "models")]
     models: PathBuf,
     #[arg(long, default_value_t = 4)]
@@ -49,8 +66,12 @@ fn main() -> Result<()> {
         intra_threads: a.threads,
         spinning: true,
     };
-    let mut m = OrtBackend::load(&a.models.join("face_landmarks_detector.onnx"), opts)?;
-    let data = std::fs::read(&a.input).with_context(|| format!("read {}", a.input.display()))?;
+    if let Some(clip) = &a.clip {
+        return clip_mode(&a, clip, opts);
+    }
+    let input = a.input.as_ref().expect("clap: input or --clip");
+    let mut m = OrtBackend::load(&a.models.join(LANDMARKS_FILE), opts)?;
+    let data = std::fs::read(input).with_context(|| format!("read {}", input.display()))?;
     let f = Nv12::packed(&data, 640, 480).context("file too small for 640x480")?;
 
     let n = m.input_info().len;
@@ -104,16 +125,91 @@ fn main() -> Result<()> {
         }
         let mut us: Vec<f64> = (0..300)
             .map(|_| {
-                std::thread::sleep(std::time::Duration::from_millis(a.gap_ms));
-                let t = Instant::now();
-                m.run().map(|_| t.elapsed().as_secs_f64() * 1e6)
+                std::thread::sleep(Duration::from_millis(a.gap_ms));
+                timed_run(&mut m)
             })
             .collect::<Result<_>>()?;
         us.sort_by(f64::total_cmp);
         println!(
             "  {label:<28} p50 {:>6.0} us  p99 {:>6.0} us",
-            us[150], us[297]
+            pct(&us, 50),
+            pct(&us, 99)
         );
     }
+    Ok(())
+}
+
+/// One `run()`, in µs.
+fn timed_run(m: &mut OrtBackend) -> Result<f64> {
+    let t = Instant::now();
+    m.run()?;
+    Ok(t.elapsed().as_secs_f64() * 1e6)
+}
+
+/// The `p`th percentile of sorted `us` (index `len·p/100`: 150 and 297 for 300 runs).
+fn pct(us: &[f64], p: usize) -> f64 {
+    us[us.len() * p / 100]
+}
+
+/// Runs slower than this are counted: the 2.2× slow mode sits at ~12.4 ms (Plan 05 T4).
+const SLOW_US: f64 = 9000.0;
+
+fn clip_mode(a: &Args, path: &Path, opts: OrtOptions) -> Result<()> {
+    let clip = Clip::load(path, None).with_context(|| format!("load {}", path.display()))?;
+    let (w, h) = (clip.header.width as usize, clip.header.height as usize);
+    let frame = |i: u64| Nv12::packed(clip.frame(i), w, h).context("clip frame size");
+
+    // Untimed pre-pass: the ROI each frame's landmark run uses. Normally the ROI carried into the
+    // step; on a re-detection frame, the ROI after it (the face's ROI in that same frame).
+    let mut rois: Vec<(u64, Roi)> = Vec::with_capacity(clip.len() as usize);
+    let mut redetections = 0;
+    {
+        let det = Detector::new(OrtBackend::load(&a.models.join(DETECTOR_FILE), opts)?)?;
+        let lm = LandmarkModel::new(OrtBackend::load(&a.models.join(LANDMARKS_FILE), opts)?)?;
+        let mut t = Tracker::new(det, lm);
+        for i in 0..clip.len() {
+            let before = t.roi();
+            let found = t.step(&frame(i)?)?.is_some();
+            redetections += usize::from(t.times.detected);
+            let used = if t.times.detected { t.roi() } else { before };
+            if let (true, Some(roi)) = (found, used) {
+                rois.push((i, roi));
+            }
+        }
+    } // the pre-pass sessions and their thread pools are gone before timing starts
+    println!(
+        "clip: {} frames, tracked {}, re-detections {redetections}",
+        clip.len(),
+        rois.len()
+    );
+    anyhow::ensure!(!rois.is_empty(), "no face tracked in {}", path.display());
+
+    let mut m = OrtBackend::load(&a.models.join(LANDMARKS_FILE), opts)?;
+    let prepare = |m: &mut OrtBackend, k: usize| -> Result<()> {
+        let (i, roi) = rois[k % rois.len()];
+        warp_nv12(&frame(i)?, &roi, LM_N, Norm::UNIT, m.input_mut());
+        Ok(())
+    };
+    prepare(&mut m, 0)?;
+    for _ in 0..20 {
+        m.run()?;
+    }
+    let runs = a.runs.unwrap_or(rois.len());
+    let mut us = Vec::with_capacity(runs);
+    for k in 0..runs {
+        prepare(&mut m, k)?;
+        std::thread::sleep(Duration::from_millis(a.gap_ms));
+        us.push(timed_run(&mut m)?);
+    }
+    let slow = us.iter().filter(|&&u| u > SLOW_US).count();
+    us.sort_by(f64::total_cmp);
+    println!("threads {} gap {} ms", a.threads, a.gap_ms);
+    println!(
+        "  {:<28} p50 {:>6.0} us  p99 {:>6.0} us  runs > {:.0} ms: {slow}/{runs}",
+        format!("clip ({} frames)", rois.len()),
+        pct(&us, 50),
+        pct(&us, 99),
+        SLOW_US / 1e3
+    );
     Ok(())
 }

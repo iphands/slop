@@ -59,6 +59,11 @@ impl<D: Backend, L: Backend> Tracker<D, L> {
         self.roi.is_some()
     }
 
+    /// The ROI the next step's landmark run will use first (`None` = the next step detects).
+    pub fn roi(&self) -> Option<Roi> {
+        self.roi
+    }
+
     /// Drop the track (the next step runs the detector).
     pub fn reset(&mut self) {
         self.roi = None;
@@ -223,6 +228,7 @@ mod tests {
         // 1: no track → detect, landmarks found, ROI carried.
         assert!(t.step(&f).unwrap().is_some());
         assert!(t.times.detected && t.is_tracking());
+        assert!(t.roi().is_some_and(|r| r.size > 0.0));
         assert_eq!((det_runs.get(), lm_runs.get()), (1, 1));
         // 2, 3: tracking → no detector.
         for _ in 0..2 {
@@ -234,7 +240,7 @@ mod tests {
         // also fails → no landmarks, no track.
         presence.set(-5.0);
         assert!(t.step(&f).unwrap().is_none());
-        assert!(t.times.detected && !t.is_tracking());
+        assert!(t.times.detected && !t.is_tracking() && t.roi().is_none());
         assert_eq!((det_runs.get(), lm_runs.get()), (2, 5));
         // 5: the face is back → detect again, track resumes.
         presence.set(5.0);
