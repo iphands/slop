@@ -8,27 +8,31 @@ standalone projects.
 - **`cache/`** — LAN package cache. Build/run/setup: [`cache/README.md`](cache/README.md)
 - **`qbots/`** — Quake 2 bots. Build/run/setup: [`qbots/README.md`](qbots/README.md)
 - **`qctrl/`** — Quake 2 server controller: [`qctrl/AGENTS.md`](qctrl/AGENTS.md)
-- Everything else is one row each in [Smaller work](#smaller-work) or [Shared resources](#shared-resources).
+- **`glass/`** — low-latency webcam head/face/eye tracker: [`glass/AGENTS.md`](glass/AGENTS.md) and [`glass/README.md`](glass/README.md)
+- **`gpu/`** — Intel Arc performance work: [`gpu/CLAUDE.md`](gpu/CLAUDE.md)
+- Other directories are listed below; these lists are not exhaustive.
 
 ## The plan system — `skills/hands-plan`
 
-`cache`, `qbots`, `qctrl` and `gpu` are planned the same way; `skills/hands-plan` — a versioned
-Claude skill (`VERSION`, `CHANGELOG.md`, `bin/hp-selftest`) — scaffolds and drives that system.
-Six verbs — `init`, `new`, `status`, `resume`, `close`, `resync` — in `skills/hands-plan/SKILL.md`;
+Each project has a plan system under its own `context/plans/`: `cache`, `glass`, `gpu`, `qbots`,
+and `qctrl`. `skills/hands-plan` — a versioned Claude skill (`VERSION`, `CHANGELOG.md`,
+`bin/hp-selftest`) — scaffolds and drives the current plan format. Six verbs — `init`, `new`,
+`status`, `resume`, `close`, `resync` — are documented in `skills/hands-plan/SKILL.md`;
 `status` and `resync` never write.
 
-A project on the system carries `context/plans/RULES.md` (its own rules, cited by section id),
-`SERIES.md` (the numbered index), `NN_name.md` beside its `NN_name_tracker.md`, and `completed/` /
-`abandoned/`. Current counts live in each `SERIES.md`, not here. `resume` commits one task at a
-time, and the bracket format is each project's own rule — e.g. qctrl's
-`[qctrl][P14][T7][stamp]`; a bare `[seat1]` prefix is just project tagging, not the plan system.
+A project on the system carries its own `context/plans/RULES.md` (its own rules, cited by section
+id), `context/plans/SERIES.md` (the numbered index), `NN_name.md` beside its `NN_name_tracker.md`,
+and `completed/` / `abandoned/`. Current plan state lives in each project's own
+`context/plans/SERIES.md`, not here. `resume` commits one task at a time, and the bracket format is
+each project's own rule — e.g. qctrl's `[qctrl][P14][T7][stamp]`; a bare `[seat1]` prefix is just
+project tagging, not the plan system.
 
-Only `qctrl` is stamped `hands-plan:v1` and carries the root `hands-plan:begin` block;
-`qbots`, `cache` and `gpu` run plan systems that predate the skill and are not yet migrated
-(`/hands-plan resync` prints what migrating would involve, without doing it). Below, only `gpu/`
-carries plans (it is named above); every other directory is single-purpose — a crate, a patch,
-some scripts, a findings write-up — or archived history (`plans/`); none runs a plan system of
-its own.
+`qctrl` and `glass` are stamped `hands-plan:v1` in their plan files and carry `hands-plan:begin v1`
+blocks in their project instructions; `cache`, `gpu` and `qbots` run plan systems that predate the
+skill and are not yet migrated (`/hands-plan resync` prints what migrating would involve, without
+doing it). Each project's own `context/plans/RULES.md` is authoritative for its workflow. The root
+`README.md` is an entry map, not a substitute for project-specific instructions. The directory lists
+below are not exhaustive.
 
 ## Sub-projects
 
@@ -73,7 +77,14 @@ itself is yquake2 in a Podman container. Mobile-responsive UI to send commands, 
 pick maps without typing, and watch a live log stream over WebSocket (`/api/logs/ws`) — which is
 qctrl's own RCON activity log; **the Q2 server console is not streamed.**
 
-## Smaller work
+### glass — low-latency webcam head/face/eye tracker
+
+Rust tracker for 6DoF head pose and eye positions. It streams results over a local Unix socket so
+3D clients can render head-coupled ("window") perspective. Linux, x86_64 + arm64; see
+[`glass/AGENTS.md`](glass/AGENTS.md) for instructions, [`glass/README.md`](glass/README.md) for
+design, and [`glass/GOALS.md`](glass/GOALS.md) for targets.
+
+## Other areas
 
 *Current state of any directory: `git log -1 --format=%cd -- <dir>`.*
 
@@ -82,7 +93,7 @@ Homelab and machine work:
 | Dir | What |
 |---|---|
 | `immich/` | Job-throughput TUI for Immich queues (`immich-jobrate`) — Prometheus counters and a REST backlog-drain fallback, plus a worked NVENC-over-IP setup |
-| `gpu/` | Performance investigation on one named Intel Arc box — profiling and power-limit scripts, Mesa/kernel patch series, capture summarizers |
+| `gpu/` | Planned sub-project with its own legacy plan system — Intel Arc A310 performance investigation: profiling and power-limit scripts, Mesa/kernel patch series, capture summarizers; see [gpu/CLAUDE.md](gpu/CLAUDE.md) |
 | `affinity/` | CPU/GPU contention study of a two-seat shared box, with `game-affinity` to pin each user's game tree, desktop and GPU IRQ to one CCD |
 | `seat1/` | Multi-seat bring-up helpers — a seat-aware labwc launcher (GPU from the *seat*, not the username) and a lightdm non-seat0 greeter patch |
 | `air/` | Laptop s2idle drain scripts — a `systemd-sleep` hook that unloads Wi-Fi/BT and disarms wakeup sources, drain and hook tests — plus an M2 Air thermal/throttle baseline bench (`bench/`) |
@@ -103,7 +114,9 @@ Experiments and toys:
 
 - **`context/`** — cross-project knowledge base: library and API notes (`ash`, `rayon`, `glam`,
   `nalgebra`, `winit`, …), `algo.md`, `patterns.md`, `high_level.md` pros/cons tables, and
-  `pitfalls.md` — the cross-project bug log; `qbots`, `cache`, `qctrl` and `gpu` keep mirrored ones
+  `pitfalls.md` — the cross-project bug log; projects including `qbots`, `cache`, `qctrl`, `gpu`
+  and `glass` keep mirrored context files
+- **[vendor/](vendor/)** — reference clones of third-party source for deep implementation reading
 - **`skills/hands-plan/`** — the plan system, above
 - **`scripts/`** — shared utilities (`migrate.sh` for git migration, `target-sizes.sh`,
   `lightdm-restart-seat`)
