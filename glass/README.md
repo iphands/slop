@@ -468,9 +468,10 @@ forces X11. The start-up log always names the backend.
 | wheel | eye distance 0.3–1.2 m (mouse source) |
 | `M` | toggle mouse ↔ auto (tracker when `glassd` runs, reconnecting every 2 s) |
 | `R` | recenter: the current eye position becomes straight ahead, and its distance the `z_gain` reference |
+| `C` | world view: webcam FOV cone on/off (off by default; `--webcam-cone` starts with it on) |
 | `[` / `]` | `z_gain` −/+ 0.1 (0–2); the log prints the `[window]` line to keep |
 | `F` | toggle borderless fullscreen |
-| `1` / `2` | real (window) view / world view fullscreen. World view = a fixed third-person look at a dummy user (head at the tracked pose; neck/torso untracked, grey) and a dummy laptop showing the live real view, with the projection frustum (yellow) and the webcam's FOV cone (cyan) |
+| `1` / `2` | real (window) view / world view fullscreen. World view = a fixed third-person look at a dummy user (head at the tracked pose; neck/torso untracked, grey) and a dummy laptop showing the live real view, with the projection frustum (yellow); the webcam's FOV cone (cyan) only with `C` / `--webcam-cone` |
 | `P` | picture-in-picture on (real main, world inset top-right) / off |
 | `Tab` | swap main ↔ inset while PiP is on |
 | `Esc` | quit |
@@ -494,7 +495,7 @@ shoulder (so your right is still on the right). **Tracked:** the head's position
 (drawn anchored on `eye_l`/`eye_r` + `head_quat`), the eyeballs, and the yellow **projection
 frustum** from the render eye through the screen corners into the virtual room (dimmer where the
 lid hides it). **From config:** the dummy laptop's screen is the configured `[screen]` size and shows
-the live real view; the webcam dot and its cyan **FOV cone** use `[camera] offset_mm / tilt_deg /
+the live real view; the webcam dot and its cyan **FOV cone** (hidden unless `C` / `--webcam-cone`) use `[camera] offset_mm / tilt_deg /
 hfov_deg` exactly as glassd assumes them (4:3 capture aspect). **Cosmetic only:** the grey neck +
 torso, the 20° lid recline, the base, desk and bezels. With no fresh face the dummy freezes (`no
 face` / `stale`); with the mouse or `--eye` it sits at the render eye, facing the screen. The PiP

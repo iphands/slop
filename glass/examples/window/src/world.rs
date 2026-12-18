@@ -206,6 +206,17 @@ pub struct LineVertex {
 /// 4 eye → corner + 4 corner → far + far rectangle (4) + screen outline (4) + webcam pyramid (8).
 pub const LINE_SEGMENTS: usize = 24;
 pub const LINE_VERTS: usize = LINE_SEGMENTS * 2;
+/// The webcam pyramid is the last 8 segments, so hiding it is drawing a shorter prefix.
+pub const CONE_VERTS: usize = 16;
+
+/// How many of [`WorldFrame::lines`] to draw: all of them, or all but the webcam cone.
+pub fn line_verts(show_cone: bool) -> usize {
+    if show_cone {
+        LINE_VERTS
+    } else {
+        LINE_VERTS - CONE_VERTS
+    }
+}
 
 const FRUSTUM_NEAR_RGB: [f32; 3] = [1.0, 0.85, 0.2];
 const FRUSTUM_FAR_RGB: [f32; 3] = [0.6, 0.5, 0.15];
@@ -593,7 +604,17 @@ mod tests {
             DummyPose::facing_screen(Vec3::new(0.0, 0.0, 0.6)),
             Vec3::new(0.0, 0.0, 0.6),
         );
-        let cone0 = 2 * 16;
+        let cone0 = line_verts(false);
+        assert_eq!(
+            cone0,
+            2 * 16,
+            "the cone follows the 16 frustum/outline segments"
+        );
+        assert!(
+            f.lines[cone0..].iter().all(|v| v.color == CONE_RGB),
+            "every vertex past the hidden prefix is the cone, nothing else"
+        );
+        assert!(f.lines[..cone0].iter().all(|v| v.color != CONE_RGB));
         assert!((to_screen(f.lines[cone0].pos) - cam.offset_m).length() < 1e-5);
         let (axis, edges) = webcam_dirs(cam);
         assert!(

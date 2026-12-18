@@ -82,6 +82,9 @@ struct Args {
     /// (start `glassd --fake` first so the eye path is exercised).
     #[arg(long, value_name = "SECONDS")]
     bench: Option<f64>,
+    /// World view: draw the webcam's cyan FOV cone (off by default; key C toggles it).
+    #[arg(long)]
+    webcam_cone: bool,
     /// Damp the eye's distance: z' = z_ref + G·(z − z_ref). 1 = true window (default), 0.3–0.5
     /// calms the zoom when leaning in/out, 0 pins it. Overrides `[window] z_gain`; keys [ / ]
     /// step it by 0.1 at run time.
@@ -119,6 +122,8 @@ struct App {
     last_source: Option<input::Source>,
     /// What is on screen (keys 1 / 2 / P / Tab, `--view`).
     layout: Layout,
+    /// World view draws the webcam FOV cone (`--webcam-cone`, key C).
+    show_cone: bool,
     /// CPU frame time (acquire → present returned) and present-to-present interval, ms.
     cpu_ms: Samples,
     present_ms: Samples,
@@ -275,6 +280,7 @@ impl App {
                 let rt = comp.ensure(&gpu.device, &mut self.real_target, real_size, "real view");
                 renderer.render(&gpu.queue, &mut enc, &rt.view, &self.scene, eye, t);
                 let world_size = size_of(ViewKind::World);
+                world.show_cone = self.show_cone;
                 if world.size() != world_size {
                     world.resize(&gpu.device, world_size.0, world_size.1);
                 }
@@ -443,6 +449,10 @@ impl ApplicationHandler for App {
                     self.z_map.z_ref = self.eye_src.last_raw().z;
                     self.log_z_gain();
                 }
+                Key::Character(c) if c.eq_ignore_ascii_case("c") => {
+                    self.show_cone = !self.show_cone;
+                    tracing::info!(on = self.show_cone, "webcam cone (world view)");
+                }
                 Key::Character("[") => self.step_z_gain(-1.0),
                 Key::Character("]") => self.step_z_gain(1.0),
                 Key::Character("1") => self.set_layout(ViewKey::Real),
@@ -606,6 +616,7 @@ fn main() -> Result<()> {
         "z gain (1 = true window)"
     );
     let start_layout = args.view;
+    let show_cone = args.webcam_cone;
     tracing::info!(view = start_layout.label(), "view");
     let mut app = App {
         args,
@@ -629,6 +640,7 @@ fn main() -> Result<()> {
         title_at: Instant::now(),
         last_source: None,
         layout: start_layout,
+        show_cone,
         cpu_ms: Samples::with_capacity(1 << 16),
         present_ms: Samples::with_capacity(1 << 16),
         last_present: None,

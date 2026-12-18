@@ -11,7 +11,7 @@ use glass_window::offaxis::Screen;
 use glass_window::scene::ROOM_DEPTH;
 use glass_window::world::{
     self, DummyPose, LINE_VERTS, LineVertex, Observer, PART_COUNT, WORLD_MESH_COUNT, WorldFrame,
-    WorldMesh,
+    WorldMesh, line_verts,
 };
 
 use crate::render::{
@@ -40,6 +40,8 @@ pub struct WorldRenderer {
     targets: Targets,
     size_px: (u32, u32),
     frame: WorldFrame,
+    /// Draw the webcam's cyan FOV cone (`--webcam-cone`, key `C`). Off by default.
+    pub show_cone: bool,
 }
 
 impl WorldRenderer {
@@ -252,6 +254,7 @@ impl WorldRenderer {
             targets,
             size_px,
             frame: WorldFrame::new(),
+            show_cone: false,
         }
     }
 
@@ -374,10 +377,11 @@ impl WorldRenderer {
             pass.draw_indexed(0..q.count, 0, SCREEN_INST..SCREEN_INST + 1);
             // Lines: dim through everything, then bright where visible.
             pass.set_vertex_buffer(0, self.line_buf.slice(..));
+            let n = line_verts(self.show_cone) as u32;
             pass.set_pipeline(&self.xray_pipe);
-            pass.draw(0..LINE_VERTS as u32, 0..1);
+            pass.draw(0..n, 0..1);
             pass.set_pipeline(&self.line_pipe);
-            pass.draw(0..LINE_VERTS as u32, 0..1);
+            pass.draw(0..n, 0..1);
         }
 
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {

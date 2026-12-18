@@ -163,8 +163,9 @@ no `glassd`), that step is `N/A — <reason>` in the tracker, never silently ski
    screenshot confirms the parallax / output. A passing build says nothing about what is on screen.
    For `examples/window`, with `glassd --fake` running, capture and LOOK at every layout:
    `for v in real world pip pip-swapped; do target/release/glass-window --windowed --view $v --capture captures/window_<date>_$v.ppm --exit-after 1.5; done`
-   (world view: laptop shows the live room, yellow frustum meets the screen corners, cyan webcam
-   cone from the top bezel, dummy at the tracked head; PiP: bordered inset top-right, 25 % wide).
+   (world view: laptop shows the live room, yellow frustum meets the screen corners, dummy at the
+   tracked head, no cyan cone by default; PiP: bordered inset top-right, 25 % wide). Once more with
+   `--view world --webcam-cone`: cyan webcam cone from the top bezel.
 
 **Build actually loaded:** `glassd` logs its version + git SHA at start-up; it must equal
 `git rev-parse --short HEAD` (with `-dirty` if uncommitted) before steps 5–6 count.
