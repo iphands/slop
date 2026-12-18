@@ -8,7 +8,7 @@ Plan status: `pending` | `in-progress` | `blocked` | `done` | `abandoned`.
 Plans further out are intentionally light: an untouched pending plan is a **hypothesis, not a
 contract** — re-read and revise it before starting (RULES.md Rule C).
 
-**Next free plan number: `11`.** <!-- hp:next-free -->
+**Next free plan number: `12`.** <!-- hp:next-free -->
 
 > **North star (user directive, 2026-12-16):** With an ordinary webcam, a person moving their head in front of the screen sees a 3D scene through it as if through a window — tracked in 6DoF (head + eyes), streamed over a local Unix socket with capture→publish p99 < 8 ms (M2) / < 5 ms (x86 + NVIDIA), consumed by an example wgpu scene first and other 3D programs (an N64 emulator, injected renderers) later. See `GOALS.md`. <!-- hp:north-star -->
 >
@@ -39,6 +39,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | 08 | Recorded-frame replay source: tracking tests without a human at the camera | 02, 04 | done | Done 2026-12-17: `glass-probe --record` clips (still 90 s, moves 60 s), `glassd --replay --replay-fps N`; replay p50 within 0.15 ms of live; gate step 6 human-free. |
 | 09 | Clock floor vs power: is `uclamp.min` 1024 still worth it after the PRelu rewrite? | 05, 08 | in-progress | Latency + SMC power for `--uclamp-min` 0/512/768/1024 on replay; keep or lower glassd's default (user decides). |
 | 10 | On-screen console in glass-window: key feedback + key help | 03, 07 | in-progress | 8x8 bitmap-font overlay lower-left: each key echoes its new state; H lists the keys. User request 2026-12-17. |
+| 11 | Track from YUYV webcams (cosmo + Logitech C615) | 02, 04 | pending | YUYV → NV12 convert in glassd's camera loop; tracking default mode ≥ 640x480. cosmo's C615 has no NV12. User request 2026-12-17. |
 
 ## Dependency Chain
 ```text
@@ -53,6 +54,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 02 + 04 ── 08_replay_source   (done; Plan 05 T4/T9 run on its replay)
 05 + 08 ── 09_clock_floor_power   (pending)
 03 + 07 ── 10_window_console
+02 + 04 ── 11_yuyv_tracking
 ```
 
 ## Milestones
@@ -110,9 +112,10 @@ doesn't know it failed.)*
 
 ## Standing Constraints <!-- hp:constraints -->
 
+- **Second dev box: cosmo (x86_64, Ryzen 9 5950X, 32 threads, NVIDIA RTX PRO 6000 + RTX 4060; 2026-12-17).** Camera: Logitech C615 on `/dev/video0` (uvcvideo), **YUYV + MJPG only, no NV12** (`v4l2-ctl --list-formats-ext`); `v4l2-ctl` is installed here. No `models/` or `captures/` clips yet.
 - **Dev box is an M2 Air (aarch64, Asahi, 8 cores).** x86_64 and the NVIDIA EPs (`cuda`, `tensorrt`) cannot be built or measured here; tasks that need them are `blocked` until run on the x86 + NVIDIA box.
 - **Camera on the dev box:** `/dev/video1` = `apple-isp`, NV12 only, smallest mode 640x480 (`ffmpeg -f v4l2 -list_formats all`, 2026-12-16). `/dev/video0` is not a capture device.
-- **`v4l2-ctl` is not installed**; use `ffmpeg -f v4l2 -list_formats all -i /dev/videoN` or `glass-probe`. Never install tools unasked.
+- **`v4l2-ctl` is not installed** (on the M2); use `ffmpeg -f v4l2 -list_formats all -i /dev/videoN` or `glass-probe`. Never install tools unasked.
 - **No system `onnxruntime` package** on the dev box (2026-12-16). Settled (Plan 04 T1): `ort`'s `download-binaries` fetches a static ORT 1.31 CPU build **at build time** from `cdn.pyke.io` into `~/.cache/ort.pyke.io` (114 MB) — the first build needs network; offline route `ORT_LIB_LOCATION`.
 - **No OpenSSL headers** on the dev box: crates needing `openssl-sys` fail to build; `ort` uses `tls-rustls`.
 - **Model weights are never committed** (`tools/fetch_models.sh` + sha256 pins).
