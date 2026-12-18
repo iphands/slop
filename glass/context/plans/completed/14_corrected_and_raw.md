@@ -1,6 +1,6 @@
 # Plan 14 — glassd corrects the data; clients choose corrected, or corrected + raw
 
-> **Status**: in-progress
+> **Status**: done
 > **Created**: 2026-12-18
 > **Depends on**: Plan 01, Plan 04, Plan 08, Plan 13
 > **Goal**: Every client gets the corrected eye from `glassd` with no change of its own, and a client that asks also gets the raw data in the same message.
@@ -196,7 +196,7 @@ Non-finite values, unknown ops and malformed messages are ignored and counted. S
 2. **Risk: settings are shared.** A key press in one client changes the corrected data for all. *Mitigation*: intended (user); the raw block is never affected; stated in the README.
 3. **Risk: reading clients slows the hot loop.** *Mitigation*: after publish, non-blocking, bounded; IPC flood test; latency runs with the user's go-ahead.
 4. **Risk: a new client with an old `glassd`** gets no correction. *Mitigation*: `glass-window` says so when the packet is version 1.
-5. **Question: does correcting before the filter still feel right at 0.4?** *How we'll settle it*: T5 replay numbers (done: same turns as Plan 13, less residue on fast shakes), then the user live (open).
+5. **Question: does correcting before the filter still feel right at 0.4?** *How we'll settle it*: T5 replay numbers (done: same turns as Plan 13, less residue on fast shakes), then the user live. RESOLVED (T5): "Feels great!"; they then picked 0.5 for both gains.
 
 ---
 
@@ -207,6 +207,6 @@ Non-finite values, unknown ops and malformed messages are ignored and counted. S
 - [x] T3: `glass-cat --set turn-gain=1` changes what a second client receives
 - [x] T4: no correction maths left under `examples/window/src`
 - [x] T5: benilla's unmodified `glass_poll` shows a turn-left of about −19 mm, not −49
-- [ ] All: the project gate (Rule A) passes on the final commit
-- [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
-- [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
+- [x] All: the project gate (Rule A) passes on the final commit
+- [x] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
+- [x] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
