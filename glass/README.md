@@ -454,6 +454,7 @@ target/release/glass-window                   # fullscreen; --windowed, --mouse,
 target/release/glass-window --debug-grid --screen-mm 290.3 181.4   # check the screen size with a ruler
 target/release/glass-window --bench 20        # frame-time / present-interval stats, then exit
 target/release/glass-window --view pip-swapped   # world view main, real view in the inset (keys 1/2/P/Tab)
+target/release/glass-window --z-gain 0.4      # calmer zoom when leaning in/out (keys [ / ] tune it live)
 ```
 
 glass-window runs on Wayland whenever a compositor answers, even from a shell that lacks
@@ -466,7 +467,8 @@ forces X11. The start-up log always names the backend.
 | mouse | eye x/y over ±15 cm (mouse source) |
 | wheel | eye distance 0.3–1.2 m (mouse source) |
 | `M` | toggle mouse ↔ auto (tracker when `glassd` runs, reconnecting every 2 s) |
-| `R` | recenter: the current eye position becomes straight ahead |
+| `R` | recenter: the current eye position becomes straight ahead, and its distance the `z_gain` reference |
+| `[` / `]` | `z_gain` −/+ 0.1 (0–2); the log prints the `[window]` line to keep |
 | `F` | toggle borderless fullscreen |
 | `1` / `2` | real (window) view / world view fullscreen. World view = a fixed third-person look at a dummy user (head at the tracked pose; neck/torso untracked, grey) and a dummy laptop showing the live real view, with the projection frustum (yellow) and the webcam's FOV cone (cyan) |
 | `P` | picture-in-picture on (real main, world inset top-right) / off |
@@ -477,6 +479,15 @@ The title bar is the HUD: `fps | CPU frame ms | pose age | source | view`. `--vi
 real|world|pip|pip-swapped` picks the starting layout. `--msaa 1` and `--no-shadows`
 are the cheaper rendering variants; `--eye X Y Z` fixes the eye (metres) and `--capture f.ppm`
 reads a rendered frame back to a file.
+
+**`z_gain`** (`--z-gain G`, `--z-ref-mm MM`, or `[window] z_gain` / `z_ref_mm` in glass.toml):
+the rendered eye distance is `z_ref + G·(z − z_ref)`, applied to every eye source. G = 1
+(default) is the true Kooima window. Leaning in then shrinks distant scenery on the panel
+(on-screen size ∝ z / (z + depth)), as a real window does, but without stereo the eye reads it as
+the picture zooming out. G < 1 damps that. The cost: the screen plane is no longer exactly pinned,
+so it slides slightly as you lean. x/y and side-to-side parallax are unchanged. The title bar
+shows `z gain G @ z_ref` whenever G ≠ 1. In the world view, the yellow frustum starts at the
+damped render eye, so it leaves the dummy's eyes when you lean.
 
 **World view** (Plan 07) — what the tracker believes, seen from a fixed camera behind your left
 shoulder (so your right is still on the right). **Tracked:** the head's position and orientation

@@ -24,6 +24,63 @@ pub fn scroll_z(z: f32, lines_up: f32) -> f32 {
     (z - 0.05 * lines_up).clamp(Z_MIN, Z_MAX)
 }
 
+/// `z_gain` range accepted from the CLI / config / keys.
+pub const Z_GAIN_MAX: f32 = 2.0;
+/// Step of the `[` / `]` keys.
+pub const Z_GAIN_STEP: f32 = 0.1;
+
+/// Damp (or exaggerate) the eye's distance around a reference: `z' = z_ref + gain·(z − z_ref)`.
+///
+/// `gain` 1 is the true window (no change). Below 1, leaning in or out zooms the scene less than a
+/// real window would — a deliberate departure from Kooima that trades the screen plane's lock (it
+/// slides a little as you lean) for a calmer background. `gain` 0 pins the eye at `z_ref`. x and y
+/// pass through, so side-to-side parallax is untouched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZGain {
+    pub gain: f32,
+    /// Distance (m) at which the mapping is the identity; `R` sets it to the current eye distance.
+    pub z_ref: f32,
+}
+
+impl Default for ZGain {
+    fn default() -> Self {
+        Self {
+            gain: 1.0,
+            z_ref: Z_DEFAULT,
+        }
+    }
+}
+
+impl ZGain {
+    pub fn apply(&self, eye: Vec3) -> Vec3 {
+        Vec3::new(eye.x, eye.y, self.z_ref + self.gain * (eye.z - self.z_ref))
+    }
+
+    /// `[` / `]`: step the gain, rounded to the step and clamped to `0..=Z_GAIN_MAX`.
+    pub fn step(&mut self, steps: f32) {
+        let g = ((self.gain + steps * Z_GAIN_STEP) / Z_GAIN_STEP).round() * Z_GAIN_STEP;
+        self.gain = g.clamp(0.0, Z_GAIN_MAX);
+    }
+}
+
+/// Check a `z_gain` value from the CLI or config.
+pub fn check_z_gain(g: f32) -> Result<f32, String> {
+    if (0.0..=Z_GAIN_MAX).contains(&g) {
+        Ok(g)
+    } else {
+        Err(format!("z_gain {g} out of range 0..={Z_GAIN_MAX}"))
+    }
+}
+
+/// Check a `z_ref` distance (m) from the CLI or config.
+pub fn check_z_ref(z: f32) -> Result<f32, String> {
+    if (0.1..=3.0).contains(&z) {
+        Ok(z)
+    } else {
+        Err(format!("z_ref {z} m out of range 0.1..=3.0"))
+    }
+}
+
 pub fn is_stale(now_ns: u64, t_capture_ns: u64) -> bool {
     now_ns.saturating_sub(t_capture_ns) > STALE_NS
 }
@@ -112,6 +169,48 @@ mod tests {
             r.apply(Vec3::new(0.10, 0.0, 0.5)),
             Vec3::new(0.05, 0.02, 0.5)
         );
+    }
+
+    #[test]
+    fn z_gain_identity_damp_and_pin() {
+        let e = Vec3::new(0.05, -0.02, 0.4);
+        assert_eq!(ZGain::default().apply(e), e, "gain 1 is the true window");
+        let half = ZGain {
+            gain: 0.5,
+            z_ref: 0.6,
+        };
+        let d = half.apply(e);
+        assert_eq!((d.x, d.y), (e.x, e.y), "x/y untouched");
+        assert!(
+            (d.z - 0.5).abs() < 1e-6,
+            "0.6 + 0.5·(0.4 − 0.6) = 0.5, got {}",
+            d.z
+        );
+        assert_eq!(
+            half.apply(Vec3::new(0.0, 0.0, 0.6)).z,
+            0.6,
+            "identity at z_ref"
+        );
+        let pinned = ZGain {
+            gain: 0.0,
+            z_ref: 0.6,
+        };
+        assert_eq!(pinned.apply(e).z, 0.6);
+    }
+
+    #[test]
+    fn z_gain_steps_round_and_clamp() {
+        let mut g = ZGain::default();
+        g.step(-3.0);
+        assert!((g.gain - 0.7).abs() < 1e-6, "{}", g.gain);
+        g.step(-20.0);
+        assert_eq!(g.gain, 0.0);
+        g.step(50.0);
+        assert_eq!(g.gain, Z_GAIN_MAX);
+        assert!(check_z_gain(0.4).is_ok());
+        assert!(check_z_gain(-0.1).is_err() && check_z_gain(2.5).is_err());
+        assert!(check_z_gain(f32::NAN).is_err());
+        assert!(check_z_ref(0.6).is_ok() && check_z_ref(0.0).is_err());
     }
 
     #[test]

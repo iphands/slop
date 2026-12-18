@@ -28,6 +28,15 @@ hfov_deg = 70.0
 # (or try `glassd --mirrored true`).
 # mirrored = false
 
+# glass-window's view tuning (glassd ignores this section).
+[window]
+# Damp the eye's distance before rendering: z' = z_ref + z_gain * (z - z_ref). 1.0 is the true
+# window: leaning in zooms the background out on the panel exactly as a real window would, which on
+# a flat, non-stereo screen reads as the picture shrinking. 0.3-0.5 calms that; 0 pins the distance.
+# Side-to-side parallax is unchanged. Keys [ / ] step it live; R sets z_ref to where you sit now.
+z_gain = 1.0
+z_ref_mm = 600
+
 # One Euro smoothing of the viewpoint and head pose (metres, seconds). Defaults shown.
 [filter]
 min_cutoff = 0.5   # Hz at rest: lower = less jitter when still

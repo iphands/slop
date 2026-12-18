@@ -169,6 +169,12 @@ Screen frame: origin screen centre, +Z toward viewer, half-size (w/2,h/2), eye e
 `V=translate(-e)`. General (tilted screen) form: build basis vr,vu,vn from corners pa,pb,pc,
 project corner vectors onto it, then `P * M^T * T(-e)`. Wrong physical screen size → scene "swims".
 Ref: Kooima 2008, *Generalized Perspective Projection*.
+- **Leaning in shrinks the background on the panel** (correct, not a bug): a point at depth D behind
+  the screen projects with on-screen scale `ez/(ez+D)`, so far scenery shrinks about ∝ ez (60→40 cm
+  gives ×0.72 at D=2 m). Its angle at the eye stays constant, as with a real window, but a
+  mono flat screen (stereo + focus say "picture at 50 cm") reads it as the image zooming out.
+  Soften with z damping `ez' = z_ref + g·(ez − z_ref)`, g≈0.3–0.5 (glass-window `--z-gain`). Cost:
+  the screen plane is no longer exactly pinned. A fixed-FOV dolly is wrong the other way (bg grows).
 
 ### One Euro Filter
 Adaptive low-pass for noisy interactive input; low jitter at rest, low lag when moving.

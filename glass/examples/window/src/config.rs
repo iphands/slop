@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use glam::Vec3;
 use serde::Deserialize;
 
+use crate::eye::{ZGain, check_z_gain, check_z_ref};
 use crate::offaxis::Screen;
 
 /// Spec-derived default for the M2 Air 13.6" panel: 2560x1600 px at 224 ppi = 290.3 x 181.4 mm.
@@ -120,6 +121,47 @@ pub fn resolve_camera(explicit: Option<&Path>) -> Result<(CameraGeom, Option<Pat
         }
     }
     Ok((CameraGeom::default(), None))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WinFile {
+    window: Option<WindowSection>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WindowSection {
+    z_gain: Option<f32>,
+    z_ref_mm: Option<f32>,
+}
+
+/// Parse the `[window]` section (glass-window's own view tuning): `z_gain`, `z_ref_mm`.
+/// Absent keys keep [`ZGain::default`] (gain 1 = the true window).
+pub fn parse_z_gain(text: &str) -> Result<ZGain, String> {
+    let f: WinFile = toml::from_str(text).map_err(|e| e.to_string())?;
+    let w = f.window.unwrap_or_default();
+    let mut z = ZGain::default();
+    if let Some(g) = w.z_gain {
+        z.gain = check_z_gain(g).map_err(|e| format!("[window] {e}"))?;
+    }
+    if let Some(mm) = w.z_ref_mm {
+        z.z_ref = check_z_ref(mm * 1e-3).map_err(|e| format!("[window] {e}"))?;
+    }
+    Ok(z)
+}
+
+/// The `[window]` z mapping from the first config file that exists (an explicit one must).
+pub fn resolve_z_gain(explicit: Option<&Path>) -> Result<(ZGain, Option<PathBuf>), String> {
+    for path in candidates(explicit) {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let z = parse_z_gain(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+                return Ok((z, Some(path)));
+            }
+            Err(e) if explicit.is_some() => return Err(format!("{}: {e}", path.display())),
+            Err(_) => {}
+        }
+    }
+    Ok((ZGain::default(), None))
 }
 
 /// Where the screen size came from.
@@ -258,6 +300,24 @@ mod tests {
             "a bad file is an error, not skipped"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn config_window_z_gain() {
+        let ex = parse_z_gain(include_str!("../../../glass.example.toml")).unwrap();
+        assert_eq!(
+            ex,
+            ZGain::default(),
+            "the example file keeps the true window"
+        );
+        assert_eq!(parse_z_gain("").unwrap(), ZGain::default());
+        let z = parse_z_gain("[window]\nz_gain = 0.4\nz_ref_mm = 550\n").unwrap();
+        assert!((z.gain - 0.4).abs() < 1e-6 && (z.z_ref - 0.55).abs() < 1e-6);
+        assert!(parse_z_gain("[window]\nz_gain = -1\n").is_err());
+        assert!(
+            parse_z_gain("[window]\nz_ref_mm = 0.6\n").is_err(),
+            "mm, not metres"
+        );
     }
 
     #[test]

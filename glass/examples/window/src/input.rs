@@ -101,6 +101,11 @@ impl EyeSource {
         tracing::info!(mode = ?self.mode, "eye source mode");
     }
 
+    /// The last eye before recentering (`R` takes its distance as the z-gain reference).
+    pub fn last_raw(&self) -> Vec3 {
+        self.last_raw
+    }
+
     pub fn recenter(&mut self) {
         self.recenter.set(self.last_raw);
         tracing::info!(offset = %self.last_raw, "recentered");
