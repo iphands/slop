@@ -66,10 +66,14 @@ fixed in space rather than following them.
 
 ### G4 — Stable local streaming protocol
 - AF_UNIX `SOCK_SEQPACKET` delivers one fixed 128-byte packet per frame to any number of clients.
+- **Two forms of data, the client's choice.** By default only the corrected data: the simplest
+  correct facts. On request the same packet plus a raw block (unfiltered and uncorrected positions,
+  settings, timings), for a client that wants to handle more itself.
 - A slow or stalled client never delays the tracker or the other clients. **Test:** a client
   that never reads must leave the latency of the others unchanged.
 - The C header and the Rust crate describe the same layout, enforced by static asserts in both.
-- The layout is versioned. Packet v1 never changes meaning once it ships.
+- The layout is versioned. A field changes meaning only with a version bump. (v2, Plan 14: the eye
+  fields are the corrected eye; same 128 bytes, so v1 readers keep working.)
 
 ### G5 — Example client: the window
 - A wgpu + winit scene, a box room with targets at several depths, rendered with a Kooima
@@ -80,6 +84,7 @@ fixed in space rather than following them.
 
 ### G6 — Easy to adopt in other programs
 - The Rust and C client libraries need about five lines to get the latest pose.
+- **Tracking improvements land in `glassd`**, so every client inherits them without a change.
 - The README documents how to inject an off-axis frustum into an existing renderer, and the
   cheap fallback when that is not possible.
 - `glassd --fake` produces a synthetic head path, so clients can be developed without a camera.

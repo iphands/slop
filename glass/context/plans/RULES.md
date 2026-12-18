@@ -14,7 +14,7 @@
 | Change | Plan? |
 |---|---|
 | A typo, a comment, a doc fix, a constant tweak, a one-file obvious fix | **No.** Do it, verify (Rule A), commit. |
-| A change to the wire packet layout, flags or socket semantics (`glass-proto`, `include/glass.h`) | **Yes.** Every client (Rust, C, future emulator hooks) depends on it; v1 never changes meaning once shipped. |
+| A change to the wire packet layout, flags or socket semantics (`glass-proto`, `include/glass.h`) | **Yes.** Every client (Rust, C, future emulator hooks) depends on it; a field changes meaning only with the user's say-so and a `version` bump (P3). |
 | A new pipeline stage or model, or any change to the hot loop | **Yes.** The latency and zero-allocation targets (GOALS G2) are at stake; needs before/after measurement (P1). |
 | Coordinate frame, pose solver, eye model or filter changes | **Yes.** Axis-sign and unit errors are invisible to the build; needs a live sign check (gate step 6). |
 | A new client or integration (example scene, emulator hook, injected renderer) | **Yes.** Multi-file, spans render + protocol use. |
@@ -312,6 +312,19 @@ gets cited.
 3. The tracker's Evidence table says which capture backs which number.
 4. **Restore the system after a session** — sysctls, env vars, swapped drivers/binaries, debug
    flags. The next session's baseline depends on a known state.
+
+### P3 — Tracking improvements go into `glassd`, not into a client
+
+User contract, 2026-12-18: every client must inherit an upgrade without changing.
+
+1. **Anything that changes where the eye or head is** (filters, corrections, gains, calibration)
+   is computed in `glassd` / `glass-track`. Clients render, recentre, and send settings.
+2. **The default stream is the corrected one**: the simplest correct facts, for a client that asks
+   for nothing.
+3. **Whatever a correction changes must stay visible in the raw block**, which a client can ask for
+   and which no setting affects.
+4. A client-side correction is a bug, even as a first step: an improvement tried in
+   `glass-window` alone reaches nobody else (Plan 13 did this; Plan 14 moved it).
 
 ---
 
