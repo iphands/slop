@@ -92,7 +92,7 @@ struct Args {
     #[arg(long, value_name = "G")]
     turn_gain: Option<f64>,
     /// Scale of the eye's distance change around --z-ref-mm, 0..=2: 1 = true window, less =
-    /// leaning in or out zooms less (default 0.5). Overrides `[viewpoint] z_gain`.
+    /// leaning in or out zooms less (default 0.7). Overrides `[viewpoint] z_gain`.
     #[arg(long, value_name = "G")]
     z_gain: Option<f64>,
     /// The eye distance (mm) that --z-gain leaves alone (default 600). Overrides `[viewpoint]

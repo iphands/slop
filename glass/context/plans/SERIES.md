@@ -75,7 +75,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 - After **07**: `glass-window --view world|pip` shows a dummy user + laptop matching the real head's motion on every axis; keys 1/2/P/Tab switch views live.
 - After **11**: on cosmo, `glassd` with no flags tracks from the C615 (YUYV 640x480); `glass-cat --check` ok.
 - After **13**: turning the head in front of `glass-window` slides the scene 40 % as much as a true window; `,` / `.` or `--turn-gain` change it.
-- After **14**: every client gets the corrected eye from glassd with no change of its own; `glass-cat --raw` shows the uncorrected one; `glass-cat --set` or the window's keys change the gains for all (defaults 0.5).
+- After **14**: every client gets the corrected eye from glassd with no change of its own; `glass-cat --raw` shows the uncorrected one; `glass-cat --set` or the window's keys change the gains for all (defaults: turn 0.5, z 0.7).
 - After **15**: `glassd` can be left running: with no client the camera is off and it uses no CPU; a client gets data ~1.2 s after connecting.
 - After **08**: `glassd --replay <clip> --replay-fps 30|60|120` tracks a recorded face with no one at the camera; `tools/replay_signs.py` checks every axis sign.
 

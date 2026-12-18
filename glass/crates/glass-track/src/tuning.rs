@@ -18,9 +18,9 @@ use crate::filter::{OneEuro3, OneEuroParams, Smoother};
 /// Neck pivot → eye midpoint, head axes (+X right ear, +Y up, +Z out of the back of the head), m.
 /// Fitted to one person's recorded turns and nods (Plan 13 T2, 2026-12-18): provisional.
 pub const PIVOT_TO_EYES: Vector3<f64> = Vector3::new(0.0, 0.070, -0.118);
-/// Both gains: the user's pick after trying them live (Plan 14 T5, 2026-12-18).
+/// Both gains: the user's picks after trying them live (2026-12-18; `z_gain` was 0.5 at first).
 pub const DEFAULT_TURN_GAIN: f64 = 0.5;
-pub const DEFAULT_Z_GAIN: f64 = 0.5;
+pub const DEFAULT_Z_GAIN: f64 = 0.7;
 pub const DEFAULT_Z_REF_M: f64 = 0.6;
 
 /// The correction settings (`[viewpoint]` in `glass.toml`).

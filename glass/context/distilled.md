@@ -360,7 +360,7 @@ not a G3 verdict.
   `pose_log` + `tools/turn_fit.py`; Plan 13 tracker). **Provisional.** Turns of 24.5° / −29.9° moved x
   by −49 / +53 mm, and by +2 / −1 mm with the swing removed. Continuous ±32° shaking: 51 → 4.6 mm RMS.
 - **glassd** removes half of the swing by default (`turn_gain` 0.5, the user's live pick; 0.4 earlier the same
-  day): a 25–30° turn then moves the published eye ~25 mm. `z_gain` defaults to 0.5 too. *(Corrected 2026-12-18, Plan 14: Plan 13 had put this in
+  day): a 25–30° turn then moves the published eye ~25 mm. `z_gain` defaults to 0.7 (0.5 for part of 2026-12-18). *(Corrected 2026-12-18, Plan 14: Plan 13 had put this in
   `glass-window` only, on the reasoning that `viewpoint` must stay the true eye midpoint. The user's
   contract is the opposite: the default stream is corrected for every client, and the true midpoint is in
   the raw block, `smooth_viewpoint`.)*
