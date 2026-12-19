@@ -105,6 +105,7 @@ Experiments and toys:
 | Dir | What |
 |---|---|
 | `qcontainer/` | Fedora images of optimized Quake II dedicated servers (Fedora pinned for SONAME parity), published as `iphands/quake2` (`yquake`, `q2repro`) |
+| `idtech/` | id Tech 4 and 4.5 game engine experiments |
 | `rt/ascii-rt-glm5/` | Terminal ray tracer — Vulkan rendering with Unicode half-blocks and a CPU fallback |
 | `rt/rt-rs/` | Hardware ray tracing over Vulkan KHR (BLAS/TLAS). **WIP:** pipeline setup and image output still TODO |
 | `statusline/` | Fork of ClaudeCodeStatusLine (upstream pinned at v1.4.5), showing the full working directory path |
