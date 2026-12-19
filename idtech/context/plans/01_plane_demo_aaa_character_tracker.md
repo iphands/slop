@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 30% complete (3/10 tasks)
+- Status: 40% complete (4/10 tasks)
 - Start date: 2026-12-19
 - Plan: `context/plans/01_plane_demo_aaa_character.md`
 - Evidence: `model_scratch/plane-demo/` (bios, renders, contact/winner sheets), `games/plane-demo/assets/<winner>.pdm`, headless PPMs in `/tmp/plane-*.ppm` (looked at, not just written), `--self-test` output. Headless environment: lavapipe `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`.
@@ -27,7 +27,7 @@
 | 1 | T1: Export contract, budgets, scratch hygiene | `.gitignore`, `model_scratch/plane-demo/README.md` | done | Render rig smoke-tested on default Cube (6 PNGs, TRIS 12, HEIGHT_M 2.000); started state flipped |
 | 2 | T2: Prototype 1 — Kess (humanoid/mech) | `model_scratch/plane-demo/kess/` | done | 368 tris, HEIGHT_M 1.750; front/three-quarter looked at — broad-shoulder taper + visor read |
 | 3 | T3: Prototype 2 — Sable (quadruped/drone-creature) | `model_scratch/plane-demo/sable/` | done | 380 tris, HEIGHT_M 1.400 (stalk tip); side view looked at — low quadruped reads |
-| 4 | T4: Prototype 3 — Ferryman (tall/slender) | `model_scratch/plane-demo/ferryman/` | pending | |
+| 4 | T4: Prototype 3 — Ferryman (tall/slender) | `model_scratch/plane-demo/ferryman/` | done | 284 tris, HEIGHT_M 2.380; first build had floating head/cap — fixed heights, re-rendered |
 | 5 | T5: Review packet and pick | `tools/blender/make_contact_sheet.py`, `model_scratch/plane-demo/contact-sheet.png` | pending | Pick must be recorded here, not just in chat |
 | 6 | T6: Binary export script | `tools/blender/export_character.py`, `games/plane-demo/assets/<winner>.pdm` | pending | |
 | 7 | T7: Loader, vertex format, texture/descriptor plumbing | `games/plane-demo/src/main.cpp` | pending | Confirm device limits; share descriptor layout with `worldRefPipe` |
@@ -47,6 +47,7 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-19 | `blender --background --python tools/blender/render_views.py -- --object Cube --out-dir /tmp/opencode/rv-smoke --resolution 512` (T1 smoke) | exit 0, 6 PNGs 121–201 KB, TRIS 12, HEIGHT_M 2.000 | 1 | Looked at three-quarter + inscene: framing/mirror/1.8 m reference read correctly |
 | 2026-12-19 | Kess build + 512/full renders via render_views.py (T2) | exit 0, TRIS 368, HEIGHT_M 1.750, 12 PNGs | 1 | Looked at front + three-quarter: shoulder taper, visor, asymmetric arm read |
 | 2026-12-19 | Sable build + 512/full renders via render_views.py (T3) | exit 0, TRIS 380, HEIGHT_M 1.400, 12 PNGs | 1 | Looked at side: low quadruped + stalk + cables read |
+| 2026-12-19 | Ferryman build + 512/full renders via render_views.py (T4) | exit 0, TRIS 284, HEIGHT_M 2.380, 12 PNGs | 2 | 1st build: floating head/cap in front view — fixed heights, re-rendered; tall/slender + headlamp read |
 
 ## Notes / Deviations
 
