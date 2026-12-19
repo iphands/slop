@@ -39,6 +39,22 @@ section**, which always stays last. Keep it dense.
   `pickPhysicalDevice`). `WorldPush` is 128 B, so push-constant headroom is
   2x; the assert in T7 compares against `sizeof(WorldPush)`, not a literal.
 
+## AO bake headless on this machine [LIVE 2026-12-19]
+
+- Blender 5.3.1: `bpy.ops.object.bake(type='AO', target='IMAGE_TEXTURES',
+  use_clear=True)` works headless with `scene.render.engine='CYCLES'`,
+  CPU, 32 samples. EEVEE cannot bake AO.
+- The baked object must be the **active** object (`view_layer.objects.active`),
+  not just selected — baking with another object active fails with
+  "No active image found". The TexImage node must be selected and set as
+  `node_tree.nodes.active`, linked to the material's Base Color.
+- AO writes **all 4 channels** (RGBA), not RGB-only: capture AO from
+  `.pixels` immediately after bake, then repaint RGB and set alpha = AO.
+- `scene.world.light_settings.distance = 0.75` (character scale) gives real
+  occlusion (cube-on-plane: AO mean 0.575, min 0.0). Spike: `/tmp/opencode/bake_spike2.py`.
+- `smart_project(angle_limit=...)` takes **radians** — `angle_limit=66`
+  clamps to π (no splitting). Use `math.radians(66)`.
+
 ## WorldVertex layout after Plan 01 [REPO]
 
 - `WorldVertex{Vec3 pos, normal, color; float u, v}` = 44 B

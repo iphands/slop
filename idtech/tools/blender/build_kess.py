@@ -114,7 +114,7 @@ def main():
             (0.75, 0.105, 0.105, x, cy, 8),
             (0.95, 0.11, 0.11, x, cy, 8),
         ], HULL)
-        crease_pairs += box(bm, (x, cy - 0.05, 0.07), (0.24, 0.36, 0.16),
+        crease_pairs += box(bm, (x, cy - 0.05, 0.08), (0.29, 0.43, 0.16),
                             DARK, crease=True)  # foot, creased, top embeds
         box(bm, (x, cy - 0.115, 0.35), (0.12, 0.03, 0.22), DARK)  # shin
 
@@ -123,7 +123,7 @@ def main():
         (1.48, 0.084, 0.084, -0.37, 0.0, 8),
         (0.82, 0.069, 0.069, -0.38, -0.02, 8),
     ], HULL)
-    box(bm, (-0.38, -0.02, 0.84), (0.11, 0.14, 0.12), DARK)  # hand, embedded
+    box(bm, (-0.38, -0.02, 0.92), (0.13, 0.17, 0.14), DARK)  # hand, embedded
     rows = loft(bm, [
         (1.48, 0.084, 0.084, 0.37, 0.0, 8),
         (1.12, 0.076, 0.076, 0.39, -0.07, 8),
@@ -131,14 +131,14 @@ def main():
         (0.85, 0.069, 0.069, 0.38, -0.24, 8),
     ], HULL)
     crease_pairs += ring_creases(rows[1])  # elbow articulation
-    box(bm, (0.38, -0.26, 0.82), (0.11, 0.14, 0.12), DARK)  # hand, embedded
+    box(bm, (0.38, -0.26, 0.92), (0.13, 0.17, 0.14), DARK)  # hand, embedded
 
     for sx in (-1, 1):
         # Pauldron: inner edge (0.33 - 0.17 = 0.16) well inside the
         # shoulder ring (0.36) -- attached, not floating.
         loft(bm, [
-            (1.40, 0.17, 0.17, sx * 0.33, 0.0, 8),
-            (1.56, 0.16, 0.16, sx * 0.33, 0.0, 8),
+            (1.38, 0.17, 0.17, sx * 0.30, 0.0, 8),
+            (1.54, 0.16, 0.16, sx * 0.30, 0.0, 8),
         ], DARK)
 
     # Neck: 3 rings, top follows the head offset.
@@ -153,11 +153,13 @@ def main():
         (1.65, 0.12, 0.13, 0.01, -0.01, 12),
         (1.78, 0.115, 0.125, 0.02, -0.02, 12),
     ], HULL)
-    # Visor: rotated with the head turn, protrudes <= 2 cm, creased.
-    crease_pairs += box(bm, (0.02, -0.145, 1.56), (0.24, 0.04, 0.11),
-                        VISOR, crease=True, rot=-0.2)
+    # Visor: eye height (1.62), flat forward, creased. Emission kept
+    # low (0.8): at 3.0 EEVEE blows it to white and the cyan albedo
+    # never reads (T4 image review).
+    crease_pairs += box(bm, (0.0, -0.12, 1.62), (0.12, 0.04, 0.08),
+                        VISOR, crease=True, rot=0.0)
     # Antenna fin: creased box embedded behind the backpack.
-    crease_pairs += box(bm, (0.17, 0.42, 1.44), (0.05, 0.04, 0.30),
+    crease_pairs += box(bm, (0.14, 0.40, 1.42), (0.05, 0.04, 0.30),
                         TRIM, crease=True)
 
     # Chest detail: two plates, one merged grill, two trim strips.
@@ -165,7 +167,7 @@ def main():
     # off with |x|), proud by ~0.02 -- never floating.
     for sx in (-1, 1):
         box(bm, (sx * 0.14, -0.185, 1.30), (0.16, 0.03, 0.28), DARK)
-        box(bm, (sx * 0.20, -0.165, 1.28), (0.03, 0.02, 0.30), TRIM)
+        box(bm, (sx * 0.20, -0.135, 1.28), (0.03, 0.02, 0.30), TRIM)
     box(bm, (0.0, -0.185, 1.13), (0.22, 0.02, 0.08), DARK)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
@@ -178,10 +180,10 @@ def main():
             e.crease = 1.0
     for p in mesh.polygons:
         p.use_smooth = True
-    mesh.materials.append(mat("kess_hull", (0.35, 0.48, 0.40), 0.3, 0.6))
-    mesh.materials.append(mat("kess_dark", (0.13, 0.16, 0.15), 0.4, 0.5))
-    mesh.materials.append(mat("kess_visor", (0.45, 0.98, 1.0), 0.2, 0.2, emission=3.0))
-    mesh.materials.append(mat("kess_trim", (1.0, 0.62, 0.15), 0.2, 0.4, emission=1.8))
+    mesh.materials.append(mat("kess_hull", (0.35, 0.48, 0.40), 0.3, 0.7))
+    mesh.materials.append(mat("kess_dark", (0.13, 0.16, 0.15), 0.4, 0.65))
+    mesh.materials.append(mat("kess_visor", (0.45, 0.98, 1.0), 0.2, 0.2, emission=0.8))
+    mesh.materials.append(mat("kess_trim", (1.0, 0.62, 0.15), 0.2, 0.4, emission=0.6))
 
     obj = bpy.data.objects.new("kess", mesh)
     bpy.context.scene.collection.objects.link(obj)
@@ -192,7 +194,9 @@ def main():
     obj.select_set(True)
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.smart_project(angle_limit=66, island_margin=0.02)
+    # angle_limit is in radians (66 -> clamped to pi = no splitting).
+    bpy.ops.uv.smart_project(angle_limit=math.radians(66),
+                             island_margin=0.02)
     bpy.ops.object.mode_set(mode="OBJECT")
     # Atlas placeholder: kept alive via Roughness link + pack (pitfalls.md).
     img = bpy.data.images.new("kess_atlas", 1024, 1024)

@@ -227,7 +227,7 @@ Expected: six studio views + closeups written; **look at the paired packet** —
 - [x] T1: v1 build script committed; `kess_v1.blend` backed up (ignored); proportions sheet with measurements on disk
 - [x] T2: blockout passes silhouette (black-on-white) and clay gates; TRIS ≤10,000; `--self-test` all PASS
 - [x] T3: no polygons with `loop_total > 4`; clay turntable shows weight shift, attached limbs, pose
-- [ ] T4: AO bake spike recorded in `distilled.md`; 1024 px closeups show panel lines/wear/AO, not flat colour
+- [x] T4: AO bake spike recorded in `distilled.md`; 1024 px closeups show panel lines/wear/AO, not flat colour (image review approved by neckbeard + hoodie; AO-in-alpha wiring carried to T5)
 - [ ] T5: exporter dumps real atlas pixels; tri cap 10,000 in exporter + loader + self-test; mirror PPM shows painted, AO-darkened Kess
 - [ ] T6: rim light + closeups in harness; paired review packet on disk; reviewer verdict recorded; full project gate passes
 - [ ] All: the project gate (Rule A) passes on the final commit
