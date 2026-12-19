@@ -855,6 +855,7 @@ struct MirrorPush {
 class Renderer {
   public:
     bool headless = false;
+    SDL_Window* window = nullptr;
     std::uint32_t width = 640, height = 360;
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
@@ -884,6 +885,14 @@ class Renderer {
                       mirrorLayout = VK_NULL_HANDLE, hudLayout = VK_NULL_HANDLE;
     VkPipeline worldPipe = VK_NULL_HANDLE, vmPipe = VK_NULL_HANDLE,
                mirrorPipe = VK_NULL_HANDLE, hudPipe = VK_NULL_HANDLE;
+    // Dedicated variants bound to the reflection render pass: reusing a
+    // pipeline across render passes is only legal when the passes are
+    // compatible, and real drivers reject the finalLayout difference.
+    VkPipeline worldRefPipe = VK_NULL_HANDLE, vmRefPipe = VK_NULL_HANDLE;
+    VkImage swapDepthImage = VK_NULL_HANDLE;
+    VkImageView swapDepthView = VK_NULL_HANDLE;
+    VkDeviceMemory swapDepthMem = VK_NULL_HANDLE;
+    bool needsSwapchainRecreate = false;
     VkDescriptorSetLayout mirrorSetLayout = VK_NULL_HANDLE, hudSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool mirrorPool = VK_NULL_HANDLE, hudPool = VK_NULL_HANDLE;
     VkDescriptorSet mirrorSet = VK_NULL_HANDLE, hudSet = VK_NULL_HANDLE;
@@ -904,6 +913,7 @@ class Renderer {
 
     void init(bool isHeadless, SDL_Window* window) {
         headless = isHeadless;
+        this->window = window;
         geometry = buildGeometry();
         createInstance(window);
         pickPhysicalDevice();
@@ -961,25 +971,57 @@ class Renderer {
         }
         std::vector<VkPhysicalDevice> devices(count);
         VK_CHECK(vkEnumeratePhysicalDevices(instance, &count, devices.data()));
+        // Score devices: real GPUs first, software renderers last, so a
+        // broken or virtual device is not picked just for being enumerated
+        // first. The queue family must do graphics (and present, if needed).
+        int bestScore = -1;
         for (auto pd : devices) {
+            VkPhysicalDeviceProperties props;
+            vkGetPhysicalDeviceProperties(pd, &props);
+            int score = 0;
+            switch (props.deviceType) {
+                case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: score = 100; break;
+                case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: score = 60; break;
+                case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: score = 30; break;
+                case VK_PHYSICAL_DEVICE_TYPE_CPU: score = 10; break;
+                default: score = 1; break;
+            }
+            if (!headless) {
+                std::uint32_t extCount = 0;
+                vkEnumerateDeviceExtensionProperties(pd, nullptr, &extCount, nullptr);
+                std::vector<VkExtensionProperties> exts(extCount);
+                vkEnumerateDeviceExtensionProperties(pd, nullptr, &extCount, exts.data());
+                bool hasSwapchain = false;
+                for (const auto& e : exts) {
+                    if (std::strcmp(e.extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0) {
+                        hasSwapchain = true;
+                    }
+                }
+                if (!hasSwapchain) continue;
+            }
             std::uint32_t families = 0;
             vkGetPhysicalDeviceQueueFamilyProperties(pd, &families, nullptr);
-            std::vector<VkQueueFamilyProperties> props(families);
-            vkGetPhysicalDeviceQueueFamilyProperties(pd, &families, props.data());
+            std::vector<VkQueueFamilyProperties> queueProps(families);
+            vkGetPhysicalDeviceQueueFamilyProperties(pd, &families, queueProps.data());
             for (std::uint32_t i = 0; i < families; ++i) {
-                if (!(props[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) continue;
+                if (!(queueProps[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) continue;
                 if (surface) {
                     VkBool32 present = VK_FALSE;
                     vkGetPhysicalDeviceSurfaceSupportKHR(pd, i, surface, &present);
                     if (!present) continue;
                 }
-                physical = pd;
-                queueFamily = i;
-                return;
+                if (score > bestScore) {
+                    bestScore = score;
+                    physical = pd;
+                    queueFamily = i;
+                }
+                break;  // first graphics family on this device is enough
             }
         }
-        std::fprintf(stderr, "No suitable Vulkan queue family found.\n");
-        std::exit(1);
+        if (physical == VK_NULL_HANDLE) {
+            std::fprintf(stderr, "No suitable Vulkan device found.\n");
+            std::exit(1);
+        }
     }
 
     void createDevice(SDL_Window* window) {
@@ -1164,6 +1206,22 @@ class Renderer {
     }
 
     void createSwapchain(SDL_Window* window) {
+        // Tear down any previous swapchain (and the extent-matched reflection
+        // target) so this can be reused for recreation after a resize.
+        if (swapchain) {
+            for (auto fb : swapFrames) vkDestroyFramebuffer(device, fb, nullptr);
+            for (auto v : swapViews) vkDestroyImageView(device, v, nullptr);
+            swapFrames.clear();
+            swapViews.clear();
+            if (swapDepthView) vkDestroyImageView(device, swapDepthView, nullptr);
+            if (swapDepthImage) vkDestroyImage(device, swapDepthImage, nullptr);
+            if (swapDepthMem) vkFreeMemory(device, swapDepthMem, nullptr);
+            swapDepthView = VK_NULL_HANDLE;
+            swapDepthImage = VK_NULL_HANDLE;
+            swapDepthMem = VK_NULL_HANDLE;
+            vkDestroySwapchainKHR(device, swapchain, nullptr);
+            swapchain = VK_NULL_HANDLE;
+        }
         VkSurfaceCapabilitiesKHR caps;
         vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, &caps);
         std::uint32_t fmtCount = 0;
@@ -1213,21 +1271,38 @@ class Renderer {
         vkGetSwapchainImagesKHR(device, swapchain, &imageCount, nullptr);
         swapImages.resize(imageCount);
         vkGetSwapchainImagesKHR(device, swapchain, &imageCount, swapImages.data());
-        swapViews.clear();
-        swapFrames.clear();
-        // Depth target for swapchain frames.
-        VkImage depthImage;
-        VkDeviceMemory depthMem;
+        // Depth target shared by all swapchain framebuffers (renders are
+        // sequential, so one depth image is enough).
         createImage(width, height, VK_FORMAT_D32_SFLOAT,
-                    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, depthImage, depthMem);
-        VkImageView depthView = makeView(depthImage, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT);
+                    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, swapDepthImage,
+                    swapDepthMem);
+        swapDepthView = makeView(swapDepthImage, VK_FORMAT_D32_SFLOAT,
+                                 VK_IMAGE_ASPECT_DEPTH_BIT);
         for (auto img : swapImages) {
             VkImageView view = makeView(img, swapFormat, VK_IMAGE_ASPECT_COLOR_BIT);
             swapViews.push_back(view);
-            swapFrames.push_back(makeFramebuffer(mainPass, view, depthView));
+            swapFrames.push_back(makeFramebuffer(mainPass, view, swapDepthView));
         }
-        // Keep depth image alive for the swapchain lifetime (demo scope).
-        (void)depthImage;
+    }
+
+    void updateMirrorDescriptor() {
+        VkDescriptorImageInfo reflInfo{reflSampler, reflColorView,
+                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = mirrorSet;
+        write.dstBinding = 0;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = &reflInfo;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    }
+
+    void recreateSwapchain() {
+        VK_CHECK(vkDeviceWaitIdle(device));
+        createSwapchain(window);
+        updateMirrorDescriptor();
+        needsSwapchainRecreate = false;
     }
 
     VkShaderModule makeShader(const unsigned char* code, std::size_t size) {
@@ -1260,7 +1335,7 @@ class Renderer {
                             std::size_t fragSize,
                             const std::vector<VkVertexInputBindingDescription>& bindings,
                             const std::vector<VkVertexInputAttributeDescription>& attrs,
-                            bool depthTest, bool cullBack = true) {
+                            VkRenderPass pass, bool depthTest, bool cullBack = true) {
         VkShaderModule vs = makeShader(vertCode, vertSize);
         VkShaderModule fs = makeShader(fragCode, fragSize);
         VkPipelineShaderStageCreateInfo stages[2]{};
@@ -1322,7 +1397,7 @@ class Renderer {
         info.pDepthStencilState = &depth;
         info.pColorBlendState = &cb;
         info.layout = layout;
-        info.renderPass = mainPass;  // all pipelines share subpass 0 layout
+        info.renderPass = pass;
         VkPipeline pipeline;
         VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline));
         vkDestroyShaderModule(device, vs, nullptr);
@@ -1341,7 +1416,11 @@ class Renderer {
             {2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(WorldVertex, color)},
         };
         worldPipe = makePipeline(worldLayout, world_vert_spv, world_vert_spv_len,
-                                 world_frag_spv, world_frag_spv_len, {wb}, wattrs, true);
+                                 world_frag_spv, world_frag_spv_len, {wb}, wattrs, mainPass,
+                                 true);
+        worldRefPipe = makePipeline(worldLayout, world_vert_spv, world_vert_spv_len,
+                                    world_frag_spv, world_frag_spv_len, {wb}, wattrs,
+                                    reflectionPass, true);
 
         VkPushConstantRange vmPc{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                  0, sizeof(VmPush)};
@@ -1352,7 +1431,11 @@ class Renderer {
             {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(VmVertex, color)},
         };
         vmPipe = makePipeline(vmLayout, viewmodel_vert_spv, viewmodel_vert_spv_len,
-                              viewmodel_frag_spv, viewmodel_frag_spv_len, {vb}, vattrs, false);
+                              viewmodel_frag_spv, viewmodel_frag_spv_len, {vb}, vattrs,
+                              mainPass, false);
+        vmRefPipe = makePipeline(vmLayout, viewmodel_vert_spv, viewmodel_vert_spv_len,
+                                 viewmodel_frag_spv, viewmodel_frag_spv_len, {vb}, vattrs,
+                                 reflectionPass, false);
 
         VkDescriptorSetLayoutBinding binding{};
         binding.binding = 0;
@@ -1374,7 +1457,8 @@ class Renderer {
             {1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(MirrorVertex, u)},
         };
         mirrorPipe = makePipeline(mirrorLayout, mirror_vert_spv, mirror_vert_spv_len,
-                                  mirror_frag_spv, mirror_frag_spv_len, {mb}, mattrs, true);
+                                  mirror_frag_spv, mirror_frag_spv_len, {mb}, mattrs, mainPass,
+                                  true);
 
         hudLayout = makeLayout(nullptr, 0, hudSetLayout);
         VkVertexInputBindingDescription hb{0, sizeof(HudVertex), VK_VERTEX_INPUT_RATE_VERTEX};
@@ -1385,7 +1469,7 @@ class Renderer {
             {3, 0, VK_FORMAT_R32_SFLOAT, offsetof(HudVertex, textured)},
         };
         hudPipe = makePipeline(hudLayout, hud_vert_spv, hud_vert_spv_len, hud_frag_spv,
-                               hud_frag_spv_len, {hb}, hattrs, false, false);
+                               hud_frag_spv_len, {hb}, hattrs, mainPass, false, false);
     }
 
     VkSampler makeSampler() {
@@ -1427,17 +1511,15 @@ class Renderer {
         alloc.descriptorPool = hudPool;
         alloc.pSetLayouts = &hudSetLayout;
         VK_CHECK(vkAllocateDescriptorSets(device, &alloc, &hudSet));
-        VkDescriptorImageInfo reflInfo{reflSampler, reflColorView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        updateMirrorDescriptor();
+        VkDescriptorImageInfo fontInfo{fontSampler, fontView,
+                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet write{};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = mirrorSet;
+        write.dstSet = hudSet;
         write.dstBinding = 0;
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        write.pImageInfo = &reflInfo;
-        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
-        VkDescriptorImageInfo fontInfo{fontSampler, fontView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        write.dstSet = hudSet;
         write.pImageInfo = &fontInfo;
         vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
     }
@@ -1525,7 +1607,8 @@ class Renderer {
         VK_CHECK(vkMapMemory(device, stagingMem, 0, img.size(), 0, &mapped));
         std::memcpy(mapped, img.data(), img.size());
         vkUnmapMemory(device, stagingMem);
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        VkCommandBufferBeginInfo begin{};
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         VK_CHECK(vkBeginCommandBuffer(cmd, &begin));
         VkImageMemoryBarrier barrier{};
         barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -1585,7 +1668,8 @@ class Renderer {
 
     // -- rendering ----------------------------------------------------------
     void beginPass(VkRenderPass pass, VkFramebuffer frame) {
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        VkCommandBufferBeginInfo begin{};
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         VK_CHECK(vkBeginCommandBuffer(cmd, &begin));
         std::array<VkClearValue, 2> clears{};
         clears[0].color.float32[0] = 0.015f;
@@ -1615,7 +1699,8 @@ class Renderer {
 
     void drawWorldSet(const Mat4& viewProj, const Vec3& camPos, bool reflection,
                       const Game& g) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipe);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          reflection ? worldRefPipe : worldPipe);
         WorldPush push{};
         push.mvp = viewProj;
         if (reflection) {
@@ -1671,8 +1756,9 @@ class Renderer {
         }
     }
 
-    void drawGun(const Mat4& proj, float flipX, const Game& g) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vmPipe);
+    void drawGun(const Mat4& proj, float flipX, const Game& g, bool reflection = false) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          reflection ? vmRefPipe : vmPipe);
         VmPush push{};
         push.proj = proj;
         push.offset[0] = 0.0f;
@@ -1694,7 +1780,7 @@ class Renderer {
         Mat4 view = matLookAt(eye, eye + fwd, {0, 1, 0});
         Mat4 viewProj = matMultiply(proj, view);
         drawWorldSet(viewProj, eye, true, g);
-        drawGun(proj, -1.0f, g);
+        drawGun(proj, -1.0f, g, true);
         vkCmdEndRenderPass(cmd);
         VK_CHECK(vkEndCommandBuffer(cmd));
         VkSubmitInfo submit{};
@@ -1762,7 +1848,16 @@ class Renderer {
             present.swapchainCount = 1;
             present.pSwapchains = &swapchain;
             present.pImageIndices = &swapIndex;
-            VK_CHECK(vkQueuePresentKHR(queue, &present));
+            VkResult pr = vkQueuePresentKHR(queue, &present);
+            if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) {
+                needsSwapchainRecreate = true;
+            } else if (pr != VK_SUCCESS) {
+                std::fprintf(stderr,
+                             "vkQueuePresentKHR failed: %d (device lost if 1000001003)\n",
+                             static_cast<int>(pr));
+                std::exit(1);
+            }
+            if (needsSwapchainRecreate) recreateSwapchain();
         }
     }
 
@@ -1771,10 +1866,15 @@ class Renderer {
         VkResult r = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, VK_NULL_HANDLE,
                                            VK_NULL_HANDLE, &index);
         if (r == VK_ERROR_OUT_OF_DATE_KHR) {
-            std::fprintf(stderr, "Swapchain out of date (resize not handled in demo).\n");
+            recreateSwapchain();
+            r = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, VK_NULL_HANDLE,
+                                      VK_NULL_HANDLE, &index);
+        }
+        if (r == VK_SUBOPTIMAL_KHR) needsSwapchainRecreate = true;
+        if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+            std::fprintf(stderr, "vkAcquireNextImageKHR failed: %d\n", static_cast<int>(r));
             std::exit(1);
         }
-        VK_CHECK(r);
         return index;
     }
 
@@ -1799,7 +1899,8 @@ class Renderer {
                                                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         VK_CHECK(vkAllocateMemory(device, &alloc, nullptr, &memory));
         VK_CHECK(vkBindBufferMemory(device, buffer, memory, 0));
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        VkCommandBufferBeginInfo begin{};
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         VK_CHECK(vkBeginCommandBuffer(cmd, &begin));
         VkBufferImageCopy region{};
         region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
