@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 10% complete (1/10 tasks)
+- Status: 20% complete (2/10 tasks)
 - Start date: 2026-12-19
 - Plan: `context/plans/01_plane_demo_aaa_character.md`
 - Evidence: `model_scratch/plane-demo/` (bios, renders, contact/winner sheets), `games/plane-demo/assets/<winner>.pdm`, headless PPMs in `/tmp/plane-*.ppm` (looked at, not just written), `--self-test` output. Headless environment: lavapipe `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`.
@@ -25,7 +25,7 @@
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
 | 1 | T1: Export contract, budgets, scratch hygiene | `.gitignore`, `model_scratch/plane-demo/README.md` | done | Render rig smoke-tested on default Cube (6 PNGs, TRIS 12, HEIGHT_M 2.000); started state flipped |
-| 2 | T2: Prototype 1 — Kess (humanoid/mech) | `model_scratch/plane-demo/kess/` | pending | |
+| 2 | T2: Prototype 1 — Kess (humanoid/mech) | `model_scratch/plane-demo/kess/` | done | 368 tris, HEIGHT_M 1.750; front/three-quarter looked at — broad-shoulder taper + visor read |
 | 3 | T3: Prototype 2 — Sable (quadruped/drone-creature) | `model_scratch/plane-demo/sable/` | pending | |
 | 4 | T4: Prototype 3 — Ferryman (tall/slender) | `model_scratch/plane-demo/ferryman/` | pending | |
 | 5 | T5: Review packet and pick | `tools/blender/make_contact_sheet.py`, `model_scratch/plane-demo/contact-sheet.png` | pending | Pick must be recorded here, not just in chat |
@@ -45,6 +45,7 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-19 | `./games/plane-demo/build/plane-demo --self-test` (pre-plan baseline) | exit 0, 18× `PASS:` | 1 | Player is box-built (`part()` at `src/main.cpp:637+`) — see plan Context |
 | 2026-12-19 | Blender MCP probe (`execute_blender_code`) | Blender 5.3.1, default scene, EEVEE | 1 | `blender` CLI also on PATH |
 | 2026-12-19 | `blender --background --python tools/blender/render_views.py -- --object Cube --out-dir /tmp/opencode/rv-smoke --resolution 512` (T1 smoke) | exit 0, 6 PNGs 121–201 KB, TRIS 12, HEIGHT_M 2.000 | 1 | Looked at three-quarter + inscene: framing/mirror/1.8 m reference read correctly |
+| 2026-12-19 | Kess build + 512/full renders via render_views.py (T2) | exit 0, TRIS 368, HEIGHT_M 1.750, 12 PNGs | 1 | Looked at front + three-quarter: shoulder taper, visor, asymmetric arm read |
 
 ## Notes / Deviations
 

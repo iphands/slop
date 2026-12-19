@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 01** — plane-demo AAA character: in progress, 1/10 tasks done; next T2 (Prototype Kess).
+- **Plan 01** — plane-demo AAA character: in progress, 2/10 tasks done; next T3 (Prototype Sable).
 
 ## Plans <!-- hp:plans -->
 

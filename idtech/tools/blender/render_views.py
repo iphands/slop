@@ -102,7 +102,8 @@ def make_camera(scene, name, pos, target, lens=35.0):
 
 
 def render_view(scene, out_dir, view, res):
-    path = os.path.join(out_dir, f"render_{view}.png")
+    suffix = "_full" if res == 2048 else ""
+    path = os.path.join(out_dir, f"render_{view}{suffix}.png")
     scene.render.filepath = path
     bpy.ops.render.render(write_still=True)
     if not os.path.isfile(path) or os.path.getsize(path) <= 4096:
