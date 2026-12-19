@@ -1,0 +1,100 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "gcc-debug",
+      "displayName": "GCC debug with hardening",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/gcc-debug",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "IDTECH_SAFETY_ASAN_UBSAN": "OFF"
+      }
+    },
+    {
+      "name": "gcc-release",
+      "displayName": "GCC release with hardening",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/gcc-release",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_BUILD_TYPE": "Release",
+        "IDTECH_SAFETY_HARDENING": "ON"
+      }
+    },
+    {
+      "name": "clang-debug",
+      "displayName": "Clang debug with ASan/UBSan and clang-tidy",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/clang-debug",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "IDTECH_SAFETY_ASAN_UBSAN": "ON",
+        "IDTECH_SAFETY_CLANG_TIDY": "ON"
+      }
+    },
+    {
+      "name": "clang-tsan",
+      "displayName": "Clang debug with TSan",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/clang-tsan",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "IDTECH_SAFETY_ASAN_UBSAN": "OFF",
+        "IDTECH_SAFETY_TSAN": "ON",
+        "IDTECH_SAFETY_CLANG_TIDY": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "gcc-debug",
+      "configurePreset": "gcc-debug"
+    },
+    {
+      "name": "gcc-release",
+      "configurePreset": "gcc-release"
+    },
+    {
+      "name": "clang-debug",
+      "configurePreset": "clang-debug"
+    },
+    {
+      "name": "clang-tsan",
+      "configurePreset": "clang-tsan"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "gcc-debug",
+      "configurePreset": "gcc-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "gcc-release",
+      "configurePreset": "gcc-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "clang-debug",
+      "configurePreset": "clang-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "clang-tsan",
+      "configurePreset": "clang-tsan",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
