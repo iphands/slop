@@ -1,6 +1,6 @@
 # Plan 01 — plane-demo AAA character
 
-> **Status**: in-progress
+> **Status**: done
 > **Created**: 2026-12-19
 > **Depends on**: N/A
 > **Goal**: One Blender-made, textured character renders correctly in `plane-demo` — including in the mirror reflection — replacing the box-built player body, with the prototype choice recorded on evidence.
@@ -285,12 +285,12 @@ Expected: **look at the PPM** — hangar and mirror character show softer, less 
 
 ## Open Questions / Risks
 
-1. **Risk: 5k tris / 1024 atlas cannot read as "AAA".** *Mitigation*: silhouette + material zones + emissive trim are the cheap wins; if the refined winner still reads flat in-game, record it as a tracker deviation and defer texture resolution (not the pipeline) to Plan 02 — do not silently raise the caps mid-plan.
-2. **Risk: MCP drops mid-plan.** *Mitigation*: modelling may use MCP, but every task's Verify runs through `blender --background` + committed scripts. If MCP is unavailable, fall back to Blender Python scripts written to disk.
-3. **Risk: reflection-pass double cost with a textured character.** *Mitigation*: character is reflection-pass-only (current player-body behaviour), so main-pass cost is unchanged. Half-resolution reflection is a deferred candidate (Follow-up) — decide from measured behaviour, not vibes.
-4. **Risk: push-constant / descriptor regression breaks the mirror.** *Mitigation*: T7 queries device limits; `worldPipe`/`worldRefPipe` already share `worldLayout`, so T7's headless smoke proves the set is bound in both draw paths; T8's gate is a looked-at PPM, not just `--self-test`.
-5. **Question: which prototype wins?** *How we'll settle it*: T5 — neckbeard + hoodie review of bios/renders + contact sheet, pick recorded in the tracker. No pick, no T6.
-6. **Question: asset path convention.** *How we'll settle it*: T7/T8 — `--assets` flag defaulting relative to the executable; gate commands updated in the same commit (Rule A.5).
+1. ~~**Risk: 5k tris / 1024 atlas cannot read as "AAA".**~~ RESOLVED (T9): refined Kess is 3,388 tris on one 1024 atlas and reads in the mirror (bevels + trim + visor). Caps held, not raised.
+2. ~~**Risk: MCP drops mid-plan.**~~ RESOLVED (T1–T4): all modelling and rendering ran via `blender --background` scripts; no MCP session was needed. Every Verify was CLI/script-based.
+3. ~~**Risk: reflection-pass double cost with a textured character.**~~ deferred — half-resolution reflection: character stayed reflection-pass-only, headless renders stayed fast; no measurement justified the change. Follow-up retained for Plan 02.
+4. ~~**Risk: push-constant / descriptor regression breaks the mirror.**~~ RESOLVED (T7/T8): lavapipe limits 256/32768 asserted; headless smoke + looked-at mirror PPM passed.
+5. ~~**Question: which prototype wins?**~~ RESOLVED (T5): **kess** — neckbeard + hoodie unanimous.
+6. ~~**Question: asset path convention.**~~ RESOLVED (T7): `--assets <dir>`, default `/proc/self/exe` parent + `/../assets`; gate commands updated in T7/T8 commits.
 
 ---
 
@@ -306,6 +306,6 @@ Expected: **look at the PPM** — hangar and mirror character show softer, less 
 - [x] T8: headless PPM shows the textured rough winner in the mirror (looked at, not just written)
 - [x] T9: refined winner ≤5,000 tris, re-exported by script, in-game PPM looked at, before/after sheet on disk
 - [x] T10: ambient PPM looked at vs refined PPM; self-test all PASS
-- [ ] All: the project gate (Rule A) passes on the final commit
-- [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
-- [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
+- [x] All: the project gate (Rule A) passes on the final commit
+- [x] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
+- [x] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)

@@ -17,6 +17,36 @@ section**, which always stays last. Keep it dense.
 - What it means for this project.
 -->
 
+## PDM1 character asset format [REPO][LIVE 2026-12-19]
+
+- Little-endian binary: header `<4sIIIII` (magic `PDM1`, version 1,
+  vert_count, index_count, tex_w, tex_h), per-vertex `float3 pos, float3
+  normal, float2 uv` (32 B, no colour — loader synthesizes white), `uint32`
+  indices, one raw RGBA8 atlas. Row 0 of the blob is Blender's bottom row
+  (v=0); dump `image.pixels` as-is, no row flip.
+- Blender (Z-up, facing -Y) -> plane-demo (Y-up, facing -z) via
+  `(x, y, z) -> (x, z, y)` with index winding reversed exactly once
+  (reflection); normals get the same swap, no sign flip. Evidence:
+  `tools/blender/export_character.py`, T6/T8 mirror shots looked at.
+- Budgets enforced at export and in `--self-test`: <=5000 tris, atlas
+  <=1024x1024, UVs in [0,1], `idx % 3 == 0`, `max(idx) < vert_count`.
+- Asset resolution: `--assets <dir>`, default `/proc/self/exe` parent +
+  `/../assets` (`games/plane-demo/assets/`), CWD-independent.
+
+## Lavapipe device limits on this machine [LIVE 2026-12-19]
+
+- `maxPushConstantsSize=256`, `maxSamplerAllocationCount=32768` (printed by
+  `pickPhysicalDevice`). `WorldPush` is 128 B, so push-constant headroom is
+  2x; the assert in T7 compares against `sizeof(WorldPush)`, not a literal.
+
+## WorldVertex layout after Plan 01 [REPO]
+
+- `WorldVertex{Vec3 pos, normal, color; float u, v}` = 44 B
+  (`static_assert`). UVs for procedural geometry are projected from
+  position on the dominant face axis (0.5 m/tile) in `addBoxFace`; the
+  floor plane sets them explicitly. Character draws sample the atlas only
+  when `pc.styleFlags > 0.5` (player/mirror pass).
+
 ---
 
 ## Open Questions

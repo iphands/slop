@@ -4,7 +4,7 @@
 
 - Status: 100% complete (10/10 tasks)
 - Start date: 2026-12-19
-- Plan: `context/plans/01_plane_demo_aaa_character.md`
+- Plan: `context/plans/completed/01_plane_demo_aaa_character.md`
 - Evidence: `model_scratch/plane-demo/` (bios, renders, contact/winner sheets), `games/plane-demo/assets/<winner>.pdm`, headless PPMs in `/tmp/plane-*.ppm` (looked at, not just written), `--self-test` output. Headless environment: lavapipe `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`.
 
 ## Resume Instructions
