@@ -1466,6 +1466,13 @@ Hand-writing unified-diff hunk counts can produce a corrupt patch even when the 
 ## Sources
 - idtech: `games/idtech45-spike/patches/001-startup-smoke.patch`, `games/idtech45-spike/build.sh`, `scripts/build-engine.sh`
 
+# Vulkan 2D HUD quads vanish when wound clockwise
+
+A Vulkan graphics pipeline with `VK_CULL_MODE_BACK_BIT` and `VK_FRONT_FACE_COUNTER_CLOCKWISE` culls 2D HUD quads whose vertices are emitted in pixel order (origin top-left, y growing downward): in framebuffer space that winding reads as clockwise, so every HUD triangle is discarded and the screen looks empty even though the vertex data and draw call are correct. 3D geometry wound from its surface normal is unaffected. Disable culling (`VK_CULL_MODE_NONE`) for HUD/viewmodel-style 2D pipelines, or emit quads in counter-clockwise framebuffer order. Debug by drawing one full-screen quad first: if even that is invisible, suspect culling, viewport, or pipeline state before blaming vertex data.
+
+## Sources
+- idtech: `games/halo-plane-demo/src/main.cpp` (`makePipeline`, `HudBuilder`)
+
 # Generic patched-build helpers need fixture tests
 
 A reusable engine-build script that copies a vendor checkout, applies patches, and invokes CMake can fail in ways a single successful engine build does not expose: path resolution that `cd`s into files, Git porcelain flags that do not exist on the installed Git, and empty-array expansion under `set -u`. Validate the helper with a small fake vendor repository and a stubbed CMake before trusting it for real builds; include dirty-vendor refusal, bad-patch refusal, dry-run, and relative-path cases. Keep the real vendor checkout clean throughout.
