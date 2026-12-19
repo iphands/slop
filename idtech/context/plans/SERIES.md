@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-None in progress — next up: Plan 01 (`/hands-plan resume 01`).
+- **Plan 01** — plane-demo AAA character: in progress, 1/10 tasks done; next T2 (Prototype Kess).
 
 ## Plans <!-- hp:plans -->
 
@@ -28,7 +28,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 
 | Plan | Title | Depends on | Status | Notes |
 |------|-------|-----------|--------|-------|
-| 01 | plane-demo AAA character | N/A | pending | Blender prototypes → engine asset path → refined winner in mirror; ≤5k tris, 1024 atlas |
+| 01 | plane-demo AAA character | N/A | in-progress | Blender prototypes → engine asset path → refined winner in mirror; ≤5k tris, 1024 atlas |
 
 
 <!-- Add these sections when they earn their place:

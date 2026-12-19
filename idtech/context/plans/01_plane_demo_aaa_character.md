@@ -1,6 +1,6 @@
 # Plan 01 — plane-demo AAA character
 
-> **Status**: pending
+> **Status**: in-progress
 > **Created**: 2026-12-19
 > **Depends on**: N/A
 > **Goal**: One Blender-made, textured character renders correctly in `plane-demo` — including in the mirror reflection — replacing the box-built player body, with the prototype choice recorded on evidence.
@@ -124,6 +124,7 @@ $ grep -n 'part(' games/plane-demo/src/main.cpp | head -3
 ```bash
 git check-ignore -v model_scratch/plane-demo/kess/render_front_full.png   # → ignored (full-res)
 grep -q 'model_scratch' .gitignore && test -f model_scratch/plane-demo/README.md  # → exit 0
+blender --background --python tools/blender/render_views.py -- --object Cube --out-dir /tmp/opencode/rv-smoke --resolution 512  # → 6 non-empty PNGs, TRIS/HEIGHT_M/WROTE printed
 ./games/plane-demo/build/plane-demo --self-test   # → all PASS (unchanged)
 ```
 Expected: contract + ignore rules on disk, self-test unaffected.
@@ -295,7 +296,7 @@ Expected: **look at the PPM** — hangar and mirror character show softer, less 
 
 ## Verification Checklist
 
-- [ ] T1: `git check-ignore` ignores full-res renders; `model_scratch/plane-demo/README.md` states format, coordinate contract, and caps
+- [x] T1: `git check-ignore` ignores full-res renders; `model_scratch/plane-demo/README.md` states format, coordinate contract, and caps
 - [ ] T2: six renders + bio for Kess exist; tri count ≤5,000; `--self-test` all PASS
 - [ ] T3: six renders + bio for Sable exist; tri count ≤5,000; `--self-test` all PASS
 - [ ] T4: six renders + bio for Ferryman exist; tri count ≤5,000; `--self-test` all PASS

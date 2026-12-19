@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Shared review-render rig for plane-demo character prototypes (Plan 01, T1).
+
+Run as:  blender --background <blend> --python tools/blender/render_views.py -- \
+             --object <name> --out-dir <dir> [--resolution 512|full]
+
+Produces render_front / render_threequarter / render_side / render_back /
+render_inscene / render_beauty.png in --out-dir.
+
+Rules (frozen in model_scratch/plane-demo/README.md):
+- NEVER save the .blend: backdrop objects and RV_* lights/cameras are
+  in-memory only. A saved backdrop mesh would corrupt the <=5000 tri-count
+  verify, which counts every MESH object in the file.
+- Studio views (front/threequarter/side/back/beauty) frame by bounding
+  sphere at ~60% of frame height. Inscene uses a FIXED camera (no
+  normalisation) so the 1.8 m reference keeps scale honest.
+- Exactly one mesh object named <name>, Blender Z-up, origin at feet,
+  facing -Y.
+"""
+
+import argparse
+import math
+import os
+import sys
+
+import bpy
+from mathutils import Vector
+
+
+def parse_args():
+    # Everything after Blender's own `--` separator is ours.
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    p = argparse.ArgumentParser()
+    p.add_argument("--object", required=True)
+    p.add_argument("--out-dir", required=True)
+    p.add_argument("--resolution", choices=("512", "full"), default="512")
+    return p.parse_args(argv)
+
+
+def world_bbox(obj):
+    corners = []
+    mw = obj.matrix_world
+    for v in obj.data.vertices:
+        corners.append(mw @ v.co)
+    mins = Vector((min(c.x for c in corners), min(c.y for c in corners),
+                   min(c.z for c in corners)))
+    maxs = Vector((max(c.x for c in corners), max(c.y for c in corners),
+                   max(c.z for c in corners)))
+    center = (mins + maxs) * 0.5
+    radius = max((center - c).length for c in corners)
+    return mins, maxs, center, radius
+
+
+def select_engine(scene):
+    prop = scene.render.bl_rna.properties["engine"]
+    for item in prop.enum_items:
+        if "EEVEE" in item.identifier:
+            scene.render.engine = item.identifier
+            return item.identifier
+    print("WARNING: no EEVEE engine found, falling back to Workbench",
+          file=sys.stderr)
+    scene.render.engine = "BLENDER_WORKBENCH"
+    return scene.render.engine
+
+
+def set_world(scene, rgb, strength=1.0):
+    world = bpy.data.worlds.new("RV_World") if not scene.world else scene.world
+    scene.world = world
+    world.use_nodes = True
+    bg = world.node_tree.nodes.get("Background")
+    if bg is None:
+        bg = world.node_tree.nodes.new("ShaderNodeBackground")
+        world.node_tree.links.new(bg.outputs["Background"],
+                                  world.node_tree.nodes["World Output"].inputs["Surface"])
+    bg.inputs[0].default_value = (*rgb, 1.0)
+    bg.inputs[1].default_value = strength
+    return world
+
+
+def make_light(name, energy, direction, hide=False):
+    data = bpy.data.lights.new(name, "SUN")
+    data.energy = energy
+    obj = bpy.data.objects.new(name, data)
+    bpy.context.scene.collection.objects.link(obj)
+    # Point the sun along `direction` (light travels opposite to -Z of object).
+    d = Vector(direction).normalized()
+    obj.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
+    obj.hide_render = hide
+    return obj
+
+
+def make_camera(scene, name, pos, target, lens=35.0):
+    data = bpy.data.cameras.new(name)
+    data.lens = lens
+    data.sensor_width = 36.0
+    obj = bpy.data.objects.new(name, data)
+    bpy.context.scene.collection.objects.link(obj)
+    obj.location = pos
+    obj.rotation_euler = (Vector(target) - Vector(pos)).to_track_quat("-Z", "Y").to_euler()
+    scene.camera = obj
+    return obj
+
+
+def render_view(scene, out_dir, view, res):
+    path = os.path.join(out_dir, f"render_{view}.png")
+    scene.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    if not os.path.isfile(path) or os.path.getsize(path) <= 4096:
+        print(f"FAIL: render_{view}.png missing or empty", file=sys.stderr)
+        sys.exit(1)
+    print(f"WROTE {path} ({os.path.getsize(path)} bytes)")
+    return path
+
+
+def main():
+    args = parse_args()
+    obj = bpy.data.objects.get(args.object)
+    if obj is None or obj.type != "MESH":
+        print(f"FAIL: --object {args.object!r} is not a mesh object",
+              file=sys.stderr)
+        sys.exit(1)
+    os.makedirs(args.out_dir, exist_ok=True)
+
+    # Place the subject in memory: feet at z=0, bbox centre at x=y=0.
+    mins, maxs, center, _ = world_bbox(obj)
+    obj.location = (obj.location.x - center.x, obj.location.y - center.y,
+                    obj.location.z - mins.z)
+    bpy.context.view_layer.update()
+    mins, maxs, center, radius = world_bbox(obj)
+    height = maxs.z - mins.z
+    tris = sum(len(p.vertices) - 2 for p in obj.data.polygons)
+    print(f"TRIS {tris}")
+    print(f"HEIGHT_M {height:.3f}")
+
+    scene = bpy.context.scene
+    select_engine(scene)
+    res = 2048 if args.resolution == "full" else 512
+    scene.render.resolution_x = res
+    scene.render.resolution_y = res
+    scene.render.resolution_percentage = 100
+    scene.render.film_transparent = False
+    try:
+        scene.eevee.taa_render_samples = 32
+    except AttributeError:
+        pass
+
+    # Identical lighting for every character: hide scene lights, add RV_*.
+    for other in scene.objects:
+        if other.type == "LIGHT":
+            other.hide_render = True
+    key = make_light("RV_Key", 3.0, (-0.5, -1.0, 0.8))
+    fill = make_light("RV_Fill", 0.6, (1.0, 0.4, 0.3))
+    set_world(scene, (0.05, 0.05, 0.05))
+
+    fov = 2.0 * math.atan(18.0 / 35.0)
+    dist = radius / (0.6 * math.tan(fov / 2.0))
+    aim = (0.0, 0.0, height * 0.5)
+    studio = {
+        "front": Vector((0.0, -1.0, 0.12)),
+        "threequarter": Vector((-0.707, -0.707, 0.25)),
+        "side": Vector((1.0, 0.0, 0.12)),
+        "back": Vector((0.0, 1.0, 0.15)),
+    }
+    for view, direction in studio.items():
+        pos = Vector(aim) + direction.normalized() * dist
+        make_camera(scene, f"RV_Cam_{view}", pos, aim)
+        render_view(scene, args.out_dir, view, res)
+
+    # Inscene: FIXED camera, no normalisation. Hangar floor, back wall,
+    # marked mirror plane, 1.8 m reference box. All in-memory.
+    def box(name, loc, dims, rgb, emission=0.0):
+        mesh = bpy.data.meshes.new(name)
+        verts = [(-0.5, -0.5, -0.5), (0.5, -0.5, -0.5), (0.5, 0.5, -0.5),
+                 (-0.5, 0.5, -0.5), (-0.5, -0.5, 0.5), (0.5, -0.5, 0.5),
+                 (0.5, 0.5, 0.5), (-0.5, 0.5, 0.5)]
+        faces = [(0, 1, 2, 3), (4, 7, 6, 5), (0, 4, 5, 1),
+                 (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0)]
+        mesh.from_pydata(verts, [], faces)
+        mesh.update()
+        mat = bpy.data.materials.new(name)
+        mat.use_nodes = True
+        bsdf = mat.node_tree.nodes["Principled BSDF"]
+        bsdf.inputs["Base Color"].default_value = (*rgb, 1.0)
+        if emission:
+            bsdf.inputs["Emission Strength"].default_value = emission
+            bsdf.inputs["Emission Color"].default_value = (*rgb, 1.0)
+        mesh.materials.append(mat)
+        o = bpy.data.objects.new(name, mesh)
+        o.location = loc
+        o.dimensions = dims
+        bpy.context.scene.collection.objects.link(o)
+        return o
+
+    obj.location = (-0.7, 0.0, obj.location.z)  # step aside from the marker
+    box("RV_Floor", (0.0, 0.0, -0.05), (12.0, 12.0, 0.1), (0.18, 0.2, 0.23))
+    box("RV_BackWall", (0.0, 3.5, 1.5), (12.0, 0.1, 3.0), (0.12, 0.13, 0.15))
+    box("RV_Mirror", (-0.7, 2.8, 1.55), (4.4, 0.05, 2.4), (0.85, 0.95, 1.0),
+        emission=0.35)
+    box("RV_Reference_1_8m", (1.2, 0.0, 0.9), (0.3, 0.3, 1.8),
+        (1.0, 0.55, 0.1), emission=0.25)
+    make_camera(scene, "RV_Cam_inscene", (1.8, -5.0, 1.7), (-0.2, 0.0, 0.9))
+    render_view(scene, args.out_dir, "inscene", res)
+
+    # Beauty: single key light, brighter neutral world.
+    fill.hide_render = True
+    set_world(scene, (0.15, 0.15, 0.15))
+    make_camera(scene, "RV_Cam_beauty", Vector(aim) + Vector((-0.707, -0.707, 0.25)).normalized() * dist, aim)
+    render_view(scene, args.out_dir, "beauty", res)
+
+
+if __name__ == "__main__":
+    main()

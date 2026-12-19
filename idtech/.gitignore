@@ -1,3 +1,10 @@
 /vendor/
 /build/
 games/plane-demo/build/
+# model_scratch is file-level ignores ONLY (never a directory ignore):
+# Plan 01 T5 re-includes the winner's .blend with an exact-path `!` line
+# appended AFTER these lines. A directory-level ignore would make that
+# negation silently stop working.
+model_scratch/**/*.blend
+model_scratch/**/*.blend1*
+model_scratch/**/*_full.png
