@@ -1,0 +1,10 @@
+diff --git a/neo/d3xp/Game_local.cpp b/neo/d3xp/Game_local.cpp
+--- a/neo/d3xp/Game_local.cpp
++++ b/neo/d3xp/Game_local.cpp
+@@ -378,5 +378,6 @@
+ 	gamestate = GAMESTATE_NOMAP;
+ 
++	Printf( "idtech45-spike: C++ game/mod integration active\n" );
+ 	Printf( "...%d aas types\n", aasList.Num() );
+ 	Printf( "game initialized.\n" );
+ 	Printf( "--------------------------------------\n" );
