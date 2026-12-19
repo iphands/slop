@@ -298,7 +298,7 @@ Expected: **look at the PPM** — hangar and mirror character show softer, less 
 
 - [x] T1: `git check-ignore` ignores full-res renders; `model_scratch/plane-demo/README.md` states format, coordinate contract, and caps
 - [x] T2: six renders + bio for Kess exist; tri count ≤5,000; `--self-test` all PASS
-- [ ] T3: six renders + bio for Sable exist; tri count ≤5,000; `--self-test` all PASS
+- [x] T3: six renders + bio for Sable exist; tri count ≤5,000; `--self-test` all PASS
 - [ ] T4: six renders + bio for Ferryman exist; tri count ≤5,000; `--self-test` all PASS
 - [ ] T5: `contact-sheet.png` exists and is a same-camera comparison; winner recorded in tracker + README
 - [ ] T6: `blender --background` export produces a parseable `<winner>.pdm` (magic + version 1)
