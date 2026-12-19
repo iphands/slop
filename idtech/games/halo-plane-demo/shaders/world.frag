@@ -1,0 +1,63 @@
+#version 450
+
+layout(push_constant) uniform Push {
+    mat4 mvp;
+    vec4 clipPlane;
+    float clipEnabled;
+    vec3 lightDir;
+    float time;
+    vec3 camPos;
+    float pad;
+} pc;
+
+layout(location = 0) in vec3 vColor;
+layout(location = 1) in vec3 vNormal;
+layout(location = 2) in vec3 vWorldPos;
+
+layout(location = 0) out vec4 outColor;
+
+float panelLine(vec2 p) {
+    vec2 g = abs(fract(p) - 0.5);
+    float d = min(g.x, g.y);
+    return smoothstep(0.46, 0.5, d);
+}
+
+void main() {
+    // Planar-reflection clipping: discard geometry behind the mirror plane.
+    if (pc.clipEnabled > 0.5) {
+        float d = dot(vWorldPos, pc.clipPlane.xyz) + pc.clipPlane.w;
+        if (d <= 0.0) {
+            discard;
+        }
+    }
+
+    vec3 n = normalize(vNormal);
+    float diff = max(dot(n, normalize(pc.lightDir)), 0.0);
+    vec3 col = vColor * (0.38 + 0.62 * diff);
+
+    // Procedural panel / floor grid lines.
+    vec2 proj;
+    if (abs(n.y) > 0.5) {
+        proj = vWorldPos.xz;
+    } else if (abs(n.x) > 0.5) {
+        proj = vWorldPos.zy;
+    } else {
+        proj = vWorldPos.xy;
+    }
+    col *= 1.0 - 0.28 * panelLine(proj);
+
+    // Hazard stripes on the floor near the arena edges.
+    if (abs(n.y) > 0.5 && vNormal.y > 0.0) {
+        float edge = max(abs(vWorldPos.x), abs(vWorldPos.z));
+        if (edge > 8.4) {
+            float stripe = step(0.5, fract((vWorldPos.x + vWorldPos.z) * 0.8));
+            col = mix(col, vec3(0.55, 0.38, 0.05), stripe * 0.45);
+        }
+    }
+
+    // Distance fog.
+    float fog = smoothstep(10.0, 26.0, length(vWorldPos - pc.camPos));
+    col = mix(col, vec3(0.02, 0.045, 0.09), fog);
+
+    outColor = vec4(col, 1.0);
+}
