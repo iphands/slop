@@ -49,7 +49,10 @@ source; conventions-only was chosen over inventing a citation.
 
 ## Cage convention (for T2)
 
-Subsurf rounds inward: build the cage ~**×1.12 oversize** on widths and
-heights so the evaluated mesh lands on the numbers above. T2's
-evaluated-mesh TRIS/HEIGHT_M gate checks the smoothed result, not the
-cage. The sheet dummy itself is NOT oversized — it shows the target.
+**Measured, T2 (2026-12-19): closed lofts preserve extents under subsurf.**
+A ×1.12-oversize cage evaluated at height 1.983 m, not 1.78 — the
+×1.12 convention (hoodie's shrinkage estimate) was rejected. The cage is
+built at **target dims**; T2's evaluated-mesh TRIS/HEIGHT_M gate checks
+the smoothed result. What *does* collapse is terminal rings: keep
+support rings beside the waist/shoulder rings (build_kess.py does).
+The sheet dummy shows the target, unchanged.

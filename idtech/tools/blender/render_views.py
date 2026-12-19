@@ -9,8 +9,8 @@ render_inscene / render_beauty.png in --out-dir.
 
 Rules (frozen in model_scratch/plane-demo/README.md):
 - NEVER save the .blend: backdrop objects and RV_* lights/cameras are
-  in-memory only. A saved backdrop mesh would corrupt the <=5000 tri-count
-  verify, which counts every MESH object in the file.
+  in-memory only. A saved backdrop mesh would corrupt the <=10000 tri-count
+  verify (Plan 02 raised the cap; counted on the evaluated mesh).
 - Studio views (front/threequarter/side/back/beauty) frame by bounding
   sphere at ~60% of frame height. Inscene uses a FIXED camera (no
   normalisation) so the 1.8 m reference keeps scale honest.
@@ -34,21 +34,32 @@ def parse_args():
     p.add_argument("--object", required=True)
     p.add_argument("--out-dir", required=True)
     p.add_argument("--resolution", choices=("512", "full"), default="512")
+    p.add_argument("--gate", choices=("clay", "silhouette"), default=None,
+                   help="Plan 02 gate modes: single-material override, "
+                        "renders render_<gate>_<view>.png, then returns")
     return p.parse_args(argv)
 
 
 def world_bbox(obj):
-    corners = []
-    mw = obj.matrix_world
-    for v in obj.data.vertices:
-        corners.append(mw @ v.co)
+    """Evaluated-mesh bbox + tri count. A live Subsurf modifier means
+    obj.data is only the cage; gates must measure what renders."""
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = obj.evaluated_get(dg)
+    me = ev.to_mesh()
+    if me is None:
+        print("FAIL: evaluated mesh is None", file=sys.stderr)
+        sys.exit(1)
+    corners = [ev.matrix_world @ v.co for v in me.vertices]
+    tris = sum(len(p.vertices) - 2 for p in me.polygons)
+    ev.to_mesh_clear()
     mins = Vector((min(c.x for c in corners), min(c.y for c in corners),
                    min(c.z for c in corners)))
     maxs = Vector((max(c.x for c in corners), max(c.y for c in corners),
                    max(c.z for c in corners)))
     center = (mins + maxs) * 0.5
     radius = max((center - c).length for c in corners)
-    return mins, maxs, center, radius
+    return mins, maxs, center, radius, tris
 
 
 def select_engine(scene):
@@ -101,9 +112,9 @@ def make_camera(scene, name, pos, target, lens=35.0):
     return obj
 
 
-def render_view(scene, out_dir, view, res):
+def render_view(scene, out_dir, view, res, prefix=""):
     suffix = "_full" if res == 2048 else ""
-    path = os.path.join(out_dir, f"render_{view}{suffix}.png")
+    path = os.path.join(out_dir, f"render_{prefix}{view}{suffix}.png")
     scene.render.filepath = path
     bpy.ops.render.render(write_still=True)
     if not os.path.isfile(path) or os.path.getsize(path) <= 4096:
@@ -123,13 +134,11 @@ def main():
     os.makedirs(args.out_dir, exist_ok=True)
 
     # Place the subject in memory: feet at z=0, bbox centre at x=y=0.
-    mins, maxs, center, _ = world_bbox(obj)
+    mins, maxs, center, _, _ = world_bbox(obj)
     obj.location = (obj.location.x - center.x, obj.location.y - center.y,
                     obj.location.z - mins.z)
-    bpy.context.view_layer.update()
-    mins, maxs, center, radius = world_bbox(obj)
+    mins, maxs, center, radius, tris = world_bbox(obj)
     height = maxs.z - mins.z
-    tris = sum(len(p.vertices) - 2 for p in obj.data.polygons)
     print(f"TRIS {tris}")
     print(f"HEIGHT_M {height:.3f}")
 
@@ -162,6 +171,33 @@ def main():
         "side": Vector((1.0, 0.0, 0.12)),
         "back": Vector((0.0, 1.0, 0.15)),
     }
+    if args.gate:
+        # Gate modes (Plan 02): one neutral material for the whole mesh via
+        # the view-layer override -- slot colours must not leak through.
+        gate_mat = bpy.data.materials.new(f"RV_Gate_{args.gate}")
+        gate_mat.use_nodes = True
+        if args.gate == "clay":
+            bsdf = gate_mat.node_tree.nodes["Principled BSDF"]
+            bsdf.inputs["Base Color"].default_value = (0.5, 0.5, 0.5, 1.0)
+            bsdf.inputs["Roughness"].default_value = 0.9
+        else:  # silhouette: black emission on white, AgX-safe
+            nt = gate_mat.node_tree
+            nt.nodes.clear()
+            out = nt.nodes.new("ShaderNodeOutputMaterial")
+            emis = nt.nodes.new("ShaderNodeEmission")
+            emis.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+            emis.inputs["Strength"].default_value = 1.0
+            nt.links.new(emis.outputs["Emission"], out.inputs["Surface"])
+            set_world(scene, (1.0, 1.0, 1.0))
+            scene.view_settings.view_transform = "Standard"
+            scene.view_settings.look = "None"
+        bpy.context.view_layer.material_override = gate_mat
+        for view, direction in studio.items():
+            pos = Vector(aim) + direction.normalized() * dist
+            make_camera(scene, f"RV_Cam_gate_{view}", pos, aim)
+            render_view(scene, args.out_dir, view, res, prefix=f"{args.gate}_")
+        return
+
     for view, direction in studio.items():
         pos = Vector(aim) + direction.normalized() * dist
         make_camera(scene, f"RV_Cam_{view}", pos, aim)
@@ -210,4 +246,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        # blender --background exits 0 on Python exceptions; fail loudly.
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
