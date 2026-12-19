@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+
+# Clone or fast-forward the official id Tech source checkouts.
+# Existing checkouts must be clean and on the expected branch.
+
+set -euo pipefail
+
+if [[ $# -ne 0 ]]; then
+  printf 'Usage: %s\n' "${0##*/}" >&2
+  exit 2
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+VENDOR_DIR="$PROJECT_ROOT/vendor"
+
+sync_repo() {
+  local name="$1"
+  local url="$2"
+  local branch="$3"
+  local dest="$VENDOR_DIR/$name"
+  local actual_url
+  local current_branch
+  local head_commit
+  local remote_commit
+
+  printf '\n==> %s\n' "$name"
+
+  if [[ -e "$dest" && ! -d "$dest" ]]; then
+    printf 'Refusing %s: destination exists and is not a directory.\n' "$dest" >&2
+    return 1
+  fi
+
+  if [[ ! -d "$dest" ]]; then
+    printf 'Cloning %s\n' "$url"
+    git clone --recurse-submodules "$url" "$dest"
+  elif ! git -C "$dest" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    printf 'Refusing %s: destination is not a Git worktree.\n' "$dest" >&2
+    return 1
+  fi
+
+  actual_url="$(git -C "$dest" remote get-url origin)"
+  if [[ "$actual_url" != "$url" ]]; then
+    printf 'Refusing %s: origin is %s, expected %s.\n' \
+      "$dest" "$actual_url" "$url" >&2
+    return 1
+  fi
+
+  if [[ -n "$(git -C "$dest" status --porcelain --untracked-files=all)" ]]; then
+    printf 'Refusing %s: checkout has local changes or untracked files.\n' "$dest" >&2
+    return 1
+  fi
+
+  current_branch="$(git -C "$dest" symbolic-ref --quiet --short HEAD || true)"
+  if [[ "$current_branch" != "$branch" ]]; then
+    printf 'Refusing %s: expected branch %s, found %s.\n' \
+      "$dest" "$branch" "${current_branch:-detached HEAD}" >&2
+    return 1
+  fi
+
+  git -C "$dest" fetch --prune origin
+  git -C "$dest" merge --ff-only "origin/$branch"
+
+  head_commit="$(git -C "$dest" rev-parse HEAD)"
+  remote_commit="$(git -C "$dest" rev-parse "origin/$branch")"
+  if [[ "$head_commit" != "$remote_commit" ]]; then
+    printf 'Refusing %s: local branch is ahead of or diverged from origin/%s.\n' \
+      "$dest" "$branch" >&2
+    return 1
+  fi
+
+  git -C "$dest" submodule update --init --recursive
+  printf '%s: %s\n' "$name" "$head_commit"
+}
+
+mkdir -p "$VENDOR_DIR"
+
+sync_repo \
+  idtech4 \
+  https://github.com/id-Software/DOOM-3.git \
+  master
+sync_repo \
+  idtech45 \
+  https://github.com/RobertBeckebans/RBDOOM-3-BFG.git \
+  master
