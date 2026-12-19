@@ -5,9 +5,10 @@ layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    // The reflection render uses a mirrored camera; flip horizontally so the
-    // sampled image reads as a mirror rather than a window.
-    vec4 refl = texture(reflectionTex, vec2(1.0 - vUv.x, vUv.y));
+    // Sample as rendered. The reflection camera is mirrored (left-handed
+    // basis), so its image is already a true reflection; flipping here
+    // would undo the mirror and show a copy of the forward view.
+    vec4 refl = texture(reflectionTex, vUv);
     vec3 col = refl.rgb * vec3(0.92, 0.99, 1.02);
 
     // Chrome frame around the glass.
