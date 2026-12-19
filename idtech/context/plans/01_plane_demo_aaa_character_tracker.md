@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 60% complete (6/10 tasks)
+- Status: 70% complete (7/10 tasks)
 - Start date: 2026-12-19
 - Plan: `context/plans/01_plane_demo_aaa_character.md`
 - Evidence: `model_scratch/plane-demo/` (bios, renders, contact/winner sheets), `games/plane-demo/assets/<winner>.pdm`, headless PPMs in `/tmp/plane-*.ppm` (looked at, not just written), `--self-test` output. Headless environment: lavapipe `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`.
@@ -30,7 +30,7 @@
 | 4 | T4: Prototype 3 — Ferryman (tall/slender) | `model_scratch/plane-demo/ferryman/` | done | 284 tris, HEIGHT_M 2.380; first build had floating head/cap — fixed heights, re-rendered |
 | 5 | T5: Review packet and pick | `tools/blender/make_contact_sheet.py`, `model_scratch/plane-demo/contact-sheet.png` | done | WINNER: kess (neckbeard + hoodie unanimous). T9 warnings: downscale legibility of asymmetry/taper, visor brightest, lift value/rim, rifle-hand reconciliation |
 | 6 | T6: Binary export script | `tools/blender/export_character.py`, `games/plane-demo/assets/kess.pdm` | done | Export: 672 verts, 1104 idx, 368 tris, 1024 atlas. 1st run: atlas image purged on save (fixed by wiring into material) + prop_array `.x` bug — see pitfalls.md |
-| 7 | T7: Loader, vertex format, texture/descriptor plumbing | `games/plane-demo/src/main.cpp` | pending | Confirm device limits; share descriptor layout with `worldRefPipe` |
+| 7 | T7: Loader, vertex format, texture/descriptor plumbing | `games/plane-demo/src/main.cpp`, `shaders/world.vert`, `shaders/world.frag` | done | Lavapipe limits 256/32768; headless smoke exit 0; missing asset self-test exit 1. Character uploaded, not yet drawn |
 | 8 | T8: Draw rough winner in mirror pass | `games/plane-demo/src/main.cpp`, `shaders/world.frag` | pending | Verify by looking at PPM |
 | 9 | T9: Refine winner to AAA quality | `model_scratch/plane-demo/<winner>/`, `games/plane-demo/assets/<winner>.pdm` | pending | ≤5k tris, re-export by script |
 | 10 | T10: Hemisphere ambient lighting | `games/plane-demo/shaders/world.frag` | pending | Full project gate before commit |
@@ -50,6 +50,7 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-19 | Ferryman build + 512/full renders via render_views.py (T4) | exit 0, TRIS 284, HEIGHT_M 2.380, 12 PNGs | 2 | 1st build: floating head/cap in front view — fixed heights, re-rendered; tall/slender + headlamp read |
 | 2026-12-19 | `python3 tools/blender/make_contact_sheet.py` + reviewer pick (T5) | exit 0, contact-sheet.png 344 KB; neckbeard + hoodie both pick kess | 1 | Looked at contact sheet: three silhouettes distinct at thumbnail size |
 | 2026-12-19 | `export_character.py --check` + export to `games/plane-demo/assets/kess.pdm` (T6) | exit 0, TRIS 368 VERTS 672 INDICES 1104 ATLAS 1024x1024, header parse OK | 2 | 1st run failed loudly (atlas purged on save); fixed + re-ran |
+| 2026-12-19 | T7 build + `--self-test` + lavapipe headless smoke + mv-asset-away test | build clean; 23× PASS; limits 256/32768; smoke exit 0; missing asset exit 1, restored exit 0 | 1 | Box player still drawn; character uploaded only |
 
 ## Notes / Deviations
 

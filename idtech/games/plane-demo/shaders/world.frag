@@ -13,6 +13,7 @@ layout(push_constant) uniform Push {
 layout(location = 0) in vec3 vColor;
 layout(location = 1) in vec3 vNormal;
 layout(location = 2) in vec3 vWorldPos;
+layout(location = 3) in vec2 vUv;  // sampled only for the character (T8)
 
 layout(location = 0) out vec4 outColor;
 

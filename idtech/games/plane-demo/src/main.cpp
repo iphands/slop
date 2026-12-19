@@ -24,6 +24,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <expected>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -499,7 +502,9 @@ Mat4 reflectionViewProjFor(const Game& g, const Mat4& proj) {
 
 struct WorldVertex {
     Vec3 pos, normal, color;
+    float u = 0.0f, v = 0.0f;  // texture coords; world geometry projects from position
 };
+static_assert(sizeof(WorldVertex) == 44, "WorldVertex must be 11 floats");
 struct VmVertex {
     Vec3 pos, color;
 };
@@ -514,10 +519,16 @@ struct HudVertex {
 void addBoxFace(std::vector<WorldVertex>& verts, std::vector<std::uint32_t>& idx,
                 Vec3 c0, Vec3 c1, Vec3 c2, Vec3 c3, Vec3 normal, Vec3 color) {
     std::uint32_t base = static_cast<std::uint32_t>(verts.size());
-    verts.push_back({c0, normal, color});
-    verts.push_back({c1, normal, color});
-    verts.push_back({c2, normal, color});
-    verts.push_back({c3, normal, color});
+    // Project UVs from world position on the dominant face axis (0.5 m/tile).
+    auto uvOf = [&](Vec3 p) {
+        if (std::abs(normal.y) > 0.5f) return std::pair<float, float>{p.x * 0.5f, p.z * 0.5f};
+        if (std::abs(normal.x) > 0.5f) return std::pair<float, float>{p.z * 0.5f, p.y * 0.5f};
+        return std::pair<float, float>{p.x * 0.5f, p.y * 0.5f};
+    };
+    for (Vec3 p : {c0, c1, c2, c3}) {
+        auto [u, v] = uvOf(p);
+        verts.push_back({p, normal, color, u, v});
+    }
     idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
 }
 
@@ -584,11 +595,11 @@ struct Geometry {
 
 Geometry buildGeometry() {
     Geometry g;
-    // Floor plane.
-    g.worldVerts.push_back({{-kArenaHalf, 0, kArenaHalf}, {0, 1, 0}, {0.16f, 0.20f, 0.24f}});
-    g.worldVerts.push_back({{kArenaHalf, 0, kArenaHalf}, {0, 1, 0}, {0.16f, 0.20f, 0.24f}});
-    g.worldVerts.push_back({{kArenaHalf, 0, -kArenaHalf}, {0, 1, 0}, {0.16f, 0.20f, 0.24f}});
-    g.worldVerts.push_back({{-kArenaHalf, 0, -kArenaHalf}, {0, 1, 0}, {0.16f, 0.20f, 0.24f}});
+    // Floor plane (UVs explicit, 0.5 m/tile — same rule as addBoxFace).
+    g.worldVerts.push_back({{-kArenaHalf, 0, kArenaHalf}, {0, 1, 0}, {0.16f, 0.20f, 0.24f}, -kArenaHalf * 0.5f, kArenaHalf * 0.5f});
+    g.worldVerts.push_back({{kArenaHalf, 0, kArenaHalf}, {0, 1, 0}, {0.16f, 0.20f, 0.24f}, kArenaHalf * 0.5f, kArenaHalf * 0.5f});
+    g.worldVerts.push_back({{kArenaHalf, 0, -kArenaHalf}, {0, 1, 0}, {0.16f, 0.20f, 0.24f}, kArenaHalf * 0.5f, -kArenaHalf * 0.5f});
+    g.worldVerts.push_back({{-kArenaHalf, 0, -kArenaHalf}, {0, 1, 0}, {0.16f, 0.20f, 0.24f}, -kArenaHalf * 0.5f, -kArenaHalf * 0.5f});
     g.worldIdx.insert(g.worldIdx.end(), {0, 1, 2, 0, 2, 3});
     // Walls.
     for (const auto& b : buildWallBoxes()) {
@@ -907,6 +918,91 @@ struct MirrorPush {
         }                                                               \
     } while (0)
 
+// -- character assets (PDM1 binary, see tools/blender/export_character.py) ----
+
+std::string g_assetsDir;  // set by main's --assets; empty = exe-relative default
+
+std::string defaultAssetsDir() {
+    if (!g_assetsDir.empty()) return g_assetsDir;
+    std::error_code ec;
+    auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (ec) {
+        std::fprintf(stderr, "plane-demo: cannot resolve /proc/self/exe (%s)\n",
+                     ec.message().c_str());
+        std::exit(1);
+    }
+    return (exe.parent_path() / "../assets").lexically_normal().string();
+}
+
+struct CharacterAsset {
+    std::vector<WorldVertex> verts;
+    std::vector<std::uint32_t> idx;
+    std::vector<std::uint8_t> rgba;  // row 0 = v=0 (Blender bottom row), no flip
+    std::uint32_t texW = 0, texH = 0;
+};
+
+// CPU-only loader (usable from --self-test). Every failure names the path
+// and what was wrong: missing vs bad magic vs version vs truncation vs range.
+std::expected<CharacterAsset, std::string> loadCharacterAsset(const std::string& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return std::unexpected("file not found; place the asset there or pass --assets <dir>");
+    std::streamoff size = in.tellg();
+    in.seekg(0);
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+    if (!in.read(reinterpret_cast<char*>(bytes.data()), size))
+        return std::unexpected("could not read file contents");
+    if (bytes.size() < 24) return std::unexpected("truncated file: smaller than the 24-byte header");
+    auto rd32 = [&](std::size_t off) {
+        std::uint32_t v;
+        std::memcpy(&v, bytes.data() + off, 4);
+        return v;
+    };
+    if (std::memcmp(bytes.data(), "PDM1", 4) != 0)
+        return std::unexpected("bad magic: not a PDM1 character asset");
+    std::uint32_t version = rd32(4), vertCount = rd32(8), idxCount = rd32(12);
+    std::uint32_t texW = rd32(16), texH = rd32(20);
+    if (version != 1) return std::unexpected("unsupported version " + std::to_string(version) + " (want 1)");
+    if (vertCount == 0 || idxCount == 0) return std::unexpected("zero vertex or index count in header");
+    if (idxCount % 3 != 0) return std::unexpected("index count " + std::to_string(idxCount) + " is not a multiple of 3");
+    if (texW == 0 || texH == 0 || texW > 1024 || texH > 1024)
+        return std::unexpected("atlas dimensions " + std::to_string(texW) + "x" + std::to_string(texH) + " outside 1..1024");
+    std::size_t expected = 24 + static_cast<std::size_t>(vertCount) * 32 +
+                           static_cast<std::size_t>(idxCount) * 4 +
+                           static_cast<std::size_t>(texW) * texH * 4;
+    if (bytes.size() != expected)
+        return std::unexpected("truncated or trailing data: file is " + std::to_string(bytes.size()) +
+                               " bytes, header implies " + std::to_string(expected));
+    CharacterAsset asset;
+    asset.texW = texW;
+    asset.texH = texH;
+    asset.verts.resize(vertCount);
+    for (std::uint32_t i = 0; i < vertCount; ++i) {
+        float f[8];
+        std::memcpy(f, bytes.data() + 24 + static_cast<std::size_t>(i) * 32, 32);
+        asset.verts[i].pos = {f[0], f[1], f[2]};
+        asset.verts[i].normal = {f[3], f[4], f[5]};
+        asset.verts[i].color = {1.0f, 1.0f, 1.0f};  // PDM1 carries no colour
+        asset.verts[i].u = f[6];
+        asset.verts[i].v = f[7];
+        if (asset.verts[i].u < -1e-3f || asset.verts[i].u > 1.0f + 1e-3f ||
+            asset.verts[i].v < -1e-3f || asset.verts[i].v > 1.0f + 1e-3f)
+            return std::unexpected("vertex " + std::to_string(i) + " has UV outside [0,1]");
+    }
+    asset.idx.resize(idxCount);
+    std::memcpy(asset.idx.data(), bytes.data() + 24 + static_cast<std::size_t>(vertCount) * 32,
+                static_cast<std::size_t>(idxCount) * 4);
+    for (std::uint32_t i : asset.idx)
+        if (i >= vertCount)
+            return std::unexpected("index " + std::to_string(i) + " >= vertex count " +
+                                   std::to_string(vertCount));
+    if (idxCount / 3 > 5000)
+        return std::unexpected(std::to_string(idxCount / 3) + " triangles exceeds the 5000 budget");
+    std::size_t rgbaOff = 24 + static_cast<std::size_t>(vertCount) * 32 +
+                          static_cast<std::size_t>(idxCount) * 4;
+    asset.rgba.assign(bytes.begin() + rgbaOff, bytes.end());
+    return asset;
+}
+
 class Renderer {
   public:
     bool headless = false;
@@ -949,12 +1045,15 @@ class Renderer {
     VkDeviceMemory swapDepthMem = VK_NULL_HANDLE;
     bool needsSwapchainRecreate = false;
     Mat4 reflViewProj_ = matIdentity();  // set by renderReflection, read by renderMain
-    VkDescriptorSetLayout mirrorSetLayout = VK_NULL_HANDLE, hudSetLayout = VK_NULL_HANDLE;
-    VkDescriptorPool mirrorPool = VK_NULL_HANDLE, hudPool = VK_NULL_HANDLE;
-    VkDescriptorSet mirrorSet = VK_NULL_HANDLE, hudSet = VK_NULL_HANDLE;
-    VkSampler reflSampler = VK_NULL_HANDLE, fontSampler = VK_NULL_HANDLE;
-    VkImage fontImage = VK_NULL_HANDLE;
-    VkImageView fontView = VK_NULL_HANDLE;
+    VkDescriptorSetLayout worldSetLayout = VK_NULL_HANDLE, mirrorSetLayout = VK_NULL_HANDLE,
+                          hudSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool worldPool = VK_NULL_HANDLE, mirrorPool = VK_NULL_HANDLE, hudPool = VK_NULL_HANDLE;
+    VkDescriptorSet worldSet = VK_NULL_HANDLE, mirrorSet = VK_NULL_HANDLE, hudSet = VK_NULL_HANDLE;
+    VkSampler reflSampler = VK_NULL_HANDLE, fontSampler = VK_NULL_HANDLE, charSampler = VK_NULL_HANDLE;
+    VkImage fontImage = VK_NULL_HANDLE, charImage = VK_NULL_HANDLE;
+    VkImageView fontView = VK_NULL_HANDLE, charView = VK_NULL_HANDLE;
+    std::string characterPath;  // resolved at init; loaded (not drawn) in T7
+    CharacterAsset character;
     VkBuffer hudBuffer = VK_NULL_HANDLE;
     VkDeviceMemory hudMemory = VK_NULL_HANDLE;
     std::uint32_t hudCapacity = 8192;
@@ -966,11 +1065,22 @@ class Renderer {
     };
     Buf worldBuf, worldIdx, droneBuf, droneIdx, coreBuf, coreIdx, bpBuf, bpIdx, beBuf,
         beIdx, pickBuf[3], pickIdx[3], gunBuf, gunIdx, mirrorBuf, mirrorIdx, playerBuf,
-        playerIdx;
+        playerIdx, charBuf, charIdx;
 
     void init(bool isHeadless, SDL_Window* window) {
         headless = isHeadless;
         this->window = window;
+        characterPath = (std::filesystem::path(defaultAssetsDir()) / "kess.pdm").string();
+        auto loaded = loadCharacterAsset(characterPath);
+        if (!loaded) {
+            std::fprintf(stderr, "plane-demo: cannot load character asset '%s': %s\n",
+                         characterPath.c_str(), loaded.error().c_str());
+            std::exit(1);
+        }
+        character = *loaded;
+        std::printf("plane-demo: character asset '%s' (%zu verts, %zu tris, %ux%u atlas)\n",
+                    characterPath.c_str(), character.verts.size(), character.idx.size() / 3,
+                    character.texW, character.texH);
         geometry = buildGeometry();
         createInstance(window);
         pickPhysicalDevice();
@@ -986,6 +1096,7 @@ class Renderer {
         createPipelines();
         createBuffers();
         createFontTexture();
+        createCharacterTexture();
         createDescriptorSets();
         createHudBuffer();
     }
@@ -1077,6 +1188,16 @@ class Renderer {
         }
         if (physical == VK_NULL_HANDLE) {
             std::fprintf(stderr, "No suitable Vulkan device found.\n");
+            std::exit(1);
+        }
+        VkPhysicalDeviceProperties devProps;
+        vkGetPhysicalDeviceProperties(physical, &devProps);
+        std::printf("plane-demo: device limits maxPushConstantsSize=%u maxSamplerAllocationCount=%u\n",
+                    devProps.limits.maxPushConstantsSize, devProps.limits.maxSamplerAllocationCount);
+        if (sizeof(WorldPush) > devProps.limits.maxPushConstantsSize) {
+            std::fprintf(stderr,
+                         "plane-demo: WorldPush (%zu bytes) exceeds device maxPushConstantsSize (%u)\n",
+                         sizeof(WorldPush), devProps.limits.maxPushConstantsSize);
             std::exit(1);
         }
     }
@@ -1463,14 +1584,28 @@ class Renderer {
     }
 
     void createPipelines() {
+        // Character atlas descriptor, shared by worldPipe and worldRefPipe
+        // (they already share worldLayout; the set must be bound per draw).
+        VkDescriptorSetLayoutBinding worldBinding{};
+        worldBinding.binding = 0;
+        worldBinding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        worldBinding.descriptorCount = 1;
+        worldBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        VkDescriptorSetLayoutCreateInfo worldSetInfo{};
+        worldSetInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        worldSetInfo.bindingCount = 1;
+        worldSetInfo.pBindings = &worldBinding;
+        VK_CHECK(vkCreateDescriptorSetLayout(device, &worldSetInfo, nullptr, &worldSetLayout));
+
         VkPushConstantRange worldPc{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                     0, sizeof(WorldPush)};
-        worldLayout = makeLayout(&worldPc, 1);
+        worldLayout = makeLayout(&worldPc, 1, worldSetLayout);
         VkVertexInputBindingDescription wb{0, sizeof(WorldVertex), VK_VERTEX_INPUT_RATE_VERTEX};
         std::vector<VkVertexInputAttributeDescription> wattrs = {
             {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(WorldVertex, pos)},
             {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(WorldVertex, normal)},
             {2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(WorldVertex, color)},
+            {3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(WorldVertex, u)},
         };
         worldPipe = makePipeline(worldLayout, world_vert_spv, world_vert_spv_len,
                                  world_frag_spv, world_frag_spv_len, {wb}, wattrs, mainPass,
@@ -1558,12 +1693,27 @@ class Renderer {
     void createDescriptorSets() {
         reflSampler = makeSampler();
         fontSampler = makeSampler();
+        charSampler = makeSampler();
+        worldPool = makePool();
         mirrorPool = makePool();
         hudPool = makePool();
         VkDescriptorSetAllocateInfo alloc{};
         alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        alloc.descriptorPool = mirrorPool;
+        alloc.descriptorPool = worldPool;
         alloc.descriptorSetCount = 1;
+        alloc.pSetLayouts = &worldSetLayout;
+        VK_CHECK(vkAllocateDescriptorSets(device, &alloc, &worldSet));
+        VkDescriptorImageInfo charInfo{charSampler, charView,
+                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet charWrite{};
+        charWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        charWrite.dstSet = worldSet;
+        charWrite.dstBinding = 0;
+        charWrite.descriptorCount = 1;
+        charWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        charWrite.pImageInfo = &charInfo;
+        vkUpdateDescriptorSets(device, 1, &charWrite, 0, nullptr);
+        alloc.descriptorPool = mirrorPool;
         alloc.pSetLayouts = &mirrorSetLayout;
         VK_CHECK(vkAllocateDescriptorSets(device, &alloc, &mirrorSet));
         alloc.descriptorPool = hudPool;
@@ -1640,6 +1790,7 @@ class Renderer {
                      geometry.mirrorIdx.size() * sizeof(std::uint32_t),
                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         mirrorIdx.count = static_cast<std::uint32_t>(geometry.mirrorIdx.size());
+        world(charBuf, character.verts, character.idx, charIdx);
     }
 
     void createFontTexture() {
@@ -1693,6 +1844,72 @@ class Renderer {
         region.imageExtent = {static_cast<std::uint32_t>(kFontCols * kFontCellW),
                               static_cast<std::uint32_t>(kFontRows * kFontCellH), 1};
         vkCmdCopyBufferToImage(cmd, staging, fontImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &barrier);
+        VK_CHECK(vkEndCommandBuffer(cmd));
+        VkSubmitInfo submit{};
+        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &cmd;
+        VK_CHECK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
+        VK_CHECK(vkQueueWaitIdle(queue));
+        vkDestroyBuffer(device, staging, nullptr);
+        vkFreeMemory(device, stagingMem, nullptr);
+    }
+
+    void createCharacterTexture() {
+        VkDeviceMemory mem;
+        createImage(character.texW, character.texH, VK_FORMAT_R8G8B8A8_SRGB,
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, charImage, mem);
+        charView = makeView(charImage, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_ASPECT_COLOR_BIT);
+        VkBuffer staging;
+        VkDeviceMemory stagingMem;
+        VkBufferCreateInfo binfo{};
+        binfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        binfo.size = character.rgba.size();
+        binfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        binfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VK_CHECK(vkCreateBuffer(device, &binfo, nullptr, &staging));
+        VkMemoryRequirements req;
+        vkGetBufferMemoryRequirements(device, staging, &req);
+        VkPhysicalDeviceMemoryProperties props;
+        vkGetPhysicalDeviceMemoryProperties(physical, &props);
+        VkMemoryAllocateInfo alloc{};
+        alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        alloc.allocationSize = req.size;
+        alloc.memoryTypeIndex = findMemoryType(req, props, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        VK_CHECK(vkAllocateMemory(device, &alloc, nullptr, &stagingMem));
+        VK_CHECK(vkBindBufferMemory(device, staging, stagingMem, 0));
+        void* mapped = nullptr;
+        VK_CHECK(vkMapMemory(device, stagingMem, 0, character.rgba.size(), 0, &mapped));
+        std::memcpy(mapped, character.rgba.data(), character.rgba.size());
+        vkUnmapMemory(device, stagingMem);
+        VkCommandBufferBeginInfo begin{};
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        VK_CHECK(vkBeginCommandBuffer(cmd, &begin));
+        VkImageMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barrier.srcAccessMask = 0;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.image = charImage;
+        barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        barrier.subresourceRange.levelCount = 1;
+        barrier.subresourceRange.layerCount = 1;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+        VkBufferImageCopy region{};
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent = {character.texW, character.texH, 1};
+        vkCmdCopyBufferToImage(cmd, staging, charImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -1766,6 +1983,8 @@ class Renderer {
                       const Game& g) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           reflection ? worldRefPipe : worldPipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldLayout, 0, 1,
+                                &worldSet, 0, nullptr);
         WorldPush push{};
         push.mvp = viewProj;
         if (reflection) {
@@ -1853,6 +2072,8 @@ class Renderer {
     // The body is upright (no pitch) and its feet follow jumpHeight.
     void drawPlayerModel(const Game& g) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldRefPipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldLayout, 0, 1,
+                                &worldSet, 0, nullptr);
         WorldPush push{};
         Mat4 model = matModel({g.playerPos.x, g.jumpHeight, g.playerPos.z}, -g.yaw, 1.0f,
                               1.0f, 1.0f);
@@ -2131,6 +2352,24 @@ bool selfTest() {
                   clipZ / ndc.z > 0.0f && clipZ / ndc.z < 1.0f,
               "instance mvp order: viewProj * model projects the origin to screen centre");
     }
+    // Character asset (PDM1): parse the committed asset, fail loudly when
+    // missing or invalid; a missing file must return an error, not pass.
+    {
+        std::string path = (std::filesystem::path(defaultAssetsDir()) / "kess.pdm").string();
+        auto loaded = loadCharacterAsset(path);
+        check(loaded.has_value(), "character asset parses (kess.pdm)");
+        if (loaded) {
+            check(loaded->idx.size() / 3 <= 5000, "character asset within 5000-tri budget");
+            check(loaded->texW <= 1024 && loaded->texH <= 1024, "character atlas within 1024");
+            bool uvOk = true;
+            for (const auto& v : loaded->verts)
+                uvOk = uvOk && v.u >= -1e-3f && v.u <= 1.0f + 1e-3f && v.v >= -1e-3f &&
+                       v.v <= 1.0f + 1e-3f;
+            check(uvOk, "character asset UVs in [0,1]");
+        }
+        check(!loadCharacterAsset(path + ".missing").has_value(),
+              "missing character asset fails loudly");
+    }
     Game g;
     check(!collides(g.collision, 0.0f, 6.0f, kPlayerRadius), "player start is free");
     check(collides(g.collision, 0.0f, -8.5f, kPlayerRadius), "mirror backer blocks movement");
@@ -2234,18 +2473,21 @@ int runInteractive() {
 
 int main(int argc, char** argv) {
     std::string screenshot;
-    bool headless = false;
+    bool headless = false, selfTestFlag = false;
     float playerX = 0.0f, playerZ = 6.0f, yawDeg = 0.0f;
+    // Parse everything first: --assets must work in any position.
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
-        if (arg == "--self-test") {
-            return selfTest() ? 0 : 1;
-        }
+        if (arg == "--self-test") selfTestFlag = true;
         if (arg == "--headless") headless = true;
         if (arg == "--screenshot" && i + 1 < argc) screenshot = argv[++i];
+        if (arg == "--assets" && i + 1 < argc) g_assetsDir = argv[++i];
         if (arg == "--x" && i + 1 < argc) playerX = std::stof(argv[++i]);
         if (arg == "--z" && i + 1 < argc) playerZ = std::stof(argv[++i]);
         if (arg == "--yaw" && i + 1 < argc) yawDeg = std::stof(argv[++i]);
+    }
+    if (selfTestFlag) {
+        return selfTest() ? 0 : 1;
     }
     if (headless) {
         if (screenshot.empty()) {
