@@ -7,7 +7,7 @@ layout(push_constant) uniform Push {
     vec3 lightDir;
     float time;
     vec3 camPos;
-    float pad;
+    float styleFlags;
 } pc;
 
 layout(location = 0) in vec3 inPos;

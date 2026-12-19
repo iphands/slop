@@ -7,7 +7,7 @@ layout(push_constant) uniform Push {
     vec3 lightDir;
     float time;
     vec3 camPos;
-    float pad;
+    float styleFlags;
 } pc;
 
 layout(location = 0) in vec3 vColor;
@@ -35,19 +35,23 @@ void main() {
     float diff = max(dot(n, normalize(pc.lightDir)), 0.0);
     vec3 col = vColor * (0.38 + 0.62 * diff);
 
-    // Procedural panel / floor grid lines.
-    vec2 proj;
-    if (abs(n.y) > 0.5) {
-        proj = vWorldPos.xz;
-    } else if (abs(n.x) > 0.5) {
-        proj = vWorldPos.zy;
-    } else {
-        proj = vWorldPos.xy;
+    // Procedural panel / floor grid lines. The player model sets
+    // pc.styleFlags to 1 so armor is not painted with crawling grid lines
+    // or hazard stripes.
+    if (pc.styleFlags < 0.5) {
+        vec2 proj;
+        if (abs(n.y) > 0.5) {
+            proj = vWorldPos.xz;
+        } else if (abs(n.x) > 0.5) {
+            proj = vWorldPos.zy;
+        } else {
+            proj = vWorldPos.xy;
+        }
+        col *= 1.0 - 0.28 * panelLine(proj);
     }
-    col *= 1.0 - 0.28 * panelLine(proj);
 
     // Hazard stripes on the floor near the arena edges.
-    if (abs(n.y) > 0.5 && vNormal.y > 0.0) {
+    if (pc.styleFlags < 0.5 && abs(n.y) > 0.5 && vNormal.y > 0.0) {
         float edge = max(abs(vWorldPos.x), abs(vWorldPos.z));
         if (edge > 8.4) {
             float stripe = step(0.5, fract((vWorldPos.x + vWorldPos.z) * 0.8));

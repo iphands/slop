@@ -1473,6 +1473,13 @@ A Vulkan graphics pipeline with `VK_CULL_MODE_BACK_BIT` and `VK_FRONT_FACE_COUNT
 ## Sources
 - idtech: `games/halo-plane-demo/src/main.cpp` (`makePipeline`, `HudBuilder`)
 
+# Vulkan push-constant structs must follow std140 alignment
+
+GLSL push-constant blocks use std140 layout: `vec3` members are 16-byte aligned. A packed C++ struct that places a `vec3` right after a `float` shifts every subsequent field (lightDir at 84 in C++ vs 96 in the shader, etc.), so the shader silently reads the wrong values — lighting, fog, and any flag read from the tail of the block garbage. The scene still "looked fine" because the misaligned reads produced plausible directions. Fix: pad the C++ struct to match std140 offsets, add a `static_assert(sizeof(...) == <block size>)`, and rename padding fields so a real flag never shares a name with a pad. `mat4`-first blocks are safe only if the first `vec3` starts at a 16-byte boundary.
+
+## Sources
+- idtech: `games/halo-plane-demo/src/main.cpp` (`WorldPush`), `games/halo-plane-demo/shaders/world.vert`, `games/halo-plane-demo/shaders/world.frag`
+
 # Generic patched-build helpers need fixture tests
 
 A reusable engine-build script that copies a vendor checkout, applies patches, and invokes CMake can fail in ways a single successful engine build does not expose: path resolution that `cd`s into files, Git porcelain flags that do not exist on the installed Git, and empty-array expansion under `set -u`. Validate the helper with a small fake vendor repository and a stubbed CMake before trusting it for real builds; include dirty-vendor refusal, bad-patch refusal, dry-run, and relative-path cases. Keep the real vendor checkout clean throughout.

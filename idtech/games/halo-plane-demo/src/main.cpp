@@ -3,8 +3,10 @@
 // A simple arena plane, a Spartan-style character who moves and shoots a
 // plasma rifle, alien drones, a Halo-flavoured shield/health/energy HUD,
 // and a real mirror wall: the scene is re-rendered from a camera reflected
-// across the mirror plane (with the gun mirrored too) and sampled by the
-// mirror quad. No engine, no assets, no other platforms.
+// across the mirror plane and sampled by the mirror quad. The player body
+// (built from boxes) is drawn only in the reflection pass, at its real
+// position, so the mirror shows the Spartan facing you. No engine, no
+// assets, no other platforms.
 //
 // Modes:
 //   ./halo-plane-demo                        interactive (SDL + Vulkan)
@@ -571,6 +573,11 @@ struct Geometry {
     std::vector<std::uint32_t> pickupIdx[3];
     std::vector<VmVertex> gunVerts;
     std::vector<std::uint32_t> gunIdx;
+    // Player body (world-space, local origin at the feet, facing -z).
+    // Dedicated buffers: it must never leak into the main pass, where the
+    // camera sits inside the head.
+    std::vector<WorldVertex> spartanVerts;
+    std::vector<std::uint32_t> spartanIdx;
     std::vector<MirrorVertex> mirrorVerts;
     std::vector<std::uint32_t> mirrorIdx;
 };
@@ -615,6 +622,31 @@ Geometry buildGeometry() {
     addVmBox(g.gunVerts, g.gunIdx, {0.28f, -0.13f, -0.60f}, {0.03f, 0.10f, 0.04f}, steel);
     addVmBox(g.gunVerts, g.gunIdx, {0.28f, -0.26f, -0.02f}, {0.13f, 0.11f, 0.28f}, dark);
     addVmBox(g.gunVerts, g.gunIdx, {0.28f, -0.17f, -0.55f}, {0.17f, 0.03f, 0.7f}, dark);
+
+    // Spartan player model (world space, origin at feet, facing -z).
+    // The visor is at ~1.6 m — eye height — so the mirror reads as "me".
+    const Vec3 armor{0.25f, 0.35f, 0.28f};
+    const Vec3 armorDark{0.12f, 0.15f, 0.13f};
+    const Vec3 gold{0.90f, 0.65f, 0.15f};
+    const Vec3 chestLight{0.95f, 0.95f, 0.85f};
+    auto part = [&](float cx, float cy0, float cy1, float cz, float sx, float sz,
+                    Vec3 color) {
+        addBox(g.spartanVerts, g.spartanIdx, cx - sx * 0.5f, cx + sx * 0.5f, cy0, cy1,
+               cz - sz * 0.5f, cz + sz * 0.5f, color);
+    };
+    part(-0.16f, 0.12f, 0.78f, 0.0f, 0.22f, 0.26f, armor);       // legs
+    part(0.16f, 0.12f, 0.78f, 0.0f, 0.22f, 0.26f, armor);
+    part(-0.16f, 0.0f, 0.12f, -0.05f, 0.24f, 0.42f, armorDark);  // boots
+    part(0.16f, 0.0f, 0.12f, -0.05f, 0.24f, 0.42f, armorDark);
+    part(0.0f, 0.78f, 1.38f, 0.0f, 0.55f, 0.32f, armor);         // torso
+    part(0.0f, 1.14f, 1.24f, -0.175f, 0.14f, 0.03f, chestLight); // chest light
+    part(0.0f, 0.85f, 1.30f, 0.24f, 0.40f, 0.18f, armorDark);    // backpack
+    part(-0.38f, 0.85f, 1.32f, 0.0f, 0.16f, 0.20f, armor);       // arms
+    part(0.38f, 0.90f, 1.32f, -0.08f, 0.16f, 0.30f, armor);
+    part(0.0f, 1.38f, 1.74f, 0.0f, 0.34f, 0.36f, armor);         // helmet
+    part(0.0f, 1.50f, 1.62f, -0.19f, 0.28f, 0.03f, gold);        // visor (-z)
+    part(0.38f, 0.98f, 1.12f, -0.40f, 0.12f, 0.60f, dark);       // rifle body
+    part(0.38f, 1.02f, 1.12f, -0.82f, 0.05f, 0.28f, steel);      // rifle barrel
 
     // Mirror glass quad (UV v=1 at the bottom, v=0 at the top).
     float mz = kMirrorZ + 0.01f;
@@ -838,15 +870,21 @@ HudBuilder buildHud(const Game& g, std::uint32_t width, std::uint32_t height) {
 // Vulkan renderer
 // ---------------------------------------------------------------------------
 
+// Push constants use std140 layout in GLSL: vec3 members are 16-byte
+// aligned, so this struct is padded to match (lightDir at 96, time at
+// 108, camPos at 112, styleFlags at 124). A packed version silently
+// shifted every field after clipEnabled.
 struct WorldPush {
-    Mat4 mvp;
-    float clipPlane[4];
-    float clipEnabled;
-    float lightDir[3];
-    float time;
-    float camPos[3];
-    float pad;
+    Mat4 mvp;              // 0
+    float clipPlane[4];    // 64
+    float clipEnabled;     // 80
+    float _align[3];       // 84
+    float lightDir[3];     // 96
+    float time;            // 108
+    float camPos[3];       // 112
+    float styleFlags;      // 124: 1 = player model (no panel lines/stripes)
 };
+static_assert(sizeof(WorldPush) == 128, "WorldPush must match the std140 push block");
 struct VmPush {
     Mat4 proj;
     float offset[3];
@@ -927,7 +965,8 @@ class Renderer {
         std::uint32_t count = 0;
     };
     Buf worldBuf, worldIdx, droneBuf, droneIdx, coreBuf, coreIdx, bpBuf, bpIdx, beBuf,
-        beIdx, pickBuf[3], pickIdx[3], gunBuf, gunIdx, mirrorBuf, mirrorIdx;
+        beIdx, pickBuf[3], pickIdx[3], gunBuf, gunIdx, mirrorBuf, mirrorIdx, spartanBuf,
+        spartanIdx;
 
     void init(bool isHeadless, SDL_Window* window) {
         headless = isHeadless;
@@ -1587,6 +1626,13 @@ class Renderer {
         uploadBuffer(gunIdx, geometry.gunIdx.data(), geometry.gunIdx.size() * sizeof(std::uint32_t),
                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         gunIdx.count = static_cast<std::uint32_t>(geometry.gunIdx.size());
+        uploadBuffer(spartanBuf, geometry.spartanVerts.data(),
+                     geometry.spartanVerts.size() * sizeof(WorldVertex),
+                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        uploadBuffer(spartanIdx, geometry.spartanIdx.data(),
+                     geometry.spartanIdx.size() * sizeof(std::uint32_t),
+                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        spartanIdx.count = static_cast<std::uint32_t>(geometry.spartanIdx.size());
         uploadBuffer(mirrorBuf, geometry.mirrorVerts.data(),
                      geometry.mirrorVerts.size() * sizeof(MirrorVertex),
                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
@@ -1739,13 +1785,13 @@ class Renderer {
         bindIndexed(worldBuf.buffer, worldIdx.buffer, worldIdx.count);
         for (const auto& d : g.drones) {
             Mat4 model = matModel(d.pos, d.phase, 0.55f, 0.55f, 0.55f);
-            push.mvp = matMultiply(model, viewProj);
+            push.mvp = matMultiply(viewProj, model);
             vkCmdPushConstants(cmd, worldLayout,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                0, sizeof(push), &push);
             bindIndexed(droneBuf.buffer, droneIdx.buffer, droneIdx.count);
             Mat4 coreModel = matModel(d.pos, d.phase, 0.22f, 0.22f, 0.22f);
-            push.mvp = matMultiply(coreModel, viewProj);
+            push.mvp = matMultiply(viewProj, coreModel);
             vkCmdPushConstants(cmd, worldLayout,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                0, sizeof(push), &push);
@@ -1753,7 +1799,7 @@ class Renderer {
         }
         for (const auto& b : g.bolts) {
             Mat4 model = matModel(b.pos, 0, 0.14f, 0.14f, 0.14f);
-            push.mvp = matMultiply(model, viewProj);
+            push.mvp = matMultiply(viewProj, model);
             vkCmdPushConstants(cmd, worldLayout,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                0, sizeof(push), &push);
@@ -1767,7 +1813,7 @@ class Renderer {
             if (p.taken) continue;
             Vec3 at{p.pos.x, 0.7f + std::sin(g.time * 2.5f + p.pos.x) * 0.12f, p.pos.z};
             Mat4 model = matModel(at, g.time * 0.8f, 0.35f, 0.35f, 0.35f);
-            push.mvp = matMultiply(model, viewProj);
+            push.mvp = matMultiply(viewProj, model);
             vkCmdPushConstants(cmd, worldLayout,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                0, sizeof(push), &push);
@@ -1800,14 +1846,44 @@ class Renderer {
         return reflectionViewProjFor(g, proj);
     }
 
+    // The player body, drawn only in the reflection pass at its real
+    // position with its real yaw: the virtual camera behind the mirror
+    // sees the front of it, exactly as a mirror does. matModel's yaw is
+    // CCW-positive while the game's yaw is CW-positive, hence -g.yaw.
+    // The body is upright (no pitch) and its feet follow jumpHeight.
+    void drawPlayerModel(const Game& g) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldRefPipe);
+        WorldPush push{};
+        Mat4 model = matModel({g.playerPos.x, g.jumpHeight, g.playerPos.z}, -g.yaw, 1.0f,
+                              1.0f, 1.0f);
+        push.mvp = matMultiply(reflViewProj_, model);
+        push.clipPlane[0] = 0; push.clipPlane[1] = 0; push.clipPlane[2] = 1;
+        push.clipPlane[3] = -kMirrorZ;
+        push.clipEnabled = 1.0f;
+        push.lightDir[0] = 0.4f; push.lightDir[1] = -0.8f; push.lightDir[2] = 0.3f;
+        push.time = g.time;
+        push.camPos[0] = g.eyePos().x; push.camPos[1] = g.eyePos().y;
+        push.camPos[2] = g.eyePos().z;
+        push.styleFlags = 1.0f;  // player style: no panel lines / hazard stripes
+        vkCmdPushConstants(cmd, worldLayout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(push), &push);
+        bindIndexed(spartanBuf.buffer, spartanIdx.buffer, spartanIdx.count);
+        // Note: world.vert sets vWorldPos = inPos (local coords), so the
+        // clip plane and fog are evaluated in local space for every
+        // model-transformed draw (drones, bolts, pickups, the Spartan) —
+        // the clip plane is effectively a no-op for them and the rifle
+        // tip can poke past the plane when hugging the glass. Accepted
+        // cosmetic artifact for the demo (see pitfalls).
+    }
+
     void renderReflection(const Game& g, const Mat4& proj) {
         beginPass(reflectionPass, reflFrame);
         reflViewProj_ = reflectionViewProj(g, proj);
         // Fog is measured from the real eye so the reflection is not
         // foggier than the room the player perceives.
         drawWorldSet(reflViewProj_, g.eyePos(), true, g);
-        // No viewmodel here: a camera-space gun cannot be reflected
-        // correctly by projective sampling. The mirror shows the world.
+        drawPlayerModel(g);
         vkCmdEndRenderPass(cmd);
         VK_CHECK(vkEndCommandBuffer(cmd));
         VkSubmitInfo submit{};
@@ -2003,6 +2079,57 @@ bool selfTest() {
         check(std::abs(ndcP.x - ndcQ.x) < 1e-4f && std::abs(ndcP.y - ndcQ.y) < 1e-4f,
               "projective mirror sampling: mirror point projects to same NDC as world point");
         check(ndcP.z > 0.0f, "projective mirror sampling: world point in front of virtual camera");
+    }
+    {
+        // matModel yaw is CCW-positive, game yaw is CW-positive: drawing
+        // the local -z-facing body with -yaw must reproduce forward().
+        for (float yaw : {0.0f, kPi / 2.0f, kPi, -kPi / 2.0f}) {
+            Game gy;
+            gy.yaw = yaw;
+            gy.pitch = 0.0f;
+            Mat4 m = matModel({0, 0, 0}, -yaw, 1.0f, 1.0f, 1.0f);
+            // Local forward (0,0,-1) maps to (-m.m[8], 0, -m.m[10]).
+            Vec3 fwd = gy.forward();
+            check(std::abs(-m.m[8] - fwd.x) < 1e-5f && std::abs(-m.m[10] - fwd.z) < 1e-5f,
+                  "matModel(-yaw) maps local -z to Game::forward()");
+        }
+        // The visor (local (0, 1.56, -0.19)) at the real position/yaw must
+        // be in front of the virtual camera and above the mirror plane.
+        Game gm;
+        gm.playerPos = {0.0f, 0.0f, 6.0f};
+        gm.yaw = 0.0f;
+        gm.pitch = 0.0f;
+        Mat4 proj = matPerspective(70.0f * kPi / 180.0f, 640.0f / 360.0f, 0.1f, 60.0f);
+        Mat4 refl = reflectionViewProjFor(gm, proj);
+        Mat4 model = matModel({gm.playerPos.x, gm.jumpHeight, gm.playerPos.z}, -gm.yaw, 1.0f,
+                              1.0f, 1.0f);
+        Vec3 visorLocal{0.0f, 1.56f, -0.19f};
+        Vec3 visorWorld{
+            model.m[0] * visorLocal.x + model.m[4] * visorLocal.y + model.m[8] * visorLocal.z +
+                model.m[12],
+            model.m[1] * visorLocal.x + model.m[5] * visorLocal.y + model.m[9] * visorLocal.z +
+                model.m[13],
+            model.m[2] * visorLocal.x + model.m[6] * visorLocal.y + model.m[10] * visorLocal.z +
+                model.m[14]};
+        Vec3 ndc = projectNdc(refl, visorWorld);
+        check(ndc.z > 0.0f && std::abs(ndc.x) < 1.0f && std::abs(ndc.y) < 1.0f &&
+                  visorWorld.z > kMirrorZ,
+              "visor is on screen, in front of the virtual camera, above the mirror plane");
+    }
+    {
+        // Instance draws must compose as viewProj * model (model first).
+        // The reversed order translates in clip space and pushes every
+        // instanced draw (drones, bolts, the Spartan) out of the clip volume.
+        Mat4 proj = matPerspective(70.0f * kPi / 180.0f, 640.0f / 360.0f, 0.1f, 60.0f);
+        Mat4 view = matLookAt({0, 1.6f, -5}, {0, 1.6f, -6}, {0, 1, 0});
+        Mat4 viewProj = matMultiply(proj, view);
+        Mat4 model = matModel({0, 1.6f, -7}, 0.0f, 1.0f, 1.0f, 1.0f);
+        Mat4 mvp = matMultiply(viewProj, model);
+        Vec3 ndc = projectNdc(mvp, {0, 0, 0});
+        float clipZ = mvp.m[2] * 0.0f + mvp.m[6] * 0.0f + mvp.m[10] * 0.0f + mvp.m[14];
+        check(std::abs(ndc.x) < 1e-4f && std::abs(ndc.y) < 1e-4f && ndc.z > 0.0f &&
+                  clipZ / ndc.z > 0.0f && clipZ / ndc.z < 1.0f,
+              "instance mvp order: viewProj * model projects the origin to screen centre");
     }
     Game g;
     check(!collides(g.collision, 0.0f, 6.0f, kPlayerRadius), "player start is free");
