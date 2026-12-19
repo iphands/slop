@@ -158,8 +158,11 @@ def main():
     # never reads (T4 image review).
     crease_pairs += box(bm, (0.0, -0.12, 1.62), (0.12, 0.04, 0.08),
                         VISOR, crease=True, rot=0.0)
-    # Antenna fin: creased box embedded behind the backpack.
-    crease_pairs += box(bm, (0.14, 0.40, 1.42), (0.05, 0.04, 0.30),
+    # Antenna fin: creased box embedded in the backpack (y 0.34-0.38,
+    # well inside the backpack's 0.23-0.41 even after subsurf rounding;
+    # top pokes 5 cm above the backpack). At y=0.40 it floated visibly
+    # from the side (T6 packet review).
+    crease_pairs += box(bm, (0.14, 0.36, 1.40), (0.05, 0.04, 0.30),
                         TRIM, crease=True)
 
     # Chest detail: two plates, one merged grill, two trim strips.

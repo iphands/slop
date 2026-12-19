@@ -96,13 +96,15 @@ def set_world(scene, rgb, strength=1.0):
     return world
 
 
-def make_light(name, energy, direction, hide=False):
+def make_light(name, energy, travel_dir, hide=False):
     data = bpy.data.lights.new(name, "SUN")
     data.energy = energy
     obj = bpy.data.objects.new(name, data)
     bpy.context.scene.collection.objects.link(obj)
-    # Point the sun along `direction` (light travels opposite to -Z of object).
-    d = Vector(direction).normalized()
+    # `travel_dir` is where the light GOES: the sun's -Z (emission axis)
+    # is aligned to it, so the source sits at -travel_dir. E.g. a rim
+    # from behind-top (front = -Y) travels (-0.3, -1.0, -0.8).
+    d = Vector(travel_dir).normalized()
     obj.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
     obj.hide_render = hide
     return obj
@@ -168,6 +170,9 @@ def main():
             other.hide_render = True
     key = make_light("RV_Key", 3.0, (-0.5, -1.0, 0.8))
     fill = make_light("RV_Fill", 0.6, (1.0, 0.4, 0.3))
+    # Rim: source behind-top (travels front-down), edges the silhouette
+    # against the dark world. 1.5 stays below the key for clay gates.
+    rim = make_light("RV_Rim", 1.5, (-0.3, -1.0, -0.8))
     set_world(scene, (0.05, 0.05, 0.05))
 
     fov = 2.0 * math.atan(18.0 / 35.0)
@@ -263,7 +268,7 @@ def main():
     make_camera(scene, "RV_Cam_inscene", (1.8, -5.0, 1.7), (-0.2, 0.0, 0.9))
     render_view(scene, args.out_dir, "inscene", res)
 
-    # Beauty: single key light, brighter neutral world.
+    # Beauty: key + rim, brighter neutral world.
     fill.hide_render = True
     set_world(scene, (0.15, 0.15, 0.15))
     make_camera(scene, "RV_Cam_beauty", Vector(aim) + Vector((-0.707, -0.707, 0.25)).normalized() * dist, aim)

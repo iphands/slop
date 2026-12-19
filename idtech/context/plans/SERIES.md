@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-- **Plan 02** — Kess stylized rework: in progress, 5/6 tasks done; next T6 (rim light, review packet, full gate).
+- **Plan 02** — Kess stylized rework: complete 6/6 (2026-12-19). Next free plan number: `03`.
 
 ## Plans <!-- hp:plans -->
 
