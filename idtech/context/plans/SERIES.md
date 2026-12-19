@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-None in progress — next up: Plan 02 (`/hands-plan resume 02`).
+- **Plan 02** — Kess stylized rework: in progress, 1/6 tasks done; next T2 (Subsurf-cage blockout).
 
 ## Plans <!-- hp:plans -->
 
@@ -29,7 +29,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | Plan | Title | Depends on | Status | Notes |
 |------|-------|-----------|--------|-------|
 | 01 | plane-demo AAA character | N/A | done | Kess (3,388 tris, 1024 atlas) textured in mirror; prototypes + export pipeline + hemisphere ambient landed 2026-12-19 |
-| 02 | Kess stylized rework | Plan 1 | pending | Subsurf-cage rebuild + painted AO atlas; single character only; Gates 0-2 shown each iteration |
+| 02 | Kess stylized rework | Plan 1 | in-progress | Subsurf-cage rebuild + painted AO atlas; single character only; Gates 0-2 shown each iteration |
 
 
 <!-- Add these sections when they earn their place:

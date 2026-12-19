@@ -1,6 +1,6 @@
 # Plan 02 — Kess stylized rework
 
-> **Status**: pending
+> **Status**: in-progress
 > **Created**: 2026-12-19
 > **Depends on**: Plan 1
 > **Goal**: Replace the box-assembled Kess with a subdivision-cage, stylized-heroic character whose silhouette, proportions, and painted/AO-baked texture read as a well-made game character in Blender renders and in the plane-demo mirror.
@@ -224,7 +224,7 @@ Expected: six studio views + closeups written; **look at the paired packet** —
 
 ## Verification Checklist
 
-- [ ] T1: v1 build script committed; `kess_v1.blend` backed up (ignored); proportions sheet with measurements on disk
+- [x] T1: v1 build script committed; `kess_v1.blend` backed up (ignored); proportions sheet with measurements on disk
 - [ ] T2: blockout passes silhouette (black-on-white) and clay gates; TRIS ≤10,000; `--self-test` all PASS
 - [ ] T3: no polygons with `loop_total > 4`; clay turntable shows weight shift, attached limbs, pose
 - [ ] T4: AO bake spike recorded in `distilled.md`; 1024 px closeups show panel lines/wear/AO, not flat colour
