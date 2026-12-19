@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(halo-plane-demo LANGUAGES CXX)
+project(plane-demo LANGUAGES CXX)
 
 # Linux-only Vulkan FPS demo. Shaders are compiled to embedded SPIR-V headers
 # at build time with glslc (part of the Vulkan SDK).
@@ -42,13 +42,13 @@ foreach(shader ${SHADER_SOURCES})
     list(APPEND SHADER_HEADERS ${header})
 endforeach()
 
-add_executable(halo-plane-demo src/main.cpp ${SHADER_HEADERS})
-target_include_directories(halo-plane-demo PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-target_link_libraries(halo-plane-demo PRIVATE Vulkan::Vulkan SDL2::SDL2)
-target_compile_options(halo-plane-demo PRIVATE -Wall -Wextra -Wpedantic)
+add_executable(plane-demo src/main.cpp ${SHADER_HEADERS})
+target_include_directories(plane-demo PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+target_link_libraries(plane-demo PRIVATE Vulkan::Vulkan SDL2::SDL2)
+target_compile_options(plane-demo PRIVATE -Wall -Wextra -Wpedantic)
 
-option(HALO_DEMO_SANITIZERS "Build with ASan/UBSan" OFF)
-if(HALO_DEMO_SANITIZERS)
-    target_compile_options(halo-plane-demo PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-    target_link_options(halo-plane-demo PRIVATE -fsanitize=address,undefined)
+option(PLANE_DEMO_SANITIZERS "Build with ASan/UBSan" OFF)
+if(PLANE_DEMO_SANITIZERS)
+    target_compile_options(plane-demo PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(plane-demo PRIVATE -fsanitize=address,undefined)
 endif()

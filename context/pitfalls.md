@@ -1471,14 +1471,14 @@ Hand-writing unified-diff hunk counts can produce a corrupt patch even when the 
 A Vulkan graphics pipeline with `VK_CULL_MODE_BACK_BIT` and `VK_FRONT_FACE_COUNTER_CLOCKWISE` culls 2D HUD quads whose vertices are emitted in pixel order (origin top-left, y growing downward): in framebuffer space that winding reads as clockwise, so every HUD triangle is discarded and the screen looks empty even though the vertex data and draw call are correct. 3D geometry wound from its surface normal is unaffected. Disable culling (`VK_CULL_MODE_NONE`) for HUD/viewmodel-style 2D pipelines, or emit quads in counter-clockwise framebuffer order. Debug by drawing one full-screen quad first: if even that is invisible, suspect culling, viewport, or pipeline state before blaming vertex data.
 
 ## Sources
-- idtech: `games/halo-plane-demo/src/main.cpp` (`makePipeline`, `HudBuilder`)
+- idtech: `games/plane-demo/src/main.cpp` (`makePipeline`, `HudBuilder`)
 
 # Vulkan push-constant structs must follow std140 alignment
 
 GLSL push-constant blocks use std140 layout: `vec3` members are 16-byte aligned. A packed C++ struct that places a `vec3` right after a `float` shifts every subsequent field (lightDir at 84 in C++ vs 96 in the shader, etc.), so the shader silently reads the wrong values — lighting, fog, and any flag read from the tail of the block garbage. The scene still "looked fine" because the misaligned reads produced plausible directions. Fix: pad the C++ struct to match std140 offsets, add a `static_assert(sizeof(...) == <block size>)`, and rename padding fields so a real flag never shares a name with a pad. `mat4`-first blocks are safe only if the first `vec3` starts at a 16-byte boundary.
 
 ## Sources
-- idtech: `games/halo-plane-demo/src/main.cpp` (`WorldPush`), `games/halo-plane-demo/shaders/world.vert`, `games/halo-plane-demo/shaders/world.frag`
+- idtech: `games/plane-demo/src/main.cpp` (`WorldPush`), `games/plane-demo/shaders/world.vert`, `games/plane-demo/shaders/world.frag`
 
 # Generic patched-build helpers need fixture tests
 

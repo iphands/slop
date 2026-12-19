@@ -1,17 +1,17 @@
-// halo-plane-demo: a Linux-only, Vulkan, from-scratch FPS demo.
+// plane-demo: a Linux-only, Vulkan, from-scratch FPS demo.
 //
-// A simple arena plane, a Spartan-style character who moves and shoots a
-// plasma rifle, alien drones, a Halo-flavoured shield/health/energy HUD,
+// A simple arena plane, a Player-style character who moves and shoots a
+// plasma rifle, alien drones, a shield/health/energy HUD,
 // and a real mirror wall: the scene is re-rendered from a camera reflected
 // across the mirror plane and sampled by the mirror quad. The player body
 // (built from boxes) is drawn only in the reflection pass, at its real
-// position, so the mirror shows the Spartan facing you. No engine, no
+// position, so the mirror shows the player facing you. No engine, no
 // assets, no other platforms.
 //
 // Modes:
-//   ./halo-plane-demo                        interactive (SDL + Vulkan)
-//   ./halo-plane-demo --self-test            logic checks, no GPU
-//   ./halo-plane-demo --headless --screenshot out.ppm
+//   ./plane-demo                        interactive (SDL + Vulkan)
+//   ./plane-demo --self-test            logic checks, no GPU
+//   ./plane-demo --headless --screenshot out.ppm
 //                                            offscreen render (lavapipe)
 
 #include <SDL.h>
@@ -576,8 +576,8 @@ struct Geometry {
     // Player body (world-space, local origin at the feet, facing -z).
     // Dedicated buffers: it must never leak into the main pass, where the
     // camera sits inside the head.
-    std::vector<WorldVertex> spartanVerts;
-    std::vector<std::uint32_t> spartanIdx;
+    std::vector<WorldVertex> playerVerts;
+    std::vector<std::uint32_t> playerIdx;
     std::vector<MirrorVertex> mirrorVerts;
     std::vector<std::uint32_t> mirrorIdx;
 };
@@ -623,7 +623,7 @@ Geometry buildGeometry() {
     addVmBox(g.gunVerts, g.gunIdx, {0.28f, -0.26f, -0.02f}, {0.13f, 0.11f, 0.28f}, dark);
     addVmBox(g.gunVerts, g.gunIdx, {0.28f, -0.17f, -0.55f}, {0.17f, 0.03f, 0.7f}, dark);
 
-    // Spartan player model (world space, origin at feet, facing -z).
+    // Player player model (world space, origin at feet, facing -z).
     // The visor is at ~1.6 m — eye height — so the mirror reads as "me".
     const Vec3 armor{0.25f, 0.35f, 0.28f};
     const Vec3 armorDark{0.12f, 0.15f, 0.13f};
@@ -631,7 +631,7 @@ Geometry buildGeometry() {
     const Vec3 chestLight{0.95f, 0.95f, 0.85f};
     auto part = [&](float cx, float cy0, float cy1, float cz, float sx, float sz,
                     Vec3 color) {
-        addBox(g.spartanVerts, g.spartanIdx, cx - sx * 0.5f, cx + sx * 0.5f, cy0, cy1,
+        addBox(g.playerVerts, g.playerIdx, cx - sx * 0.5f, cx + sx * 0.5f, cy0, cy1,
                cz - sz * 0.5f, cz + sz * 0.5f, color);
     };
     part(-0.16f, 0.12f, 0.78f, 0.0f, 0.22f, 0.26f, armor);       // legs
@@ -849,7 +849,7 @@ HudBuilder buildHud(const Game& g, std::uint32_t width, std::uint32_t height) {
     h.text(width - 310, 20, 2.0f, white, "SCORE " + std::to_string(g.score));
     if (g.bannerTimer > 0) {
         h.text(width / 2.0f - 100, 64, 3.0f, white,
-               g.wave > 1 ? "WAVE " + std::to_string(g.wave) + "!" : "SPARTAN, MOVE OUT!");
+               g.wave > 1 ? "WAVE " + std::to_string(g.wave) + "!" : "PLAYER, MOVE OUT!");
     }
     h.text(24, height - 12, 1.4f, {0.6f, 0.7f, 0.8f, 1.0f},
            "WASD MOVE - MOUSE LOOK - CLICK FIRE - SHIFT SPRINT - SPACE JUMP");
@@ -965,8 +965,8 @@ class Renderer {
         std::uint32_t count = 0;
     };
     Buf worldBuf, worldIdx, droneBuf, droneIdx, coreBuf, coreIdx, bpBuf, bpIdx, beBuf,
-        beIdx, pickBuf[3], pickIdx[3], gunBuf, gunIdx, mirrorBuf, mirrorIdx, spartanBuf,
-        spartanIdx;
+        beIdx, pickBuf[3], pickIdx[3], gunBuf, gunIdx, mirrorBuf, mirrorIdx, playerBuf,
+        playerIdx;
 
     void init(bool isHeadless, SDL_Window* window) {
         headless = isHeadless;
@@ -994,7 +994,7 @@ class Renderer {
     void createInstance(SDL_Window* window) {
         VkApplicationInfo app{};
         app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-        app.pApplicationName = "halo-plane-demo";
+        app.pApplicationName = "plane-demo";
         app.apiVersion = VK_API_VERSION_1_0;
         std::vector<const char*> exts;
         if (!headless) {
@@ -1626,13 +1626,13 @@ class Renderer {
         uploadBuffer(gunIdx, geometry.gunIdx.data(), geometry.gunIdx.size() * sizeof(std::uint32_t),
                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         gunIdx.count = static_cast<std::uint32_t>(geometry.gunIdx.size());
-        uploadBuffer(spartanBuf, geometry.spartanVerts.data(),
-                     geometry.spartanVerts.size() * sizeof(WorldVertex),
+        uploadBuffer(playerBuf, geometry.playerVerts.data(),
+                     geometry.playerVerts.size() * sizeof(WorldVertex),
                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-        uploadBuffer(spartanIdx, geometry.spartanIdx.data(),
-                     geometry.spartanIdx.size() * sizeof(std::uint32_t),
+        uploadBuffer(playerIdx, geometry.playerIdx.data(),
+                     geometry.playerIdx.size() * sizeof(std::uint32_t),
                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-        spartanIdx.count = static_cast<std::uint32_t>(geometry.spartanIdx.size());
+        playerIdx.count = static_cast<std::uint32_t>(geometry.playerIdx.size());
         uploadBuffer(mirrorBuf, geometry.mirrorVerts.data(),
                      geometry.mirrorVerts.size() * sizeof(MirrorVertex),
                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
@@ -1868,10 +1868,10 @@ class Renderer {
         vkCmdPushConstants(cmd, worldLayout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(push), &push);
-        bindIndexed(spartanBuf.buffer, spartanIdx.buffer, spartanIdx.count);
+        bindIndexed(playerBuf.buffer, playerIdx.buffer, playerIdx.count);
         // Note: world.vert sets vWorldPos = inPos (local coords), so the
         // clip plane and fog are evaluated in local space for every
-        // model-transformed draw (drones, bolts, pickups, the Spartan) —
+        // model-transformed draw (drones, bolts, pickups, the player) —
         // the clip plane is effectively a no-op for them and the rifle
         // tip can poke past the plane when hugging the glass. Accepted
         // cosmetic artifact for the demo (see pitfalls).
@@ -2119,7 +2119,7 @@ bool selfTest() {
     {
         // Instance draws must compose as viewProj * model (model first).
         // The reversed order translates in clip space and pushes every
-        // instanced draw (drones, bolts, the Spartan) out of the clip volume.
+        // instanced draw (drones, bolts, the player) out of the clip volume.
         Mat4 proj = matPerspective(70.0f * kPi / 180.0f, 640.0f / 360.0f, 0.1f, 60.0f);
         Mat4 view = matLookAt({0, 1.6f, -5}, {0, 1.6f, -6}, {0, 1, 0});
         Mat4 viewProj = matMultiply(proj, view);
@@ -2185,7 +2185,7 @@ int runInteractive() {
         return 1;
     }
     SDL_Window* window = SDL_CreateWindow(
-        "halo-plane-demo", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720,
+        "plane-demo", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720,
         SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
     if (!window) {
         std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());

@@ -1,4 +1,4 @@
-# halo-plane-demo
+# plane-demo
 
 A from-scratch, Linux-only, Vulkan FPS demo. No engine, no assets — one
 C++23 source file and eight GLSL shaders.
@@ -7,7 +7,7 @@ C++23 source file and eight GLSL shaders.
 
 - **The plane**: a 20×20 m hangar floor with procedural panel grid and
   hazard stripes, boundary walls, interior walls, and crates.
-- **The Spartan**: first-person character with WASD movement, mouse look,
+- **The Player**: first-person character with WASD movement, mouse look,
   sprint, jump, head bob, and a plasma rifle viewmodel with recoil and
   muzzle flash. The rifle uses an energy pool that overheats and vents.
 - **The fight**: alien drones fly in waves, strafe, and fire plasma bolts.
@@ -28,7 +28,7 @@ Requires a Vulkan SDK (headers, `glslc`, libvulkan) and SDL2, on Linux.
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j 2
-./build/halo-plane-demo
+./build/plane-demo
 ```
 
 Controls: WASD move, mouse look, left click fire, Shift sprint, Space jump,
@@ -39,7 +39,7 @@ R restart, Esc quit.
 Logic checks need no GPU:
 
 ```bash
-./build/halo-plane-demo --self-test
+./build/plane-demo --self-test
 ```
 
 A full offscreen render (software Vulkan / lavapipe) writes a PPM of the
@@ -47,7 +47,7 @@ player facing the mirror:
 
 ```bash
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
-  ./build/halo-plane-demo --headless --screenshot /tmp/halo-mirror.ppm
+  ./build/plane-demo --headless --screenshot /tmp/plane-mirror.ppm
 ```
 
 ## Layout
