@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 33% complete (2/6 tasks)
+- Status: 50% complete (3/6 tasks)
 - Start date: 2026-12-19
 - Plan: `context/plans/02_kess_stylized_rework.md`
 - Evidence: `model_scratch/plane-demo/kess/` (proportions sheet, silhouette/clay renders, closeups, `review/` packet), headless PPMs in `/tmp/plane-*.ppm` (looked at, not just written), `--self-test` output. Headless environment: lavapipe `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`, Blender 5.3.1.
@@ -25,7 +25,7 @@
 |---|------|---------------|--------|-------|
 | 1 | T1: Archive v1, proportions and silhouette sheet | `tools/blender/build_kess_v1.py`, `model_scratch/plane-demo/kess/proportions.md` | done | Gate 0/1 approved by human 2026-12-19; v1 archived byte-identical (diff -q), not run (would clobber tracked kess.blend) |
 | 2 | T2: Subsurf-cage blockout | `tools/blender/build_kess.py`, `model_scratch/plane-demo/kess/kess.blend` | done | Gates approved by human 2026-12-19; 9,920 tris, 1.767 m evaluated. Premise corrected: ×1.12 oversize rejected (closed lofts preserve extents; support rings fix terminal collapse) |
-| 3 | T3: Shape, detail and pose pass | `tools/blender/build_kess.py` | pending | Clay turntable + closeups; no `loop_total > 4` |
+| 3 | T3: Shape, detail and pose pass | `tools/blender/build_kess.py` | done | Gates approved by human 2026-12-19; 9,792 tris, 1.772 m; both asserts (loop_total ≤ 4, tris ≤ 10,000) before save. Detail boxes embedded on the elliptical torso surface; pauldron seg 12→8 funded detail |
 | 4 | T4: UV islands, AO bake and painted atlas | `tools/blender/paint_kess_atlas.py` | pending | Bake spike first; 1024 px closeups |
 | 5 | T5: Exporter dumps real atlas (AO in alpha), tri cap 10,000 | `tools/blender/export_character.py`, `games/plane-demo/src/main.cpp`, `games/plane-demo/shaders/world.frag` | pending | Cap changed in exporter + loader + self-test together |
 | 6 | T6: Presentation harness and human review packet | `tools/blender/render_views.py`, `model_scratch/plane-demo/kess/review/` | pending | Rim light + closeups; full gate before commit |
@@ -40,6 +40,7 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-19 | Pre-plan baseline: `--self-test` + current `kess.blend` probe | exit 0; 1,736 verts / 910 polys, no modifiers | 1 | v1 is box-assembled; human verdict "awful" (see plan Context) |
 | 2026-12-19 | T1: `blender --background --python tools/blender/build_proportions_sheet.py` + Verify block + `--self-test` | PROPORTIONS_SHEET written; artifacts + gitignore checks pass; all PASS | 3 | 1st run: taper boxes double-offset off-frame + AgX grey bg (fixed: mesh-object origin, Standard view transform). Gate 0/1: **approved** by human |
 | 2026-12-19 | T2: `build_kess.py` + `--gate silhouette/clay` renders + `--self-test` | KESS_BLOCKOUT tris=9920 height=1.767; 8 gate renders; all PASS | 4 | 1st build: ×1.12 cage → 13,248 tris / 1.983 m (closed lofts don't shrink; fan caps ×24 eval cost). Fixed: S=1.0, n-gon caps, support rings, pauldrons in. Gates: **approved** by human |
+| 2026-12-19 | T3: `build_kess.py` + `--gate clay --turntable 8 --closeup` + `--self-test` | KESS_SHAPED tris=9792 height=1.772; 8 turntable + 2 closeups; all PASS | 3 | 1st shaped build: 10,688 tris (assert caught it pre-save). Trimmed leg shin ring + head ring. 1st render: chest detail floated off the ellipse — re-embedded. Gates: **approved** by human |
 
 ## Notes / Deviations
 

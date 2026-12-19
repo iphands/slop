@@ -37,7 +37,15 @@ def parse_args():
     p.add_argument("--gate", choices=("clay", "silhouette"), default=None,
                    help="Plan 02 gate modes: single-material override, "
                         "renders render_<gate>_<view>.png, then returns")
-    return p.parse_args(argv)
+    p.add_argument("--turntable", type=int, default=0,
+                   help="Gate mode only: N cameras around the subject, "
+                        "render_turntable_%%02d.png")
+    p.add_argument("--closeup", action="store_true",
+                   help="Gate mode only: head + shoulder closeups at res")
+    args = p.parse_args(argv)
+    if (args.turntable or args.closeup) and not args.gate:
+        p.error("--turntable/--closeup require --gate")
+    return args
 
 
 def world_bbox(obj):
@@ -192,10 +200,27 @@ def main():
             scene.view_settings.view_transform = "Standard"
             scene.view_settings.look = "None"
         bpy.context.view_layer.material_override = gate_mat
-        for view, direction in studio.items():
-            pos = Vector(aim) + direction.normalized() * dist
-            make_camera(scene, f"RV_Cam_gate_{view}", pos, aim)
-            render_view(scene, args.out_dir, view, res, prefix=f"{args.gate}_")
+        if args.turntable:
+            for i in range(args.turntable):
+                a = 2.0 * math.pi * i / args.turntable
+                d = Vector((math.sin(a), -math.cos(a), 0.12)).normalized()
+                make_camera(scene, f"RV_Cam_turntable_{i:02d}",
+                            Vector(aim) + d * dist, aim)
+                render_view(scene, args.out_dir, f"turntable_{i:02d}", res)
+        if args.closeup:
+            for name, z in (("head", 1.63), ("shoulder", 1.44)):
+                aim_c = Vector((0.0, 0.0, z))
+                d_c = 0.9
+                make_camera(scene, f"RV_Cam_closeup_{name}",
+                            aim_c + Vector((-0.6, -0.8, 0.15)).normalized() * d_c,
+                            aim_c)
+                render_view(scene, args.out_dir, f"closeup_{name}", res)
+        if not (args.turntable or args.closeup):
+            for view, direction in studio.items():
+                pos = Vector(aim) + direction.normalized() * dist
+                make_camera(scene, f"RV_Cam_gate_{view}", pos, aim)
+                render_view(scene, args.out_dir, view, res,
+                            prefix=f"{args.gate}_")
         return
 
     for view, direction in studio.items():
