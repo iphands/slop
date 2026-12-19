@@ -116,6 +116,14 @@ Mat4 matLookAt(const Vec3& eye, const Vec3& center, const Vec3& up) {
     return r;
 }
 
+// Perspective-divided NDC (x/w, y/w) of a world point under a viewProj.
+Vec3 projectNdc(const Mat4& m, const Vec3& v) {
+    float x = m.m[0] * v.x + m.m[4] * v.y + m.m[8] * v.z + m.m[12];
+    float y = m.m[1] * v.x + m.m[5] * v.y + m.m[9] * v.z + m.m[13];
+    float w = m.m[3] * v.x + m.m[7] * v.y + m.m[11] * v.z + m.m[15];
+    return {x / w, y / w, w};
+}
+
 Mat4 matModel(const Vec3& pos, float yaw, float sx, float sy, float sz) {
     Mat4 t = matIdentity();
     t.m[12] = pos.x; t.m[13] = pos.y; t.m[14] = pos.z;
@@ -474,6 +482,14 @@ struct Game {
         }
     }
 };
+
+// ViewProj of the virtual camera mirrored across the mirror plane. Shared
+// by the reflection render and the mirror quad's projective sampling.
+Mat4 reflectionViewProjFor(const Game& g, const Mat4& proj) {
+    Vec3 eye = reflectPoint(g.eyePos());
+    Vec3 fwd = reflectVector(g.forward());
+    return matMultiply(proj, matLookAt(eye, eye + fwd, {0, 1, 0}));
+}
 
 // ---------------------------------------------------------------------------
 // Geometry
@@ -840,6 +856,7 @@ struct VmPush {
 };
 struct MirrorPush {
     Mat4 mvp;
+    Mat4 reflViewProj;
 };
 
 #define VK_CHECK(x)                                                     \
@@ -893,6 +910,7 @@ class Renderer {
     VkImageView swapDepthView = VK_NULL_HANDLE;
     VkDeviceMemory swapDepthMem = VK_NULL_HANDLE;
     bool needsSwapchainRecreate = false;
+    Mat4 reflViewProj_ = matIdentity();  // set by renderReflection, read by renderMain
     VkDescriptorSetLayout mirrorSetLayout = VK_NULL_HANDLE, hudSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool mirrorPool = VK_NULL_HANDLE, hudPool = VK_NULL_HANDLE;
     VkDescriptorSet mirrorSet = VK_NULL_HANDLE, hudSet = VK_NULL_HANDLE;
@@ -1449,7 +1467,8 @@ class Renderer {
         VK_CHECK(vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &mirrorSetLayout));
         VK_CHECK(vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &hudSetLayout));
 
-        VkPushConstantRange mirrorPc{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(MirrorPush)};
+        VkPushConstantRange mirrorPc{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                     0, sizeof(MirrorPush)};
         mirrorLayout = makeLayout(&mirrorPc, 1, mirrorSetLayout);
         VkVertexInputBindingDescription mb{0, sizeof(MirrorVertex), VK_VERTEX_INPUT_RATE_VERTEX};
         std::vector<VkVertexInputAttributeDescription> mattrs = {
@@ -1773,14 +1792,22 @@ class Renderer {
         bindIndexed(gunBuf.buffer, gunIdx.buffer, gunIdx.count);
     }
 
+    // The virtual camera is the player's camera mirrored across the mirror
+    // plane. Its basis is an ordinary right-handed rotation (a pass-through
+    // view from behind the mirror); the mirror's left-right reversal emerges
+    // from projective sampling in mirror.frag, not from the camera itself.
+    Mat4 reflectionViewProj(const Game& g, const Mat4& proj) const {
+        return reflectionViewProjFor(g, proj);
+    }
+
     void renderReflection(const Game& g, const Mat4& proj) {
         beginPass(reflectionPass, reflFrame);
-        Vec3 eye = reflectPoint(g.eyePos());
-        Vec3 fwd = reflectVector(g.forward());
-        Mat4 view = matLookAt(eye, eye + fwd, {0, 1, 0});
-        Mat4 viewProj = matMultiply(proj, view);
-        drawWorldSet(viewProj, eye, true, g);
-        drawGun(proj, -1.0f, g, true);
+        reflViewProj_ = reflectionViewProj(g, proj);
+        // Fog is measured from the real eye so the reflection is not
+        // foggier than the room the player perceives.
+        drawWorldSet(reflViewProj_, g.eyePos(), true, g);
+        // No viewmodel here: a camera-space gun cannot be reflected
+        // correctly by projective sampling. The mirror shows the world.
         vkCmdEndRenderPass(cmd);
         VK_CHECK(vkEndCommandBuffer(cmd));
         VkSubmitInfo submit{};
@@ -1803,7 +1830,10 @@ class Renderer {
                                 &mirrorSet, 0, nullptr);
         MirrorPush mp{};
         mp.mvp = viewProj;
-        vkCmdPushConstants(cmd, mirrorLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(mp), &mp);
+        mp.reflViewProj = reflViewProj_;
+        vkCmdPushConstants(cmd, mirrorLayout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                           sizeof(mp), &mp);
         bindIndexed(mirrorBuf.buffer, mirrorIdx.buffer, mirrorIdx.count);
         drawGun(proj, 1.0f, g);
         if (drawHud) {
@@ -1954,6 +1984,26 @@ bool selfTest() {
     check(std::abs(r.z - (2.0f * kMirrorZ - 6.0f)) < 1e-5f, "reflectPoint mirrors across plane");
     check(std::abs(reflectVector({0, 0, -1}).z - 1.0f) < 1e-5f,
           "reflectVector flips forward direction");
+    {
+        // Projective mirror sampling: the mirror point q on ray E'->p must
+        // project through the reflection viewProj to the same NDC as p,
+        // otherwise the glass shows the wrong content (the corner-UV bug).
+        Game gp;
+        gp.playerPos = {0.0f, 0.0f, 6.0f};
+        gp.yaw = 0.0f;
+        gp.pitch = 0.0f;
+        Mat4 proj = matPerspective(70.0f * kPi / 180.0f, 640.0f / 360.0f, 0.1f, 60.0f);
+        Mat4 refl = reflectionViewProjFor(gp, proj);
+        Vec3 ep = reflectPoint(gp.eyePos());
+        Vec3 p{2.0f, 1.0f, 5.0f};
+        float t = (kMirrorZ - ep.z) / (p.z - ep.z);
+        Vec3 q = ep + (p - ep) * t;
+        Vec3 ndcP = projectNdc(refl, p);
+        Vec3 ndcQ = projectNdc(refl, q);
+        check(std::abs(ndcP.x - ndcQ.x) < 1e-4f && std::abs(ndcP.y - ndcQ.y) < 1e-4f,
+              "projective mirror sampling: mirror point projects to same NDC as world point");
+        check(ndcP.z > 0.0f, "projective mirror sampling: world point in front of virtual camera");
+    }
     Game g;
     check(!collides(g.collision, 0.0f, 6.0f, kPlayerRadius), "player start is free");
     check(collides(g.collision, 0.0f, -8.5f, kPlayerRadius), "mirror backer blocks movement");
@@ -1986,14 +2036,14 @@ bool selfTest() {
 // Entry points
 // ---------------------------------------------------------------------------
 
-int runHeadless(const char* screenshotPath) {
+int runHeadless(const char* screenshotPath, float playerX, float playerZ, float yawDeg) {
     Renderer renderer;
     renderer.width = 640;
     renderer.height = 360;
     renderer.init(true, nullptr);
     Game g;
-    g.playerPos = {0.0f, 0.0f, 6.0f};
-    g.yaw = 0.0f;  // facing the mirror
+    g.playerPos = {playerX, 0.0f, playerZ};
+    g.yaw = yawDeg * kPi / 180.0f;  // 0 = facing the mirror, + turns right
     g.pitch = 0.0f;
     for (int i = 0; i < 3; ++i) {
         g.update(Input{}, 1.0f / 60.0f);
@@ -2058,6 +2108,7 @@ int runInteractive() {
 int main(int argc, char** argv) {
     std::string screenshot;
     bool headless = false;
+    float playerX = 0.0f, playerZ = 6.0f, yawDeg = 0.0f;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--self-test") {
@@ -2065,13 +2116,16 @@ int main(int argc, char** argv) {
         }
         if (arg == "--headless") headless = true;
         if (arg == "--screenshot" && i + 1 < argc) screenshot = argv[++i];
+        if (arg == "--x" && i + 1 < argc) playerX = std::stof(argv[++i]);
+        if (arg == "--z" && i + 1 < argc) playerZ = std::stof(argv[++i]);
+        if (arg == "--yaw" && i + 1 < argc) yawDeg = std::stof(argv[++i]);
     }
     if (headless) {
         if (screenshot.empty()) {
             std::fprintf(stderr, "--headless requires --screenshot PATH\n");
             return 2;
         }
-        return runHeadless(screenshot.c_str());
+        return runHeadless(screenshot.c_str(), playerX, playerZ, yawDeg);
     }
     return runInteractive();
 }
