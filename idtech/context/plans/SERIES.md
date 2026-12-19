@@ -8,7 +8,7 @@ Plan status: `pending` | `in-progress` | `blocked` | `done` | `abandoned`.
 Plans further out are intentionally light: an untouched pending plan is a **hypothesis, not a
 contract** — re-read and revise it before starting (RULES.md Rule C).
 
-**Next free plan number: `02`.** <!-- hp:next-free -->
+**Next free plan number: `03`.** <!-- hp:next-free -->
 
 > **North star (user directive, 2026-12-19):** Build playable games and mods on the vendored id Tech 4 / id Tech 4.5 engines (C++23, Linux) through reproducible patched builds that never modify `vendor/` — from the `plane-demo` and `idtech45-spike` proof points. No full game concept has been selected yet. <!-- hp:north-star -->
 >
@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-None in progress — Plan 01 closed 2026-12-19; next: `/hands-plan new …` (follow-ups from Plan 01 live in its tracker).
+None in progress — next up: Plan 02 (`/hands-plan resume 02`).
 
 ## Plans <!-- hp:plans -->
 
@@ -29,6 +29,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 | Plan | Title | Depends on | Status | Notes |
 |------|-------|-----------|--------|-------|
 | 01 | plane-demo AAA character | N/A | done | Kess (3,388 tris, 1024 atlas) textured in mirror; prototypes + export pipeline + hemisphere ambient landed 2026-12-19 |
+| 02 | Kess stylized rework | Plan 1 | pending | Subsurf-cage rebuild + painted AO atlas; single character only; Gates 0-2 shown each iteration |
 
 
 <!-- Add these sections when they earn their place:

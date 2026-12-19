@@ -1,0 +1,58 @@
+# Plan 02 — Kess stylized rework — Tracker
+
+## Overview
+
+- Status: 0% complete (0/6 tasks)
+- Start date: — (set when T1 starts)
+- Plan: `context/plans/02_kess_stylized_rework.md`
+- Evidence: `model_scratch/plane-demo/kess/` (proportions sheet, silhouette/clay renders, closeups, `review/` packet), headless PPMs in `/tmp/plane-*.ppm` (looked at, not just written), `--self-test` output. Headless environment: lavapipe `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`, Blender 5.3.1.
+
+## Resume Instructions
+
+1. Read the project's root `AGENTS.md`/`CLAUDE.md` (and the parent's, in a sub-project), `context/plans/RULES.md` (in full), then `context/plans/02_kess_stylized_rework.md`.
+2. Environment: Blender 5.3.1 (live MCP + CLI on PATH), Vulkan SDK (`glslc`), SDL2, lavapipe ICD, Python 3.12 with PIL. Every Verify runs via `blender --background` + committed scripts; modelling may use MCP but must be reproducible from `tools/blender/build_kess.py`.
+3. Ordering: waves in order — design/blockout (T1–T2, Gates 0–2 shown to the human), form (T3), texture (T4, bake spike first), engine/presentation (T5–T6). Show the human silhouette, proportions and clay renders on every iteration — do not reveal quality only at the end. One task per commit; tracker row in the same commit.
+4. Commit per task as `[idtech][P2][T<n>][<topic>] <summary>`, with **this tracker's row in the same commit**. Never push; stage explicit paths only.
+
+## Open Unknowns
+
+- Whether `bpy.ops.object.bake` works headless on this machine — spike in T4, record in `context/distilled.md`.
+- Whether AO-in-alpha reads at mirror distance — settle in T5; if not, normal-map v2 stays a Follow-up.
+
+## Progress
+
+| # | Task | File / Module | Status | Notes |
+|---|------|---------------|--------|-------|
+| 1 | T1: Archive v1, proportions and silhouette sheet | `tools/blender/build_kess_v1.py`, `model_scratch/plane-demo/kess/proportions.md` | pending | |
+| 2 | T2: Subsurf-cage blockout | `tools/blender/build_kess.py`, `model_scratch/plane-demo/kess/kess.blend` | pending | Silhouette + clay gates; human sees both |
+| 3 | T3: Shape, detail and pose pass | `tools/blender/build_kess.py` | pending | Clay turntable + closeups; no `loop_total > 4` |
+| 4 | T4: UV islands, AO bake and painted atlas | `tools/blender/paint_kess_atlas.py` | pending | Bake spike first; 1024 px closeups |
+| 5 | T5: Exporter dumps real atlas (AO in alpha), tri cap 10,000 | `tools/blender/export_character.py`, `games/plane-demo/src/main.cpp`, `games/plane-demo/shaders/world.frag` | pending | Cap changed in exporter + loader + self-test together |
+| 6 | T6: Presentation harness and human review packet | `tools/blender/render_views.py`, `model_scratch/plane-demo/kess/review/` | pending | Rim light + closeups; full gate before commit |
+
+**Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
+the last three always carry a reason in the row's Notes cell.
+
+## Evidence
+
+| Date | What ran (command / build / input) | Result | Runs | Spread / notes |
+|------|------------------------------------|--------|------|----------------|
+| 2026-12-19 | Pre-plan baseline: `--self-test` + current `kess.blend` probe | exit 0; 1,736 verts / 910 polys, no modifiers | 1 | v1 is box-assembled; human verdict "awful" (see plan Context) |
+
+## Notes / Deviations
+
+- This plan supersedes the numbering in Plan 01's Follow-ups ("Plan 02" for drones/shadows/hangar atlas/glTF/`main.cpp` split). The human scoped this plan to the single character (2026-12-19); those follow-ups remain open and land in a later plan — see Follow-ups below.
+- Approach reviewed with neckbeard and hoodie (2026-12-19): AO-in-alpha over normal-map v2; tri cap 10,000; exporter must dump real pixels (flat `slot_color()`/`rasterize()` painting is the highest-risk line); `render_views.py` needs an exit-1-on-exception wrapper.
+
+## Follow-ups
+
+| Follow-up | Why | Lands in |
+|-----------|-----|----------|
+| Normal-map v2 (exporter + loader + tangent decode) | Deferred by neckbeard/hoodie: no tangent basis, small payoff under one directional light | Later plan (with lighting upgrade) |
+| Roughness/metallic variation | Invisible under diffuse+ambient shader | Later plan (with specular term) |
+| Drones/enemies/pickups/gun re-texturing | Plan 01 follow-up; renumbered by this plan's scope | Later plan |
+| Animation/skinning | No skeletal infrastructure exists | Later plan |
+| One static shadow map + hangar texture atlas | Plan 01 follow-up; renumbered | Later plan |
+| Half-resolution reflection pass | Candidate perf mitigation, needs measurement | Later plan |
+| glTF/GLB import + vendored PNG decoder | Industry format when a second consumer appears | Later plan |
+| `src/main.cpp` split into TUs | Only if it earns its place | Later plan |
