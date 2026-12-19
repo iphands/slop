@@ -28,7 +28,8 @@ section**, which always stays last. Keep it dense.
   `(x, y, z) -> (x, z, y)` with index winding reversed exactly once
   (reflection); normals get the same swap, no sign flip. Evidence:
   `tools/blender/export_character.py`, T6/T8 mirror shots looked at.
-- Budgets enforced at export and in `--self-test`: <=5000 tris, atlas
+- Budgets enforced at export and in `--self-test`: <=10000 tris (Plan 02),
+  atlas
   <=1024x1024, UVs in [0,1], `idx % 3 == 0`, `max(idx) < vert_count`.
 - Asset resolution: `--assets <dir>`, default `/proc/self/exe` parent +
   `/../assets` (`games/plane-demo/assets/`), CWD-independent.

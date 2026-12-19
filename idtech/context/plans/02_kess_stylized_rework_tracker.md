@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 67% complete (4/6 tasks)
+- Status: 83% complete (5/6 tasks)
 - Start date: 2026-12-19
 - Plan: `context/plans/02_kess_stylized_rework.md`
 - Evidence: `model_scratch/plane-demo/kess/` (proportions sheet, silhouette/clay renders, closeups, `review/` packet), headless PPMs in `/tmp/plane-*.ppm` (looked at, not just written), `--self-test` output. Headless environment: lavapipe `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`, Blender 5.3.1.
@@ -27,7 +27,7 @@
 | 2 | T2: Subsurf-cage blockout | `tools/blender/build_kess.py`, `model_scratch/plane-demo/kess/kess.blend` | done | Gates approved by human 2026-12-19; 9,920 tris, 1.767 m evaluated. Premise corrected: ×1.12 oversize rejected (closed lofts preserve extents; support rings fix terminal collapse) |
 | 3 | T3: Shape, detail and pose pass | `tools/blender/build_kess.py` | done | Gates approved by human 2026-12-19; 9,792 tris, 1.772 m; both asserts (loop_total ≤ 4, tris ≤ 10,000) before save. Detail boxes embedded on the elliptical torso surface; pauldron seg 12→8 funded detail |
 | 4 | T4: UV islands, AO bake and painted atlas | `tools/blender/paint_kess_atlas.py` | done | Bake spike confirmed (distilled.md); ATLAS_PAINTED islands=200 AO_MEAN=0.384 ALBEDO_STD=0.1468 tris=9792. ANGLE_BASED + material seams + radial shell cuts (smart_project scatters subdivided shells). Image review by neckbeard/hoodie: visor/pauldron/trim fixes landed; T4 approved. AO-in-alpha NOT yet wired in `world.frag` (samples .rgb only) — that's T5. 1px white specks in preview renders are EEVEE specular glints (atlas has zero texels >0.85 lum; in-game shader diffuse-only). Single cyan visor strip by design |
-| 5 | T5: Exporter dumps real atlas (AO in alpha), tri cap 10,000 | `tools/blender/export_character.py`, `games/plane-demo/src/main.cpp`, `games/plane-demo/shaders/world.frag` | pending | Cap changed in exporter + loader + self-test together |
+| 5 | T5: Exporter dumps real atlas (AO in alpha), tri cap 10,000 | `tools/blender/export_character.py`, `games/plane-demo/src/main.cpp`, `games/plane-demo/shaders/world.frag` | done | Exporter dumps real `img.pixels` from evaluated mesh (to_mesh/to_mesh_clear, determinant + sRGB asserts, black-atlas guard); `world.frag` `base = t.rgb * t.a`; single `kCharMaxTris=10000`. Mirror PPM crop inspected (neckbeard + hoodie): painted texture + AO confirmed; front view only — flip not exhaustively proven |
 | 6 | T6: Presentation harness and human review packet | `tools/blender/render_views.py`, `model_scratch/plane-demo/kess/review/` | pending | Rim light + closeups; full gate before commit |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
@@ -42,6 +42,7 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-19 | T2: `build_kess.py` + `--gate silhouette/clay` renders + `--self-test` | KESS_BLOCKOUT tris=9920 height=1.767; 8 gate renders; all PASS | 4 | 1st build: ×1.12 cage → 13,248 tris / 1.983 m (closed lofts don't shrink; fan caps ×24 eval cost). Fixed: S=1.0, n-gon caps, support rings, pauldrons in. Gates: **approved** by human |
 | 2026-12-19 | T3: `build_kess.py` + `--gate clay --turntable 8 --closeup` + `--self-test` | KESS_SHAPED tris=9792 height=1.772; 8 turntable + 2 closeups; all PASS | 3 | 1st shaped build: 10,688 tris (assert caught it pre-save). Trimmed leg shin ring + head ring. 1st render: chest detail floated off the ellipse — re-embedded. Gates: **approved** by human |
 | 2026-12-19 | T4: AO bake spike + `paint_kess_atlas.py` + closeups + `--self-test` (exit 0, 23 PASS) | ATLAS_PAINTED islands=200 AO_MIN=0.000 AO_MEAN=0.384 ALBEDO_STD=0.1468 tris=9792; gate artifacts present | 6 | ANGLE_BASED failed on closed shells (23/23 unsolved); radial shell cuts fixed it. Stale `kess_atlas` image purge needed (images.new made .001 while materials kept old). Image review (neckbeard/hoodie, 2 rounds): visor emission 3.0→0.8 + reseat, trim strips reseated on torso ellipse, pauldron/hands embedded, roughness up — **T4 approved**. Plan Verify line omits the blend file the script requires |
+| 2026-12-19 | T5: exporter `--check` + export + `cmake --build` + `--self-test` (exit 0, 23 PASS) + lavapipe headless screenshot `--z -5` | TRIS 9792, 19584 verts, 1024 atlas; mirror crop inspected (neckbeard + hoodie): painted texture + AO darkening confirmed, no flip/winding evidence, no double-decode | 2 | Exporter exports evaluated mesh (Subsurf applied on disk already, so evaluated == base; live-modifier path exercised only via code review). Front view only — flip not exhaustively proven; harsh AO specks noted as polish |
 
 ## Notes / Deviations
 

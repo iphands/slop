@@ -943,6 +943,8 @@ struct CharacterAsset {
 
 // CPU-only loader (usable from --self-test). Every failure names the path
 // and what was wrong: missing vs bad magic vs version vs truncation vs range.
+constexpr std::size_t kCharMaxTris = 10000;  // Plan 02: single-character budget
+
 std::expected<CharacterAsset, std::string> loadCharacterAsset(const std::string& path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) return std::unexpected("file not found; place the asset there or pass --assets <dir>");
@@ -995,8 +997,9 @@ std::expected<CharacterAsset, std::string> loadCharacterAsset(const std::string&
         if (i >= vertCount)
             return std::unexpected("index " + std::to_string(i) + " >= vertex count " +
                                    std::to_string(vertCount));
-    if (idxCount / 3 > 5000)
-        return std::unexpected(std::to_string(idxCount / 3) + " triangles exceeds the 5000 budget");
+    if (idxCount / 3 > kCharMaxTris)
+        return std::unexpected(std::to_string(idxCount / 3) + " triangles exceeds the " +
+                               std::to_string(kCharMaxTris) + " budget");
     std::size_t rgbaOff = 24 + static_cast<std::size_t>(vertCount) * 32 +
                           static_cast<std::size_t>(idxCount) * 4;
     asset.rgba.assign(bytes.begin() + rgbaOff, bytes.end());
@@ -2359,7 +2362,8 @@ bool selfTest() {
         auto loaded = loadCharacterAsset(path);
         check(loaded.has_value(), "character asset parses (kess.pdm)");
         if (loaded) {
-            check(loaded->idx.size() / 3 <= 5000, "character asset within 5000-tri budget");
+            check(loaded->idx.size() / 3 <= kCharMaxTris,
+                  "character asset within 10000-tri budget");
             check(loaded->texW <= 1024 && loaded->texH <= 1024, "character atlas within 1024");
             bool uvOk = true;
             for (const auto& v : loaded->verts)

@@ -21,7 +21,7 @@ per character. Gitignored: `*.blend`, `*.blend1*`, `*_full.png` renders
   time), atlas image named `<name>_atlas`. Clay renders may use up to 3
   material slots, but the export-target mesh is **one material** with UV
   atlas zones. Static posed mesh only — no rig/armature in the export.
-- **Budgets (acceptance criteria)**: <= 5,000 triangles, one 1024x1024
+- **Budgets (acceptance criteria)**: <= 10,000 triangles, one 1024x1024
   atlas, one material.
 
 ## Review layout

@@ -40,9 +40,14 @@ void main() {
     // 0.38 constant so upward-facing surfaces read brighter than undersides.
     vec3 ambient = mix(vec3(0.10, 0.12, 0.16), vec3(0.38, 0.45, 0.58),
                        0.5 + 0.5 * n.y);
-    // Character (styleFlags = 1): sample the atlas. Everything else keeps
-    // the flat vertex-colour path.
-    vec3 base = pc.styleFlags > 0.5 ? texture(characterTex, vUv).rgb : vColor;
+    // Character (styleFlags = 1): sample the atlas. RGB is albedo, alpha
+    // is baked AO (Plan 02 T4/T5). Everything else keeps the flat
+    // vertex-colour path.
+    vec3 base = vColor;
+    if (pc.styleFlags > 0.5) {
+        vec4 t = texture(characterTex, vUv);
+        base = t.rgb * t.a;
+    }
     vec3 col = base * (ambient + 0.62 * diff);
 
     // Procedural panel / floor grid lines. The player model sets
