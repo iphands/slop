@@ -1,0 +1,63 @@
+# Plan 01 — plane-demo AAA character — Tracker
+
+## Overview
+
+- Status: 0% complete (0/10 tasks)
+- Start date: — (set when T1 starts)
+- Plan: `context/plans/01_plane_demo_aaa_character.md`
+- Evidence: `model_scratch/plane-demo/` (bios, renders, contact/winner sheets), `games/plane-demo/assets/<winner>.pdm`, headless PPMs in `/tmp/plane-*.ppm` (looked at, not just written), `--self-test` output. Headless environment: lavapipe `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`.
+
+## Resume Instructions
+
+1. Read the project's root `AGENTS.md`/`CLAUDE.md` (and the parent's, in a sub-project), `context/plans/RULES.md` (in full), then `context/plans/01_plane_demo_aaa_character.md`.
+2. Environment: Blender 5.3.1 (live MCP + CLI on PATH), Vulkan SDK (`glslc`), SDL2, lavapipe ICD, Python 3.12 with PIL (contact sheet only). Blender modelling may use the MCP; every Verify must run via `blender --background` + committed scripts.
+3. Ordering: waves in order — W1 prototypes (T1–T5, no pick → no T6), W2 engine path on the rough winner (T6–T8), W3 refinement (T9), W4 lighting (T10). One task per commit; tracker row in the same commit.
+4. Commit per task as `[idtech][P1][T<n>][<topic>] <summary>`, with **this tracker's row in the same commit**. Never push; stage explicit paths only.
+
+## Open Unknowns
+
+- Which prototype wins — RESOLVED in T5 (record here and in `model_scratch/plane-demo/README.md`).
+- Whether lavapipe's `maxPushConstantSize` / `maxImageSamplerCount` leave headroom — confirm in T7.
+- Whether half-resolution reflection is worth it — deferred candidate; decide from measurement in T8/T9, record in Follow-ups either way.
+
+## Progress
+
+| # | Task | File / Module | Status | Notes |
+|---|------|---------------|--------|-------|
+| 1 | T1: Export contract, budgets, scratch hygiene | `.gitignore`, `model_scratch/plane-demo/README.md` | pending | |
+| 2 | T2: Prototype 1 — Kess (humanoid/mech) | `model_scratch/plane-demo/kess/` | pending | |
+| 3 | T3: Prototype 2 — Sable (quadruped/drone-creature) | `model_scratch/plane-demo/sable/` | pending | |
+| 4 | T4: Prototype 3 — Ferryman (tall/slender) | `model_scratch/plane-demo/ferryman/` | pending | |
+| 5 | T5: Review packet and pick | `tools/blender/make_contact_sheet.py`, `model_scratch/plane-demo/contact-sheet.png` | pending | Pick must be recorded here, not just in chat |
+| 6 | T6: Binary export script | `tools/blender/export_character.py`, `games/plane-demo/assets/<winner>.pdm` | pending | |
+| 7 | T7: Loader, vertex format, texture/descriptor plumbing | `games/plane-demo/src/main.cpp` | pending | Confirm device limits; share descriptor layout with `worldRefPipe` |
+| 8 | T8: Draw rough winner in mirror pass | `games/plane-demo/src/main.cpp`, `shaders/world.frag` | pending | Verify by looking at PPM |
+| 9 | T9: Refine winner to AAA quality | `model_scratch/plane-demo/<winner>/`, `games/plane-demo/assets/<winner>.pdm` | pending | ≤5k tris, re-export by script |
+| 10 | T10: Hemisphere ambient lighting | `games/plane-demo/shaders/world.frag` | pending | Full project gate before commit |
+
+**Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
+the last three always carry a reason in the row's Notes cell.
+
+## Evidence
+
+| Date | What ran (command / build / input) | Result | Runs | Spread / notes |
+|------|------------------------------------|--------|------|----------------|
+| 2026-12-19 | `./games/plane-demo/build/plane-demo --self-test` (pre-plan baseline) | exit 0, 18× `PASS:` | 1 | Player is box-built (`part()` at `src/main.cpp:637+`) — see plan Context |
+| 2026-12-19 | Blender MCP probe (`execute_blender_code`) | Blender 5.3.1, default scene, EEVEE | 1 | `blender` CLI also on PATH |
+
+## Notes / Deviations
+
+- Wave order corrected before drafting: neckbeard/hoodie review (2026-12-19) rejected refining the winner before the engine asset path exists — "AAA" must be measurable in the headless screenshot (Rule A.4). Order is now prototypes → engine path on the rough winner → refinement.
+- Format corrected: custom minimal binary + committed export script, not glTF/OBJ — zero third-party libraries today; glTF is the documented upgrade path.
+- Draft-review corrections applied before commit (neckbeard + hoodie, 2026-12-19): tri-count Verify now counts triangles with an exit-code gate; T1 adds the shared `render_views.py` rig and the Blender Z-up → Y-up axis conversion (y/z swap + winding flip); T7 defines `--assets` and proves GPU paths with a headless smoke; T8 uses `world.vert` + `pc.styleFlags` and updates `README.md`; T9's `--winner-sheet` mode is specified in T5, not improvised.
+
+## Follow-ups
+
+| Follow-up | Why | Lands in |
+|-----------|-----|----------|
+| Drones/enemies/pickups/gun re-texturing | Plan 01 is player-body only by design | Plan 02 |
+| Animation/skinning | No skeletal infrastructure exists | Plan 02+ |
+| One static shadow map + hangar texture atlas | Deferred by neckbeard/hoodie scope review | Plan 02 |
+| Half-resolution reflection pass | Candidate perf mitigation, needs measurement first | Plan 02 (decide in T8/T9) |
+| glTF/GLB import + vendored PNG decoder | Industry format when a second consumer appears | Plan 02+ |
+| `src/main.cpp` split into TUs | Only if it earns its place after asset work lands | Plan 02 |

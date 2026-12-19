@@ -8,7 +8,7 @@ Plan status: `pending` | `in-progress` | `blocked` | `done` | `abandoned`.
 Plans further out are intentionally light: an untouched pending plan is a **hypothesis, not a
 contract** — re-read and revise it before starting (RULES.md Rule C).
 
-**Next free plan number: `01`.** <!-- hp:next-free -->
+**Next free plan number: `02`.** <!-- hp:next-free -->
 
 > **North star (user directive, 2026-12-19):** Build playable games and mods on the vendored id Tech 4 / id Tech 4.5 engines (C++23, Linux) through reproducible patched builds that never modify `vendor/` — from the `plane-demo` and `idtech45-spike` proof points. No full game concept has been selected yet. <!-- hp:north-star -->
 >
@@ -20,7 +20,7 @@ contract** — re-read and revise it before starting (RULES.md Rule C).
      - **Plan NN** — <title>: in progress, X/Y tasks done; next TN (<short title>).
      When nothing is in progress: "None in progress — next up: Plan NN (`/hands-plan resume NN`)." -->
 
-None yet — start with `/hands-plan new <first piece of work>`.
+None in progress — next up: Plan 01 (`/hands-plan resume 01`).
 
 ## Plans <!-- hp:plans -->
 
@@ -28,6 +28,7 @@ Keep **Notes** to ~25 words — the detail lives in the plan's tracker.
 
 | Plan | Title | Depends on | Status | Notes |
 |------|-------|-----------|--------|-------|
+| 01 | plane-demo AAA character | N/A | pending | Blender prototypes → engine asset path → refined winner in mirror; ≤5k tris, 1024 atlas |
 
 
 <!-- Add these sections when they earn their place:
