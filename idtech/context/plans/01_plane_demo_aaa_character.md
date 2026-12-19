@@ -300,7 +300,7 @@ Expected: **look at the PPM** — hangar and mirror character show softer, less 
 - [x] T2: six renders + bio for Kess exist; tri count ≤5,000; `--self-test` all PASS
 - [x] T3: six renders + bio for Sable exist; tri count ≤5,000; `--self-test` all PASS
 - [x] T4: six renders + bio for Ferryman exist; tri count ≤5,000; `--self-test` all PASS
-- [ ] T5: `contact-sheet.png` exists and is a same-camera comparison; winner recorded in tracker + README
+- [x] T5: `contact-sheet.png` exists and is a same-camera comparison; winner recorded in tracker + README
 - [ ] T6: `blender --background` export produces a parseable `<winner>.pdm` (magic + version 1)
 - [ ] T7: device limits asserted; self-test asset checks PASS with asset, FAIL loudly without it
 - [ ] T8: headless PPM shows the textured rough winner in the mirror (looked at, not just written)

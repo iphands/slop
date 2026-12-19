@@ -56,4 +56,12 @@ It prints `TRIS <n>`, `HEIGHT_M <x.x>`, and `WROTE <path>` per view.
 
 ## Winner
 
-_Pending T5 pick — recorded here and in the Plan 01 tracker._
+**kess** — picked 2026-12-19 by neckbeard and hoodie (unanimous) from the
+contact sheet. Only candidate that fits the mirror-player job: humanoid,
+~1.75 m, mono-visor, eye-height read. Runner-up: ferryman (height vs
+1.6 m eye height, near-black value collapse; sable is a pet, not a body).
+
+T9 warnings carried forward: the asymmetry/taper must stay legible at
+640x360 (exaggerate the read, protect the visor as brightest accent,
+lift value/rim vs a dim hangar, simplify backpack clutter) and reconcile
+the raised right arm with the separate camera-space viewmodel rifle.

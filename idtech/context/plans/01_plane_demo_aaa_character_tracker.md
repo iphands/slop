@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 40% complete (4/10 tasks)
+- Status: 50% complete (5/10 tasks)
 - Start date: 2026-12-19
 - Plan: `context/plans/01_plane_demo_aaa_character.md`
 - Evidence: `model_scratch/plane-demo/` (bios, renders, contact/winner sheets), `games/plane-demo/assets/<winner>.pdm`, headless PPMs in `/tmp/plane-*.ppm` (looked at, not just written), `--self-test` output. Headless environment: lavapipe `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`.
@@ -16,7 +16,7 @@
 
 ## Open Unknowns
 
-- Which prototype wins — RESOLVED in T5 (record here and in `model_scratch/plane-demo/README.md`).
+- ~~Which prototype wins~~ — RESOLVED (T5, 2026-12-19): **kess** (neckbeard + hoodie unanimous). Reasons recorded in the Progress Notes and `model_scratch/plane-demo/README.md`.
 - Whether lavapipe's `maxPushConstantSize` / `maxImageSamplerCount` leave headroom — confirm in T7.
 - Whether half-resolution reflection is worth it — deferred candidate; decide from measurement in T8/T9, record in Follow-ups either way.
 
@@ -28,7 +28,7 @@
 | 2 | T2: Prototype 1 — Kess (humanoid/mech) | `model_scratch/plane-demo/kess/` | done | 368 tris, HEIGHT_M 1.750; front/three-quarter looked at — broad-shoulder taper + visor read |
 | 3 | T3: Prototype 2 — Sable (quadruped/drone-creature) | `model_scratch/plane-demo/sable/` | done | 380 tris, HEIGHT_M 1.400 (stalk tip); side view looked at — low quadruped reads |
 | 4 | T4: Prototype 3 — Ferryman (tall/slender) | `model_scratch/plane-demo/ferryman/` | done | 284 tris, HEIGHT_M 2.380; first build had floating head/cap — fixed heights, re-rendered |
-| 5 | T5: Review packet and pick | `tools/blender/make_contact_sheet.py`, `model_scratch/plane-demo/contact-sheet.png` | pending | Pick must be recorded here, not just in chat |
+| 5 | T5: Review packet and pick | `tools/blender/make_contact_sheet.py`, `model_scratch/plane-demo/contact-sheet.png` | done | WINNER: kess (neckbeard + hoodie unanimous). T9 warnings: downscale legibility of asymmetry/taper, visor brightest, lift value/rim, rifle-hand reconciliation |
 | 6 | T6: Binary export script | `tools/blender/export_character.py`, `games/plane-demo/assets/<winner>.pdm` | pending | |
 | 7 | T7: Loader, vertex format, texture/descriptor plumbing | `games/plane-demo/src/main.cpp` | pending | Confirm device limits; share descriptor layout with `worldRefPipe` |
 | 8 | T8: Draw rough winner in mirror pass | `games/plane-demo/src/main.cpp`, `shaders/world.frag` | pending | Verify by looking at PPM |
@@ -48,6 +48,7 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-19 | Kess build + 512/full renders via render_views.py (T2) | exit 0, TRIS 368, HEIGHT_M 1.750, 12 PNGs | 1 | Looked at front + three-quarter: shoulder taper, visor, asymmetric arm read |
 | 2026-12-19 | Sable build + 512/full renders via render_views.py (T3) | exit 0, TRIS 380, HEIGHT_M 1.400, 12 PNGs | 1 | Looked at side: low quadruped + stalk + cables read |
 | 2026-12-19 | Ferryman build + 512/full renders via render_views.py (T4) | exit 0, TRIS 284, HEIGHT_M 2.380, 12 PNGs | 2 | 1st build: floating head/cap in front view — fixed heights, re-rendered; tall/slender + headlamp read |
+| 2026-12-19 | `python3 tools/blender/make_contact_sheet.py` + reviewer pick (T5) | exit 0, contact-sheet.png 344 KB; neckbeard + hoodie both pick kess | 1 | Looked at contact sheet: three silhouettes distinct at thumbnail size |
 
 ## Notes / Deviations
 

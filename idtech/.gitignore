@@ -8,3 +8,4 @@ games/plane-demo/build/
 model_scratch/**/*.blend
 model_scratch/**/*.blend1*
 model_scratch/**/*_full.png
+!model_scratch/plane-demo/kess/kess.blend
