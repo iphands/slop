@@ -1449,3 +1449,26 @@ Feature-probe the exact compiler and standard library before writing code that a
 ## Sources
 - idtech: `tools/cpp23_probe.cpp` (`mdspan` access)
 - idtech: `CMakeLists.txt`, `CMakePresets.json` (hardening and sanitizer configurations)
+
+# BFG Linux helper scripts and dependency failures
+
+The maintained RBDOOM-3-BFG `cmake-linux-*.sh` helpers remove and recreate the source tree's `build/` directory. Do not run those helpers in a shared or modified checkout; invoke CMake with an explicit out-of-tree build directory instead. The default Linux configuration also looks for DXC, ISPC, SDL2, and OpenAL development files. Disabling optional features can move the failure to the next missing dependency rather than produce a minimal build, so record the complete dependency set before changing options or installing packages.
+
+## How to avoid
+Read the upstream helper scripts before executing them. Use `cmake -S <source> -B <separate-build-dir>` and keep generated files outside the vendor checkout. Treat missing dependencies as an environment/setup decision, not as a reason to edit vendored source or install system packages without approval.
+
+## Sources
+- idtech: `vendor/idtech45/neo/cmake-linux-*.sh`, `vendor/idtech45/neo/CMakeLists.txt`
+
+# Patch generation and isolated spike builds
+Hand-writing unified-diff hunk counts can produce a corrupt patch even when the code change itself is trivial. Generate patches with `git diff` where possible and always run `git apply --check` before building. For engine experiments, apply patches only to a temporary source copy and keep the patch under version control outside `vendor/`; this preserves a clean upstream checkout and makes the experiment reproducible.
+
+## Sources
+- idtech: `games/idtech45-spike/patches/001-startup-smoke.patch`, `games/idtech45-spike/build.sh`, `scripts/build-engine.sh`
+
+# Generic patched-build helpers need fixture tests
+
+A reusable engine-build script that copies a vendor checkout, applies patches, and invokes CMake can fail in ways a single successful engine build does not expose: path resolution that `cd`s into files, Git porcelain flags that do not exist on the installed Git, and empty-array expansion under `set -u`. Validate the helper with a small fake vendor repository and a stubbed CMake before trusting it for real builds; include dirty-vendor refusal, bad-patch refusal, dry-run, and relative-path cases. Keep the real vendor checkout clean throughout.
+
+## Sources
+- idtech: `scripts/build-engine.sh`, `scripts/tests/build-engine.test.sh`
