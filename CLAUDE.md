@@ -9,6 +9,7 @@ A place to house random AI assisted experiments. Cool stuff may migrate away fro
 - `gpu/` — plan system at `gpu/context/plans/`
 - `qbots/` — plan system at `qbots/context/plans/`
 - `qctrl/` — plan system at `qctrl/context/plans/`
+- `idtech/` — has its own plan system: `idtech/context/plans/`.
 
 `qctrl` and `glass` are stamped `hands-plan:v1` in their plan files and carry `hands-plan:begin v1`
 blocks in their project instructions; the other three run plan systems that predate `skills/hands-plan`
