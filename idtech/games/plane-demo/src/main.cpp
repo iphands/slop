@@ -2089,7 +2089,7 @@ class Renderer {
         vkCmdPushConstants(cmd, worldLayout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(push), &push);
-        bindIndexed(playerBuf.buffer, playerIdx.buffer, playerIdx.count);
+        bindIndexed(charBuf.buffer, charIdx.buffer, charIdx.count);
         // Note: world.vert sets vWorldPos = inPos (local coords), so the
         // clip plane and fog are evaluated in local space for every
         // model-transformed draw (drones, bolts, pickups, the player) —

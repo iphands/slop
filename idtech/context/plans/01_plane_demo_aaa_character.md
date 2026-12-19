@@ -303,7 +303,7 @@ Expected: **look at the PPM** — hangar and mirror character show softer, less 
 - [x] T5: `contact-sheet.png` exists and is a same-camera comparison; winner recorded in tracker + README
 - [x] T6: `blender --background` export produces a parseable `<winner>.pdm` (magic + version 1)
 - [x] T7: device limits asserted; self-test asset checks PASS with asset, FAIL loudly without it
-- [ ] T8: headless PPM shows the textured rough winner in the mirror (looked at, not just written)
+- [x] T8: headless PPM shows the textured rough winner in the mirror (looked at, not just written)
 - [ ] T9: refined winner ≤5,000 tris, re-exported by script, in-game PPM looked at, before/after sheet on disk
 - [ ] T10: ambient PPM looked at vs refined PPM; self-test all PASS
 - [ ] All: the project gate (Rule A) passes on the final commit

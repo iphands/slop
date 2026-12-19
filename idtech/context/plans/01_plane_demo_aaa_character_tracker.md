@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 70% complete (7/10 tasks)
+- Status: 80% complete (8/10 tasks)
 - Start date: 2026-12-19
 - Plan: `context/plans/01_plane_demo_aaa_character.md`
 - Evidence: `model_scratch/plane-demo/` (bios, renders, contact/winner sheets), `games/plane-demo/assets/<winner>.pdm`, headless PPMs in `/tmp/plane-*.ppm` (looked at, not just written), `--self-test` output. Headless environment: lavapipe `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`.
@@ -31,7 +31,7 @@
 | 5 | T5: Review packet and pick | `tools/blender/make_contact_sheet.py`, `model_scratch/plane-demo/contact-sheet.png` | done | WINNER: kess (neckbeard + hoodie unanimous). T9 warnings: downscale legibility of asymmetry/taper, visor brightest, lift value/rim, rifle-hand reconciliation |
 | 6 | T6: Binary export script | `tools/blender/export_character.py`, `games/plane-demo/assets/kess.pdm` | done | Export: 672 verts, 1104 idx, 368 tris, 1024 atlas. 1st run: atlas image purged on save (fixed by wiring into material) + prop_array `.x` bug — see pitfalls.md |
 | 7 | T7: Loader, vertex format, texture/descriptor plumbing | `games/plane-demo/src/main.cpp`, `shaders/world.vert`, `shaders/world.frag` | done | Lavapipe limits 256/32768; headless smoke exit 0; missing asset self-test exit 1. Character uploaded, not yet drawn |
-| 8 | T8: Draw rough winner in mirror pass | `games/plane-demo/src/main.cpp`, `shaders/world.frag` | pending | Verify by looking at PPM |
+| 8 | T8: Draw rough winner in mirror pass | `games/plane-demo/src/main.cpp`, `shaders/world.frag`, `shaders/world.vert`, `games/plane-demo/README.md` | done | Mirror PPM looked at: green Kess + visor/trim read. White cross = HUD crosshair at screen centre (confirmed at yaw 90). First build had all-(0,0) UVs (smart_project needs a selection) — fixed, re-exported |
 | 9 | T9: Refine winner to AAA quality | `model_scratch/plane-demo/<winner>/`, `games/plane-demo/assets/<winner>.pdm` | pending | ≤5k tris, re-export by script |
 | 10 | T10: Hemisphere ambient lighting | `games/plane-demo/shaders/world.frag` | pending | Full project gate before commit |
 
@@ -51,6 +51,7 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-19 | `python3 tools/blender/make_contact_sheet.py` + reviewer pick (T5) | exit 0, contact-sheet.png 344 KB; neckbeard + hoodie both pick kess | 1 | Looked at contact sheet: three silhouettes distinct at thumbnail size |
 | 2026-12-19 | `export_character.py --check` + export to `games/plane-demo/assets/kess.pdm` (T6) | exit 0, TRIS 368 VERTS 672 INDICES 1104 ATLAS 1024x1024, header parse OK | 2 | 1st run failed loudly (atlas purged on save); fixed + re-ran |
 | 2026-12-19 | T7 build + `--self-test` + lavapipe headless smoke + mv-asset-away test | build clean; 23× PASS; limits 256/32768; smoke exit 0; missing asset exit 1, restored exit 0 | 1 | Box player still drawn; character uploaded only |
+| 2026-12-19 | T8 build + headless mirror shots (z=6, -2, -5, yaw 90) | exit 0; mirror shows textured Kess (green hull, cyan visor, orange trim) | 2 | 1st export: all-UV-(0,0) -> black character; fixed selection + re-exported. White cross = HUD crosshair |
 
 ## Notes / Deviations
 
@@ -58,6 +59,7 @@ the last three always carry a reason in the row's Notes cell.
 - Format corrected: custom minimal binary + committed export script, not glTF/OBJ — zero third-party libraries today; glTF is the documented upgrade path.
 - Draft-review corrections applied before commit (neckbeard + hoodie, 2026-12-19): tri-count Verify now counts triangles with an exit-code gate; T1 adds the shared `render_views.py` rig and the Blender Z-up → Y-up axis conversion (y/z swap + winding flip); T7 defines `--assets` and proves GPU paths with a headless smoke; T8 uses `world.vert` + `pc.styleFlags` and updates `README.md`; T9's `--winner-sheet` mode is specified in T5, not improvised.
 - Kess carries 4 clay material slots vs the contract's "up to 3" — process drift, not a blocker: export drops materials and paints atlas zones by slot name (T6). Single-material export target applies at T9.
+- `bpy.ops.uv.smart_project` with no selection does nothing (UVs stay (0,0)) — select all first. Caught by the T8 mirror shot being all-black, not by any Verify. See pitfalls.md entry added in T6 (extend there at close if needed).
 
 ## Follow-ups
 

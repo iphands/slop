@@ -13,7 +13,9 @@ layout(push_constant) uniform Push {
 layout(location = 0) in vec3 vColor;
 layout(location = 1) in vec3 vNormal;
 layout(location = 2) in vec3 vWorldPos;
-layout(location = 3) in vec2 vUv;  // sampled only for the character (T8)
+layout(location = 3) in vec2 vUv;
+
+layout(set = 0, binding = 0) uniform sampler2D characterTex;
 
 layout(location = 0) out vec4 outColor;
 
@@ -34,7 +36,10 @@ void main() {
 
     vec3 n = normalize(vNormal);
     float diff = max(dot(n, normalize(pc.lightDir)), 0.0);
-    vec3 col = vColor * (0.38 + 0.62 * diff);
+    // Character (styleFlags = 1): sample the atlas. Everything else keeps
+    // the flat vertex-colour path.
+    vec3 base = pc.styleFlags > 0.5 ? texture(characterTex, vUv).rgb : vColor;
+    vec3 col = base * (0.38 + 0.62 * diff);
 
     // Procedural panel / floor grid lines. The player model sets
     // pc.styleFlags to 1 so armor is not painted with crawling grid lines

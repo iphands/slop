@@ -16,7 +16,11 @@ C++23 source file and eight GLSL shaders.
 - **The mirror**: the north wall carries a chrome-framed mirror. The scene
   is re-rendered from a camera reflected across the mirror plane (with the
   gun flipped too), clipped to the mirror's front side, and sampled by the
-  mirror quad — so you see the room behind you and your own weapon.
+  mirror quad — so you see the room behind you and your own weapon. The
+  player body seen in the mirror is a Blender-modelled character
+  (`assets/kess.pdm`, exported by `tools/blender/export_character.py`),
+  textured from a single 1024×1024 atlas; the headless screenshot should
+  show that textured character facing the player, not boxes.
 - **The HUD**: shield, health, and plasma energy bars, wave/score, hit
   marker, damage vignette, and a 3×5 bitmap font rendered from a generated
   texture.
