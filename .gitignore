@@ -2,6 +2,7 @@
 /**/*pyc
 /cache/stats/target
 /cron/venv
+/glass/target
 /llama-proxy/config.yaml
 /llama-proxy/debug
 /llama-proxy/e2e/target
