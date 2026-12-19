@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Status: 90% complete (9/10 tasks)
+- Status: 100% complete (10/10 tasks)
 - Start date: 2026-12-19
 - Plan: `context/plans/01_plane_demo_aaa_character.md`
 - Evidence: `model_scratch/plane-demo/` (bios, renders, contact/winner sheets), `games/plane-demo/assets/<winner>.pdm`, headless PPMs in `/tmp/plane-*.ppm` (looked at, not just written), `--self-test` output. Headless environment: lavapipe `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`.
@@ -33,7 +33,7 @@
 | 7 | T7: Loader, vertex format, texture/descriptor plumbing | `games/plane-demo/src/main.cpp`, `shaders/world.vert`, `shaders/world.frag` | done | Lavapipe limits 256/32768; headless smoke exit 0; missing asset self-test exit 1. Character uploaded, not yet drawn |
 | 8 | T8: Draw rough winner in mirror pass | `games/plane-demo/src/main.cpp`, `shaders/world.frag`, `shaders/world.vert`, `games/plane-demo/README.md` | done | Mirror PPM looked at: green Kess + visor/trim read. White cross = HUD crosshair at screen centre (confirmed at yaw 90). First build had all-(0,0) UVs (smart_project needs a selection) — fixed, re-exported |
 | 9 | T9: Refine winner to AAA quality | `model_scratch/plane-demo/kess/`, `games/plane-demo/assets/kess.pdm` | done | 3388 tris (bevels), HEIGHT_M 1.780; front/three-quarter + refined mirror looked at — wedge/visor/trim read. Generated-image pixels need img.pack() (see pitfalls) |
-| 10 | T10: Hemisphere ambient lighting | `games/plane-demo/shaders/world.frag` | pending | Full project gate before commit |
+| 10 | T10: Hemisphere ambient lighting | `games/plane-demo/shaders/world.frag` | done | Ambient PPM looked at vs refined — floor/walls/shoulder tops lifted. Full gate: 4/4 presets + build-engine tests passed |
 
 **Status values**: `pending` | `in-progress` | `done` | `blocked` | `skipped` | `invalid` —
 the last three always carry a reason in the row's Notes cell.
@@ -53,6 +53,7 @@ the last three always carry a reason in the row's Notes cell.
 | 2026-12-19 | T7 build + `--self-test` + lavapipe headless smoke + mv-asset-away test | build clean; 23× PASS; limits 256/32768; smoke exit 0; missing asset exit 1, restored exit 0 | 1 | Box player still drawn; character uploaded only |
 | 2026-12-19 | T8 build + headless mirror shots (z=6, -2, -5, yaw 90) | exit 0; mirror shows textured Kess (green hull, cyan visor, orange trim) | 2 | 1st export: all-UV-(0,0) -> black character; fixed selection + re-exported. White cross = HUD crosshair |
 | 2026-12-19 | T9 refined Kess: bevels + wedge + trim + pose, re-export, refined mirror (z=-5) | exit 0, TRIS 3388, HEIGHT_M 1.780; winner-sheet.png written | 2 | 1st refined build rendered black hull (image pixels lost on save); fixed with img.pack() + Roughness link, re-rendered |
+| 2026-12-19 | T10 hemisphere ambient + full gate (4 presets, build-engine tests) | ambient PPM looked at vs refined; 4/4 presets 100% passed; build-engine tests passed | 1 | No push-constant change needed |
 
 ## Notes / Deviations
 

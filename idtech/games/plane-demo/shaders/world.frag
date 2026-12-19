@@ -36,10 +36,14 @@ void main() {
 
     vec3 n = normalize(vNormal);
     float diff = max(dot(n, normalize(pc.lightDir)), 0.0);
+    // Hemisphere ambient (sky above, ground below) replaces the old flat
+    // 0.38 constant so upward-facing surfaces read brighter than undersides.
+    vec3 ambient = mix(vec3(0.10, 0.12, 0.16), vec3(0.38, 0.45, 0.58),
+                       0.5 + 0.5 * n.y);
     // Character (styleFlags = 1): sample the atlas. Everything else keeps
     // the flat vertex-colour path.
     vec3 base = pc.styleFlags > 0.5 ? texture(characterTex, vUv).rgb : vColor;
-    vec3 col = base * (0.38 + 0.62 * diff);
+    vec3 col = base * (ambient + 0.62 * diff);
 
     // Procedural panel / floor grid lines. The player model sets
     // pc.styleFlags to 1 so armor is not painted with crawling grid lines

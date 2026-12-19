@@ -305,7 +305,7 @@ Expected: **look at the PPM** — hangar and mirror character show softer, less 
 - [x] T7: device limits asserted; self-test asset checks PASS with asset, FAIL loudly without it
 - [x] T8: headless PPM shows the textured rough winner in the mirror (looked at, not just written)
 - [x] T9: refined winner ≤5,000 tris, re-exported by script, in-game PPM looked at, before/after sheet on disk
-- [ ] T10: ambient PPM looked at vs refined PPM; self-test all PASS
+- [x] T10: ambient PPM looked at vs refined PPM; self-test all PASS
 - [ ] All: the project gate (Rule A) passes on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
 - [ ] All: plan + tracker `git mv`'d to `completed/`, `SERIES.md` marked done (Rule C)
