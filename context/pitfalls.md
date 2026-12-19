@@ -1436,3 +1436,16 @@ and select by score, but never paste a frame from one candidate into another's s
 checking it matches that sheet. Small held props (sword, shield) still flip between frames.
 ## Sources
 - skills/image: `bin/hi-pose`, `bin/hi-anim`, `bin/hi-post` (cmd_score), `reference/calibration.md` (F23–F37), `reference/research.md` — 2026-12-13
+
+# C++23 probe: mdspan syntax and sanitizer runtime assumptions
+
+The first C++23 probe used `matrix(1, 0)`, but current C++23 `std::mdspan` exposes element access through `operator[]` (including multidimensional `matrix[1, 0]`). Compiling with `-std=c++23` alone did not catch the mistake; a real compile is needed. Also, `_FORTIFY_SOURCE=3` warns in unoptimized Debug builds, so fortification belongs in optimized configurations.
+
+A second failure was environmental rather than source-related: GCC's `libasan.so` linker script named a missing versioned `/usr/lib64/libasan.so.8.0.0`. A successful compile did not mean ASan could link. Check the actual runtime with the compiler and use a working Clang runtime or install the missing package; never report a sanitizer configuration as validated when linking failed. Keep ASan/UBSan and TSan in separate build directories.
+
+## How to avoid
+Feature-probe the exact compiler and standard library before writing code that assumes a C++23 API. Enable fortification only for optimized builds. Inspect sanitizer linker inputs and run the resulting test binary; document unavailable runtimes rather than hiding them.
+
+## Sources
+- idtech: `tools/cpp23_probe.cpp` (`mdspan` access)
+- idtech: `CMakeLists.txt`, `CMakePresets.json` (hardening and sanitizer configurations)
