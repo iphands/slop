@@ -2,8 +2,8 @@
 
 ## Overview
 
-- Status: 0% complete (0/5 tasks)
-- Start date: —
+- Status: 20% complete (1/5 tasks)
+- Start date: 2026-12-19
 - Plan: `context/plans/03_kess_quality_rework.md`
 - Evidence: `model_scratch/plane-demo/kess/` (form spec, clay turntables, closeups, `review/` packet), headless PPMs in `/tmp/plane-*.ppm` (looked at, not just written), `--self-test` output. Headless environment: lavapipe `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`, Blender 5.3.1.
 
@@ -23,7 +23,7 @@
 
 | # | Task | File / Module | Status | Notes |
 |---|------|---------------|--------|-------|
-| 1 | T1: Form spec and clay blockout | `tools/blender/build_kess.py`, `model_scratch/plane-demo/kess/form_spec.md` | pending | Clay turntable gate, reviewed by neckbeard + hoodie |
+| 1 | T1: Form spec and clay blockout | `tools/blender/build_kess.py`, `model_scratch/plane-demo/kess/form_spec.md` | done | 3,440 tris, 1.768 m, subsurf level 1. Gate round 1: elbow dip 3 mm, floating fingers, neck void, fin sliver. Patch: elbow 0.062, fused hands, collar neck, fin y 0.33, calf bulge, stronger bend. Round 2: both reviewers confirm, proceed to T2. Carried to T2: fin area (spike→fin), chest plate shrink+rim, foot length, hip pinch |
 | 2 | T2: Detail geometry and closeups | `tools/blender/build_kess.py` | pending | Hands, visor assembly, beveled plates; ≤20,000 tris |
 | 3 | T3: 2048 atlas, normal + roughness bake, repaint | `tools/blender/paint_kess_atlas.py` | pending | Normal-bake spike first |
 | 4 | T4: PDM1 v2, tangent-free normals, emissive visor, blob shadow | `tools/blender/export_character.py`, `games/plane-demo/src/main.cpp`, `games/plane-demo/shaders/world.frag` | pending | Loader accepts v1+v2; caps 20k/2048 |
@@ -36,6 +36,7 @@ the last three always carry a reason in the row's Notes cell.
 
 | Date | What ran (command / build / input) | Result | Runs | Spread / notes |
 |------|------------------------------------|--------|------|----------------|
+| 2026-12-19 | T1: `build_kess.py` + clay turntable 8 + `--self-test` (asset unchanged) | KESS_SHAPED tris=3440 height=1.768; 8 turntables; all PASS | 2 | Round 1 reviewers: elbow dip 3 mm (spec ≥1 cm), fingers unwelded, neck void, fin sliver. Patch landed; round 2 both confirm. Note: turntable index 02 is the pure side (sin/cos), 03 is back-three-quarter — earlier prompt mislabeled it |
 
 ## Notes / Deviations
 

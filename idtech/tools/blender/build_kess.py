@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""Plan 02 T2/T3: Kess as a subdivision cage (stylized-heroic blockout).
+"""Plan 03 T1: Kess clay blockout (segmented form, see form_spec.md).
 
-One joined mesh, Z-up, feet at z=0, facing -Y. Parts are ring lofts built
-from proportions.md constants. Subsurf level 2 stays LIVE -- detail is
-built into the cage. Pose is ring data (torso shear, stepped leg, bent
-forearm, neck/head offset); the visor carries the head turn (a loft of
-revolution cannot show yaw). Visor, feet and the antenna fin are creased
-so subsurf keeps them crisp.
+One joined mesh, Z-up, feet at z=0, facing -Y. Ring lofts + boxes,
+Subsurf level 1 stays LIVE. Pose is ring data (contrapposto, stepped
+right leg, bent right forearm, head offset). Materials are clay
+placeholders (T3 paints); indices HULL=0, DARK=1, VISOR=2, TRIM=3
+are the texture contract.
 
-Prints KESS_SHAPED (after the evaluated loop_total <= 4 and tris <= 10000
-asserts pass, before nothing is saved on failure).
+Prints KESS_SHAPED only after the evaluated loop_total <= 4 and
+tris <= 20000 asserts pass.
 """
 import math
 import sys
@@ -18,7 +17,7 @@ import bpy
 import bmesh
 
 HULL, DARK, VISOR, TRIM = 0, 1, 2, 3
-MAX_TRIS = 10000
+MAX_TRIS = 20000
 
 
 def mat(name, color, metallic=0.0, rough=0.8, emission=0.0):
@@ -36,9 +35,8 @@ def mat(name, color, metallic=0.0, rough=0.8, emission=0.0):
 
 def loft(bm, rings, m):
     """Closed loft from rings: (z, rx, ry, cx, cy, seg). All rings must
-    share seg. Single n-gon caps (bottom reversed, top forward); subsurf
-    quads-ifies them in the evaluated mesh. Returns the ring rows so the
-    caller can crease a ring (elbow articulation)."""
+    share seg. Single n-gon caps (bottom reversed, top forward).
+    Returns the ring rows so the caller can crease a ring."""
     segs = {r[5] for r in rings}
     if len(segs) != 1:
         raise ValueError(f"loft rings must share seg, got {sorted(segs)}")
@@ -84,6 +82,21 @@ def box(bm, c, dims, m, crease=False, rot=0.0):
     return []
 
 
+def hand(bm, x, y, z, flip):
+    """Fused hand: palm block whose top embeds in the forearm and whose
+    fingers embed in its bottom (no tangent faces), thumb on the
+    inner side. flip mirrors the thumb side (right hand)."""
+    cp = []
+    cp += box(bm, (x, y, z), (0.12, 0.13, 0.14), DARK, crease=True)  # palm
+    for i in range(4):
+        cp += box(bm, (x - 0.045 + 0.03 * i, y, z - 0.09),
+                  (0.028, 0.04, 0.11), DARK, crease=True)  # fingers
+    tx = x + (0.065 if flip else -0.065)
+    cp += box(bm, (tx, y - 0.02, z - 0.05), (0.035, 0.045, 0.09),
+              DARK, crease=True)  # thumb
+    return cp
+
+
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     mesh = bpy.data.meshes.new("kess")
@@ -91,9 +104,8 @@ def main():
     crease_pairs = []
 
     # Torso loft: hip / waist / mid / shoulder / collar. Support rings
-    # (0.99, 1.34, 1.52) keep the waist and shoulder rings interior --
-    # terminal rings collapse inward under subsurf. Bottom-ring shear
-    # cx -0.03 toward the planted (left) leg = contrapposto.
+    # keep waist and shoulder rings interior under subsurf. Bottom-ring
+    # shear cx -0.03 toward the planted (left) leg = contrapposto.
     loft(bm, [
         (0.95, 0.20, 0.15, -0.03, 0.0, 8),
         (0.99, 0.19, 0.165, -0.02, 0.0, 8),
@@ -103,75 +115,82 @@ def main():
         (1.44, 0.36, 0.21, 0.02, 0.0, 8),
         (1.52, 0.24, 0.19, 0.02, 0.0, 8),
     ], HULL)
-    box(bm, (0.0, 0.32, 1.22), (0.48, 0.18, 0.56), DARK)  # backpack
+    # Backpack: front face y=0.18 is INSIDE the torso back surface
+    # (ry ~0.21 at z 1.22) -- intersecting, never floating.
+    box(bm, (0.0, 0.28, 1.22), (0.46, 0.20, 0.56), DARK)  # backpack
+    # Antenna fin: embedded in the backpack (y 0.31-0.35, fully inside
+    # even after subsurf rounding), top pokes 5 cm above it.
+    crease_pairs += box(bm, (0.14, 0.33, 1.40), (0.05, 0.04, 0.30),
+                        TRIM, crease=True)
+    # Chest armor plate, raised ~1 cm off the torso front.
+    box(bm, (0.0, -0.20, 1.32), (0.42, 0.03, 0.30), HULL)
+    box(bm, (0.0, -0.185, 1.13), (0.22, 0.02, 0.08), DARK)  # belt plate
 
-    # Left leg planted; right leg stepped forward (cy -0.04).
-    for sx, cy in ((-1, 0.0), (1, -0.04)):
-        x = sx * 0.13
-        loft(bm, [
-            (0.12, 0.12, 0.12, x, cy, 8),
-            (0.55, 0.12, 0.12, x, cy, 8),
-            (0.75, 0.105, 0.105, x, cy, 8),
-            (0.95, 0.11, 0.11, x, cy, 8),
+    # Legs: thigh + knee dip + shin + ankle, heel/toe foot blocks.
+    # Left planted; right stepped forward (cy steps -0.06, shin -0.10).
+    for sx, hip_cy, shin_cy in ((-1, 0.0, 0.0), (1, -0.06, -0.10)):
+        x = sx * 0.14
+        rows = loft(bm, [
+            (0.95, 0.12, 0.12, x, hip_cy, 8),
+            (0.55, 0.12, 0.12, x, hip_cy, 8),
+            (0.52, 0.095, 0.095, x, hip_cy, 8),   # knee dip
+            (0.46, 0.11, 0.11, x, shin_cy, 8),    # calf bulge below knee
+            (0.14, 0.100, 0.100, x, shin_cy, 8),
+            (0.12, 0.085, 0.085, x, shin_cy, 8),  # ankle
         ], HULL)
-        crease_pairs += box(bm, (x, cy - 0.05, 0.08), (0.29, 0.43, 0.16),
-                            DARK, crease=True)  # foot, creased, top embeds
-        box(bm, (x, cy - 0.115, 0.35), (0.12, 0.03, 0.22), DARK)  # shin
+        crease_pairs += ring_creases(rows[2])  # knee articulation
+        crease_pairs += box(bm, (x, shin_cy - 0.02, 0.07),
+                            (0.15, 0.22, 0.14), DARK, crease=True)  # heel
+        crease_pairs += box(bm, (x, shin_cy - 0.15, 0.04),
+                            (0.15, 0.28, 0.08), DARK, crease=True)  # toe
+        box(bm, (x, shin_cy - 0.115, 0.35), (0.13, 0.03, 0.22), DARK)  # shin
 
-    # Arms: left hangs; right swings forward, bent over 3 forearm rings.
+    # Arms: upper arm + elbow dip + forearm + hand. Left hangs; right
+    # swings forward with the forearm bent (cy steps forward).
     rows = loft(bm, [
         (1.48, 0.084, 0.084, -0.37, 0.0, 8),
-        (0.82, 0.069, 0.069, -0.38, -0.02, 8),
+        (1.10, 0.075, 0.075, -0.43, -0.01, 8),
+        (1.08, 0.062, 0.062, -0.43, -0.01, 8),   # elbow dip (>=1 cm)
+        (1.04, 0.070, 0.070, -0.42, -0.02, 8),
+        (0.82, 0.068, 0.068, -0.41, -0.02, 8),
     ], HULL)
-    box(bm, (-0.38, -0.02, 0.92), (0.13, 0.17, 0.14), DARK)  # hand, embedded
+    crease_pairs += ring_creases(rows[2])  # elbow articulation
+    crease_pairs += hand(bm, -0.41, -0.02, 0.78, flip=False)
     rows = loft(bm, [
         (1.48, 0.084, 0.084, 0.37, 0.0, 8),
-        (1.12, 0.076, 0.076, 0.39, -0.07, 8),
-        (1.00, 0.072, 0.072, 0.39, -0.15, 8),
-        (0.85, 0.069, 0.069, 0.38, -0.24, 8),
+        (1.10, 0.076, 0.076, 0.43, -0.06, 8),
+        (1.08, 0.062, 0.062, 0.43, -0.08, 8),   # elbow dip (>=1 cm)
+        (1.04, 0.070, 0.070, 0.42, -0.12, 8),
+        (0.82, 0.068, 0.068, 0.40, -0.30, 8),
     ], HULL)
-    crease_pairs += ring_creases(rows[1])  # elbow articulation
-    box(bm, (0.38, -0.26, 0.92), (0.13, 0.17, 0.14), DARK)  # hand, embedded
+    crease_pairs += ring_creases(rows[2])  # elbow articulation
+    crease_pairs += hand(bm, 0.40, -0.30, 0.78, flip=True)
 
     for sx in (-1, 1):
-        # Pauldron: inner edge (0.33 - 0.17 = 0.16) well inside the
-        # shoulder ring (0.36) -- attached, not floating.
+        # Pauldron: inner edge (0.30 - 0.17 = 0.13) inside the shoulder
+        # ring (0.37 - 0.084 = 0.286) -- attached, not floating.
         loft(bm, [
-            (1.38, 0.17, 0.17, sx * 0.30, 0.0, 8),
-            (1.54, 0.16, 0.16, sx * 0.30, 0.0, 8),
+            (1.36, 0.17, 0.17, sx * 0.30, 0.0, 8),
+            (1.52, 0.16, 0.16, sx * 0.30, 0.0, 8),
         ], DARK)
 
-    # Neck: 3 rings, top follows the head offset.
+    # Neck: wider column + collar ring so the helmet sits on it (no
+    # thin-column float from the side).
     loft(bm, [
-        (1.45, 0.085, 0.085, 0.02, 0.0, 8),
-        (1.48, 0.085, 0.085, 0.02, -0.005, 8),
-        (1.52, 0.085, 0.085, 0.02, -0.01, 8),
+        (1.45, 0.10, 0.10, 0.02, 0.0, 8),
+        (1.48, 0.10, 0.10, 0.02, -0.005, 8),
+        (1.50, 0.11, 0.11, 0.02, -0.01, 8),  # collar
     ], DARK)
-    # Helmet volume around the visor (upper rings nudged for the turn).
     loft(bm, [
-        (1.51, 0.12, 0.125, 0.0, 0.0, 12),
+        (1.50, 0.12, 0.125, 0.0, 0.0, 12),
         (1.65, 0.12, 0.13, 0.01, -0.01, 12),
         (1.78, 0.115, 0.125, 0.02, -0.02, 12),
     ], HULL)
-    # Visor: eye height (1.62), flat forward, creased. Emission kept
-    # low (0.8): at 3.0 EEVEE blows it to white and the cyan albedo
-    # never reads (T4 image review).
-    crease_pairs += box(bm, (0.0, -0.12, 1.62), (0.12, 0.04, 0.08),
-                        VISOR, crease=True, rot=0.0)
-    # Antenna fin: creased box embedded in the backpack (y 0.34-0.38,
-    # well inside the backpack's 0.23-0.41 even after subsurf rounding;
-    # top pokes 5 cm above the backpack). At y=0.40 it floated visibly
-    # from the side (T6 packet review).
-    crease_pairs += box(bm, (0.14, 0.36, 1.40), (0.05, 0.04, 0.30),
-                        TRIM, crease=True)
-
-    # Chest detail: two plates, one merged grill, two trim strips.
-    # y positions sit ON the elliptical torso surface (surface y falls
-    # off with |x|), proud by ~0.02 -- never floating.
-    for sx in (-1, 1):
-        box(bm, (sx * 0.14, -0.185, 1.30), (0.16, 0.03, 0.28), DARK)
-        box(bm, (sx * 0.20, -0.135, 1.28), (0.03, 0.02, 0.30), TRIM)
-    box(bm, (0.0, -0.185, 1.13), (0.22, 0.02, 0.08), DARK)
+    # Visor assembly: frame (raised border) + inset lens, eye height.
+    crease_pairs += box(bm, (0.0, -0.125, 1.62), (0.19, 0.02, 0.11),
+                        DARK, crease=True)  # frame
+    crease_pairs += box(bm, (0.0, -0.135, 1.62), (0.16, 0.02, 0.09),
+                        VISOR, crease=True)  # lens
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.normal_update()
@@ -179,7 +198,7 @@ def main():
     bm.free()
     for e in mesh.edges:
         if (e.vertices[0], e.vertices[1]) in crease_pairs or \
-           (e.vertices[1], e.vertices[0]) in crease_pairs:
+            (e.vertices[1], e.vertices[0]) in crease_pairs:
             e.crease = 1.0
     for p in mesh.polygons:
         p.use_smooth = True
@@ -191,8 +210,8 @@ def main():
     obj = bpy.data.objects.new("kess", mesh)
     bpy.context.scene.collection.objects.link(obj)
     sub = obj.modifiers.new("Subsurf", "SUBSURF")
-    sub.levels = 2
-    sub.render_levels = 2
+    sub.levels = 1
+    sub.render_levels = 1
     bpy.context.view_layer.objects.active = obj
     obj.select_set(True)
     bpy.ops.object.mode_set(mode="EDIT")
