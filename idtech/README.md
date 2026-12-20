@@ -12,6 +12,7 @@ idtech/
 ├── .clang-tidy
 ├── scripts/
 │   ├── sync                   # source checkout synchronization
+│   ├── build-and-run.sh       # build plane-demo (cache reused) + self-test + launch
 │   ├── build-engine.sh        # patched CMake build from a temporary vendor copy
 │   └── tests/
 │       └── build-engine.test.sh
@@ -144,6 +145,17 @@ The vendored checkouts are source trees; build readiness is documented below:
 - `vendor/idtech4` documents an old SCons build in `neo/` for GNU/Linux. SCons is not installed in the current environment, and the release uses old toolchain assumptions.
 - `vendor/idtech45` is the maintained `RobertBeckebans/RBDOOM-3-BFG` fork, with CMake Linux build files and recursive submodules. Its Linux build has been validated out-of-tree with `FFMPEG=ON` and `BINKDEC=OFF`; the required dependencies are now installed.
 - Neither source tree includes the original game data. Both are GPL-licensed with additional terms or exceptions; consult each checkout's license and README files before distributing derivatives.
+
+## Build and run plane-demo
+
+```bash
+./scripts/build-and-run.sh            # incremental build, --self-test, launch
+./scripts/build-and-run.sh --headless # one lavapipe screenshot instead of a window
+./scripts/build-and-run.sh --all      # full project gate first (4 presets + engine tests)
+```
+
+The CMake cache in `games/plane-demo/build` is reused; a stale
+`CMAKE_MAKE_PROGRAM` in it is repointed in place. Use `--clean` to wipe.
 
 ## Game development
 
