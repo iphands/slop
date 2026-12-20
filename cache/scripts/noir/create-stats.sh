@@ -1,7 +1,19 @@
 #!/bin/bash
+# --- soft-disabled: this service is defined in mgmt/services.yaml ----------
+# of the containers repo (/main/docker on noir), as `cache-stats`. Creating the
+# container here bypasses that and fights its systemd unit. Kept as the
+# reference the migration was checked against, and for rollback.
+if [ "${FORCE_CREATE:-}" != "true" ]; then
+    echo "create-stats.sh: refusing to run — 'cache-stats' is managed by mgmt/services.yaml" >&2
+    echo "  update:   cd /main/docker && mgmt/.venv/bin/python mgmt/main.py update cache-stats --start-after" >&2
+    echo "  override: FORCE_CREATE=true bash $0" >&2
+    exit 1
+fi
+# --------------------------------------------------------------------------
+
 # Launch the pkgcache STATS container on the host.
 #
-# Live copy: /main/docker/cache/create-stats.sh -- keep in sync with this one.
+# /main/docker/cache/create-stats.sh on the host is a symlink to this file.
 #
 #   ./create-stats.sh
 #

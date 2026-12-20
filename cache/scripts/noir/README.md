@@ -1,8 +1,11 @@
-# `scripts/noir/` — the live host's launch recipe
+# `scripts/noir/` — the live host's original launch recipe (retired)
 
-These are the **host-side** deployment scripts for `noir`, the container host that runs the
-production cache. They are version-controlled here so the recipe is reviewable and survives
-a host rebuild — previously they existed **only** at `/main/docker/cache/` on the box.
+The production cache on `noir` is now defined in the **containers repo** (`/main/docker` on
+the box): services `cache` and `cache-stats` in `mgmt/services.yaml`, run by podman-compose
+and systemd units. **Change the deployment there, not here.**
+
+These scripts are kept as the reference that definition was transcribed from, and for
+rollback. They refuse to run unless `FORCE_CREATE=true` is set.
 
 > **Not to be confused with `scripts/fix-*`**, one level up. Those are *client* scripts you
 > copy onto a Debian/Fedora machine to point its package manager at the cache. These are
@@ -18,19 +21,25 @@ a host rebuild — previously they existed **only** at `/main/docker/cache/` on 
 
 ## Deploying
 
-The scripts resolve `spec` **beside themselves**, so they work from a repo checkout or from
-`/main/docker/cache/` without editing a hardcoded path:
-
 ```bash
 # on noir, as root
-rsync -a scripts/noir/ /main/docker/cache/
-cd /main/docker/cache
-./create.sh
-./create-stats.sh
+cd /main/docker
+mgmt/.venv/bin/python mgmt/main.py update cache cache-stats                 # pull only
+mgmt/.venv/bin/python mgmt/main.py update cache cache-stats --start-after   # and recreate
 ```
 
-**Keep the two copies in sync, and change this one first.** A change made only on the host
-is invisible to review and lost on a rebuild.
+### Rolling back to these scripts
+
+`/main/docker/cache/` holds symlinks to them. The units are `Restart=always`, so disable
+those first or they fight over the containers:
+
+```bash
+systemctl disable --now container-cacher.service container-cacher-stats.service
+podman rm -f cacher cacher-stats
+cd /main/docker/cache
+FORCE_CREATE=true ./create.sh
+FORCE_CREATE=true ./create-stats.sh
+```
 
 ## Host layout
 
@@ -59,14 +68,15 @@ Three directories, one purpose each. nginx's cache manager (`max_size=100g`,
   `find -mtime +N -delete` would eventually delete data that was never read.
 - **`data/` is `ro` to the stats container** and used only for a `statvfs` plus a size walk
   of `pkg/`. It never reads package content.
-- **`mkdir` + `chown` before launching is not optional.** nginx will not create the log
-  directory itself (the `access_log` path contains a variable), and a missing directory
-  produces one `error_log` line per request plus zero stats.
+- **`mkdir` + `chown` before launching is not optional.** These scripts do it; compose does
+  **not**, so on a rebuilt host create the three directories by hand, owned by 1000:1000.
+  nginx will not create the log directory itself (the `access_log` path contains a variable),
+  and a missing directory produces one `error_log` line per request plus zero stats.
 - **The host runs podman and has no docker.** The repo's `build`/`run`/`publish` prefer
   podman for this reason — don't "fix" them to prefer docker. Use `RUNTIME=docker` on a dev
   machine instead.
 - `-e APP_UID` / `-e APP_GID` on the podman command line are **no-ops** — the image never
   reads them, only `--user` has any effect. They are meaningful only to the repo's `./run`,
   which uses them host-side to chown volumes.
-- `--detach` is commented out in both scripts, matching the existing host convention. Add it
-  (and a `--restart` policy) if you want them supervised rather than foreground.
+- The scripts run detached with no `--restart` policy. Supervision (restart, start at boot)
+  comes from the containers repo's systemd units.

@@ -101,9 +101,11 @@ reading. See Verification below.
 
 ### 3. The live deployment: `noir:/main/docker/cache/`
 
-The host runs **podman** (no docker) via a `spec` + `create*.sh` pair, mirrored in this
-repo under `scripts/noir/` — **keep them in sync; change the repo copy first** so the recipe is
-never only on the host. Containers are named `cacher` and `cacher-stats`, not `pkgcache`.
+The host runs **podman** (no docker). The deployment is defined in the **containers repo**
+(`/main/docker` on noir) as services `cache` and `cache-stats` in `mgmt/services.yaml` —
+**change ports, mounts or uid there**. `scripts/noir/` is the retired recipe it was transcribed
+from, kept for reference and rollback (it needs `FORCE_CREATE=true`). Containers are named
+`cacher` and `cacher-stats`, not `pkgcache`.
 
 ```
 /main/docker/cache/
@@ -194,7 +196,7 @@ cache/
 ├── scripts/
 │   ├── fix-debian       # CLIENT: rewrite apt sources -> cache (+ --revert)
 │   ├── fix-fedora       # CLIENT: baseurl repos, disable metalink (+ --revert)
-│   └── noir/            # HOST: the live launch recipe, version controlled
+│   └── noir/            # HOST: retired launch recipe (now in the containers repo)
 │       ├── spec         #   names, ports, uid  (live copy: /main/docker/cache/spec)
 │       ├── create.sh    #   proxy container  (cacher)
 │       └── create-stats.sh  # stats container (cacher-stats)

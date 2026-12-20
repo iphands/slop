@@ -124,8 +124,10 @@ Measured 2026-11-06 against the running cache.
 
 ## The live deployment [REPO — operator-confirmed 2026-07-18]
 
-`noir:/main/docker/cache/`, launched by `spec` + `create*.sh` (mirrored in the repo's
-`scripts/noir/`). **podman, no docker.** Containers are `cacher` and `cacher-stats`.
+`noir:/main/docker/cache/`. Defined since 2026-12-20 in the containers repo
+(`mgmt/services.yaml`, services `cache` and `cache-stats`); the `spec` + `create*.sh` in
+`scripts/noir/` that launched it before are retired. **podman, no docker.**
+Containers are `cacher` and `cacher-stats`.
 
 | Host dir | proxy | stats | Purpose |
 |---|---|---|---|

@@ -114,7 +114,7 @@ curl -sI http://<cache-host>:8080/debian/dists/$(. /etc/os-release; echo $VERSIO
 
 **Easiest:** copy `scripts/fix-*` to the client and run the fixer for its distro
 (defaults to `http://noir.lan:3129`; override with `CACHE=`). Note `scripts/noir/` is the
-*host* deployment recipe and has no business on a client:
+retired *host* launch recipe and has no business on a client:
 
 ```bash
 sudo ./scripts/fix-debian      # Debian: rewrite apt sources -> cache, apt update
@@ -269,7 +269,7 @@ curl -f http://CACHE:PORT/healthz     # -> ok
 ```
 
 `PORT` is whatever the host published the proxy on: `./run` defaults to **8080** and takes
-`PORT=…` (a real published mapping: `scripts/noir/spec`).
+`PORT=…` (noir publishes it on **3129**).
 
 Then prove it **stores** rather than merely forwards — run the *same* request twice:
 

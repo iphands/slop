@@ -1,8 +1,8 @@
 # pkgcache deployment spec — sourced by create.sh / create-stats.sh
 #
-# The live copy of this file lives at /main/docker/cache/spec on the container
-# host (noir). This copy is the version-controlled reference: keep them in sync,
-# and change this one first so the recipe is never only on the host.
+# RETIRED: the live deployment is defined in the containers repo
+# (mgmt/services.yaml, services cache and cache-stats). Changing this file does
+# not change it. Kept for the FORCE_CREATE=true rollback path.
 #
 # The host runs PODMAN and has no docker. The repo's ./build and ./run scripts
 # prefer podman for exactly this reason -- do not "fix" them to prefer docker.
