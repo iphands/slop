@@ -1097,7 +1097,8 @@ class Renderer {
             charNormalImage = VK_NULL_HANDLE;
     VkImageView fontView = VK_NULL_HANDLE, charView = VK_NULL_HANDLE,
                 charNormalView = VK_NULL_HANDLE;
-    bool closeup = false;  // --closeup: reflection camera 1.5 m from player
+    bool closeup = false;      // --closeup: full-body camera 1.5 m from player
+    bool closeupHead = false;  // --closeup-head: head/visor camera 1.2 m out
     std::string characterPath;  // resolved at init; loaded (not drawn) in T7
     CharacterAsset character;
     VkBuffer hudBuffer = VK_NULL_HANDLE;
@@ -2271,17 +2272,17 @@ class Renderer {
         VK_CHECK(vkQueueWaitIdle(queue));
     }
 
-    // Headless --closeup gate: direct view 1.5 m from the player
-    // (yaw-only offset), looking at the torso. Draws the player and its
+    // Headless --closeup gate: direct view from the player (yaw-only
+    // offset), looking at the given height. Draws the player and its
     // blob shadow in the main pass — the mirror trick cannot frame a
     // camera facing the player, so this gate bypasses it.
-    void renderCloseup(const Game& g, const Mat4& proj) {
+    void renderCloseup(const Game& g, const Mat4& proj, float dist, float eyeY,
+                       float targetY) {
         beginPass(offscreenPass, offFrame);
         Vec3 fwd{std::sin(g.yaw), 0.0f, -std::cos(g.yaw)};
-        Vec3 eye = {g.playerPos.x + fwd.x * 1.5f, 1.0f, g.playerPos.z + fwd.z * 1.5f};
-        // Aim below the torso so feet + the ground strip (blob shadow)
-        // stay in frame.
-        Vec3 target{g.playerPos.x, 0.6f, g.playerPos.z};
+        Vec3 eye = {g.playerPos.x + fwd.x * dist, eyeY,
+                    g.playerPos.z + fwd.z * dist};
+        Vec3 target{g.playerPos.x, targetY, g.playerPos.z};
         Mat4 viewProj = matMultiply(proj, matLookAt(eye, target, {0, 1, 0}));
         drawWorldSet(viewProj, eye, false, g);
         drawPlayerModel(g, viewProj, false);
@@ -2301,8 +2302,12 @@ class Renderer {
                                    static_cast<float>(width) / static_cast<float>(height),
                                    0.1f, 60.0f);
         renderReflection(g, proj);
-        if (headless && closeup) {
-            renderCloseup(g, proj);
+        if (headless && closeupHead) {
+            renderCloseup(g, proj, 0.55f, 1.6f, 1.55f);  // head + visor
+        } else if (headless && closeup) {
+            // Full body: aim below the torso so feet + the ground strip
+            // (blob shadow) stay in frame.
+            renderCloseup(g, proj, 1.5f, 1.0f, 0.6f);
         } else if (headless) {
             renderMain(g, proj, offFrame, offscreenPass, true);
         } else {
@@ -2547,11 +2552,12 @@ bool selfTest() {
 // ---------------------------------------------------------------------------
 
 int runHeadless(const char* screenshotPath, float playerX, float playerZ, float yawDeg,
-                bool closeup) {
+                bool closeup, bool closeupHead) {
     Renderer renderer;
     renderer.width = 640;
     renderer.height = 360;
     renderer.closeup = closeup;
+    renderer.closeupHead = closeupHead;
     renderer.init(true, nullptr);
     Game g;
     g.playerPos = {playerX, 0.0f, playerZ};
@@ -2619,7 +2625,7 @@ int runInteractive() {
 
 int main(int argc, char** argv) {
     std::string screenshot;
-    bool headless = false, selfTestFlag = false, closeup = false;
+    bool headless = false, selfTestFlag = false, closeup = false, closeupHead = false;
     float playerX = 0.0f, playerZ = 6.0f, yawDeg = 0.0f;
     // Parse everything first: --assets must work in any position.
     for (int i = 1; i < argc; ++i) {
@@ -2627,6 +2633,7 @@ int main(int argc, char** argv) {
         if (arg == "--self-test") selfTestFlag = true;
         if (arg == "--headless") headless = true;
         if (arg == "--closeup") closeup = true;
+        if (arg == "--closeup-head") closeupHead = true;
         if (arg == "--screenshot" && i + 1 < argc) screenshot = argv[++i];
         if (arg == "--assets" && i + 1 < argc) g_assetsDir = argv[++i];
         if (arg == "--x" && i + 1 < argc) playerX = std::stof(argv[++i]);
@@ -2641,7 +2648,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "--headless requires --screenshot PATH\n");
             return 2;
         }
-        return runHeadless(screenshot.c_str(), playerX, playerZ, yawDeg, closeup);
+        return runHeadless(screenshot.c_str(), playerX, playerZ, yawDeg, closeup, closeupHead);
     }
     return runInteractive();
 }
