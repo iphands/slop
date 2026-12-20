@@ -273,7 +273,7 @@ gate green.
 ## Verification Checklist
 
 - [x] T1: `KESS_SHAPED` 3,440 tris; clay turntable reviewed by neckbeard + hoodie (2 rounds, patch confirmed)
-- [ ] T2: closeups show hands/visor/plates as form; reviewed by neckbeard + hoodie
+- [x] T2: closeups show hands/visor/plates as form; reviewed by neckbeard + hoodie (2 rounds, patch confirmed)
 - [ ] T3: `ATLAS_PAINTED` with real normal bake; 2048 closeups reviewed
 - [ ] T4: PDM1 v2 export + self-test; mirror PPM and in-engine `--closeup` PPM show normals/visor/shadow; frame time recorded
 - [ ] T5: packet on disk and looked at; reviewer verdict recorded; full gate passes

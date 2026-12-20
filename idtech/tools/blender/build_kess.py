@@ -107,8 +107,8 @@ def main():
     # keep waist and shoulder rings interior under subsurf. Bottom-ring
     # shear cx -0.03 toward the planted (left) leg = contrapposto.
     loft(bm, [
-        (0.95, 0.20, 0.15, -0.03, 0.0, 8),
-        (0.99, 0.19, 0.165, -0.02, 0.0, 8),
+        (0.95, 0.22, 0.15, -0.03, 0.0, 8),
+        (0.99, 0.21, 0.165, -0.02, 0.0, 8),
         (1.08, 0.17, 0.17, -0.02, 0.0, 8),
         (1.26, 0.255, 0.20, 0.0, 0.0, 8),
         (1.34, 0.33, 0.21, 0.01, 0.0, 8),
@@ -118,13 +118,21 @@ def main():
     # Backpack: front face y=0.18 is INSIDE the torso back surface
     # (ry ~0.21 at z 1.22) -- intersecting, never floating.
     box(bm, (0.0, 0.28, 1.22), (0.46, 0.20, 0.56), DARK)  # backpack
-    # Antenna fin: embedded in the backpack (y 0.31-0.35, fully inside
-    # even after subsurf rounding), top pokes 5 cm above it.
-    crease_pairs += box(bm, (0.14, 0.33, 1.40), (0.05, 0.04, 0.30),
+    # Antenna fin: tall panel (real area, silhouette), embedded in the
+    # backpack (y 0.31-0.35), top pokes 13 cm above it.
+    crease_pairs += box(bm, (0.10, 0.33, 1.42), (0.10, 0.04, 0.42),
                         TRIM, crease=True)
-    # Chest armor plate, raised ~1 cm off the torso front.
-    box(bm, (0.0, -0.20, 1.32), (0.42, 0.03, 0.30), HULL)
+    # Backpack vents: shallow slots on the back panel (proud 1 cm),
+    # mid-back so they read as vents, not horns.
+    for vx in (-0.12, 0.12):
+        box(bm, (vx, 0.375, 1.15), (0.08, 0.03, 0.18), TRIM)
+    # Chest armor plate: base + inset front panel -- the base border is
+    # the rim (stepped, no intersecting slabs).
+    box(bm, (0.0, -0.20, 1.32), (0.35, 0.03, 0.26), HULL)
+    box(bm, (0.0, -0.215, 1.32), (0.29, 0.015, 0.20), HULL)
     box(bm, (0.0, -0.185, 1.13), (0.22, 0.02, 0.08), DARK)  # belt plate
+    # Clavicle mass bridging torso top to the pauldrons (flattened).
+    box(bm, (0.0, 0.0, 1.49), (0.52, 0.13, 0.06), HULL)
 
     # Legs: thigh + knee dip + shin + ankle, heel/toe foot blocks.
     # Left planted; right stepped forward (cy steps -0.06, shin -0.10).
@@ -139,6 +147,7 @@ def main():
             (0.12, 0.085, 0.085, x, shin_cy, 8),  # ankle
         ], HULL)
         crease_pairs += ring_creases(rows[2])  # knee articulation
+        box(bm, (x, hip_cy - 0.10, 0.52), (0.14, 0.03, 0.12), DARK)  # knee
         crease_pairs += box(bm, (x, shin_cy - 0.02, 0.07),
                             (0.15, 0.22, 0.14), DARK, crease=True)  # heel
         crease_pairs += box(bm, (x, shin_cy - 0.15, 0.04),
@@ -155,6 +164,8 @@ def main():
         (0.82, 0.068, 0.068, -0.41, -0.02, 8),
     ], HULL)
     crease_pairs += ring_creases(rows[2])  # elbow articulation
+    box(bm, (-0.43, -0.072, 1.08), (0.11, 0.03, 0.10), DARK)  # elbow pad
+    box(bm, (-0.415, -0.09, 0.95), (0.12, 0.03, 0.18), DARK)  # forearm
     crease_pairs += hand(bm, -0.41, -0.02, 0.78, flip=False)
     rows = loft(bm, [
         (1.48, 0.084, 0.084, 0.37, 0.0, 8),
@@ -164,6 +175,8 @@ def main():
         (0.82, 0.068, 0.068, 0.40, -0.30, 8),
     ], HULL)
     crease_pairs += ring_creases(rows[2])  # elbow articulation
+    box(bm, (0.43, -0.142, 1.08), (0.11, 0.03, 0.10), DARK)  # elbow pad
+    box(bm, (0.412, -0.26, 0.95), (0.12, 0.03, 0.18), DARK)  # forearm
     crease_pairs += hand(bm, 0.40, -0.30, 0.78, flip=True)
 
     for sx in (-1, 1):
