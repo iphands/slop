@@ -97,6 +97,28 @@ section**, which always stays last. Keep it dense.
 - Roughness is not a Cycles bake type: paint it manually into the
   normal atlas alpha.
 
+## PDM1 v2 + engine shading (Plan 03 T4) [LIVE 2026-12-19]
+
+- `WorldPush` is 192 B (mat4 model at offset 128) — above the Vulkan
+  spec minimum maxPushConstantsSize (128). The device check in `init()`
+  fails cleanly; lavapipe/desktop report >= 192. GLSL `Push` blocks in
+  world.vert and world.frag must stay byte-identical to the C++ struct.
+- Tangent-free normal perturbation (explicit T/B solve from dFdx/dFdy
+  of world pos + UV, relative det guard, sign(det) flip for mirrored
+  UVs) works with the tangent-space Cycles bake. `mat3(model)` +
+  normalize is exact for rotation + uniform scale models.
+- Emissive color-keying must be tested in the LINEAR domain the shader
+  sees: sRGB visor (0.45, 0.98, 1.00) decodes to ~(0.17, 0.96, 1.0);
+  thresholds g>0.85, b>0.90, r<0.35, g>r+0.4 had zero non-visor hits.
+- v1 assets bind a 1x1 UNORM dummy normal (128,128,255,255): flat
+  normal + roughness alpha 1.0 (matte, zero Blinn). Roughness = alpha
+  directly; never `1 - alpha` or v1 goes mirror-smooth.
+- `--closeup` renders the player in the MAIN pass with a dedicated
+  camera: the mirror trick cannot frame a camera facing the player
+  (its reflection looks away from the scene).
+- Blob shadow needs radius 0.75 / alpha 0.75 to read at 640x360;
+  0.55/0.55 drew correctly but was invisible. y=0.02 avoids z-fighting.
+
 ## WorldVertex layout after Plan 01 [REPO]
 
 - `WorldVertex{Vec3 pos, normal, color; float u, v}` = 44 B

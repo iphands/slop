@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
-"""Export a plane-demo character .blend to the PDM1 binary (Plan 01, T6).
+"""Export a plane-demo character .blend to the PDM1 binary (Plan 03, T4).
 
 Run as:  blender --background <blend> --python tools/blender/export_character.py -- \
-             --object kess --image kess_atlas --output games/plane-demo/assets/kess.pdm
+             --object kess --image kess_atlas --normal-image kess_normal \
+             --output games/plane-demo/assets/kess.pdm
          add --check for a dry run (validate + print summary, write nothing)
 
 Format (model_scratch/plane-demo/README.md): header <4sIIIII magic/version/
 vert_count/index_count/tex_w/tex_h, then per vertex float3 pos, float3 normal,
-float2 uv; uint32 indices; raw RGBA8 atlas. Blender (x, y, z) -> (x, z, y)
-with index winding reversed exactly once (reflection). image.pixels row 0 is
-Blender's bottom row = v=0; dump as-is, NO row flip (shader samples raw uv).
-The export normalises placement in memory only (feet z=0, bbox centre x=y=0,
-same as render_views.py) and never saves the .blend. Geometry comes from the
-EVALUATED mesh, so live modifiers (e.g. Subsurf) are honoured; the atlas
-bytes are dumped from the image's actual pixels (albedo RGB, AO in alpha).
+float2 uv; uint32 indices; raw RGBA8 albedo atlas; then (version 2 only) a
+second raw RGBA8 normal atlas of the same dims, appended directly after the
+albedo bytes. Normal atlas is TANGENT-space (Cycles NORMAL bake default)
+with roughness packed in alpha; the game perturbs normals tangent-free
+from screen-space derivatives, so no tangent attribute is stored.
+Blender (x, y, z) -> (x, z, y) with index winding reversed exactly once
+(reflection). image.pixels row 0 is Blender's bottom row = v=0; dump as-is,
+NO row flip (shader samples raw uv). The export normalises placement in
+memory only (feet z=0, bbox centre x=y=0, same as render_views.py) and
+never saves the .blend. Geometry comes from the EVALUATED mesh, so live
+modifiers (e.g. Subsurf) are honoured; the atlas bytes are dumped from the
+image's actual pixels (albedo RGB, AO in alpha).
 """
 
 import argparse
@@ -26,9 +32,9 @@ import bpy
 from mathutils import Vector
 
 MAGIC = b"PDM1"
-VERSION = 1
-MAX_TRIS = 10000
-MAX_TEX = 1024
+VERSION = 2
+MAX_TRIS = 20000
+MAX_TEX = 2048
 
 
 def fail(msg):
@@ -41,6 +47,7 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--object", required=True)
     p.add_argument("--image", required=True)
+    p.add_argument("--normal-image", required=True)
     p.add_argument("--output")
     p.add_argument("--check", action="store_true")
     p.add_argument("--max-tris", type=int, default=MAX_TRIS)
@@ -94,6 +101,21 @@ def main():
     w, h = img.size[0], img.size[1]  # bpy_prop_array in Blender 5.x
     if w > MAX_TEX or h > MAX_TEX:
         fail(f"image {args.image!r} is {w}x{h}, exceeds {MAX_TEX} limit")
+    nimg = bpy.data.images.get(args.normal_image)
+    if nimg is None:
+        fail(f"normal image {args.normal_image!r} not found; images: "
+             f"{[i.name for i in bpy.data.images]}")
+    if nimg.channels != 4:
+        fail(f"normal image {args.normal_image!r} has {nimg.channels} "
+             f"channels, need RGBA (4)")
+    if nimg.colorspace_settings.name != "Non-Color":
+        fail(f"normal image {args.normal_image!r} colorspace is "
+             f"{nimg.colorspace_settings.name!r}, need 'Non-Color' "
+             f"(normals are data; an sRGB tag double-decodes them)")
+    if nimg.size[0] != w or nimg.size[1] != h:
+        fail(f"normal image {args.normal_image!r} is "
+             f"{nimg.size[0]}x{nimg.size[1]}, albedo {args.image!r} is "
+             f"{w}x{h}; v2 normal atlas must match the albedo dims")
 
     def evaluated():
         deps = bpy.context.evaluated_depsgraph_get()
@@ -159,9 +181,10 @@ def main():
                  f"modifiers: {[m.name for m in obj.modifiers]}")
 
         buf = dump_pixels(img, w, h)
+        nbuf = dump_pixels(nimg, w, h)
 
         print(f"TRIS {tris} VERTS {len(verts)} INDICES {len(indices)} "
-              f"ATLAS {w}x{h}")
+              f"ATLAS {w}x{h} VERSION {VERSION} NORMAL {w}x{h}")
         if args.check:
             print("CHECK OK (dry run, nothing written)")
             return
@@ -176,8 +199,9 @@ def main():
                 f.write(struct.pack("<8f", *pos, *nrm, *uv))
             f.write(struct.pack(f"<{len(indices)}I", *indices))
             f.write(bytes(buf))
-        print(f"WROTE {args.output}: {len(verts)} verts, {len(indices)} "
-              f"indices, {w}x{h}, {tris} tris")
+            f.write(bytes(nbuf))
+        print(f"WROTE {args.output}: version {VERSION}, {len(verts)} "
+              f"verts, {len(indices)} indices, {w}x{h}, {tris} tris")
     finally:
         ev.to_mesh_clear()
 

@@ -591,6 +591,10 @@ struct Geometry {
     std::vector<std::uint32_t> playerIdx;
     std::vector<MirrorVertex> mirrorVerts;
     std::vector<std::uint32_t> mirrorIdx;
+    // Blob-shadow disc: unit-radius fan in the local XZ plane (y=0),
+    // UV centred on (0.5, 0.5). Scaled/translated by push.model at draw.
+    std::vector<WorldVertex> shadowVerts;
+    std::vector<std::uint32_t> shadowIdx;
 };
 
 Geometry buildGeometry() {
@@ -666,6 +670,22 @@ Geometry buildGeometry() {
                      {kMirrorMaxX, kMirrorMaxY, mz, 1, 0},
                      {kMirrorMinX, kMirrorMaxY, mz, 0, 0}};
     g.mirrorIdx = {0, 1, 2, 0, 2, 3};
+
+    // Blob-shadow disc (24-segment fan, up-facing, drawn with the blob
+    // pipeline in the reflection pass only).
+    constexpr int kSeg = 24;
+    g.shadowVerts.push_back({{0, 0, 0}, {0, 1, 0}, {0, 0, 0}, 0.5f, 0.5f});
+    for (int i = 0; i <= kSeg; ++i) {
+        float a = static_cast<float>(i) / kSeg * 2.0f * kPi;
+        float x = std::cos(a), z = std::sin(a);
+        g.shadowVerts.push_back({{x, 0, z}, {0, 1, 0}, {0, 0, 0},
+                                  0.5f + 0.5f * x, 0.5f + 0.5f * z});
+    }
+    for (int i = 0; i < kSeg; ++i) {
+        g.shadowIdx.push_back(0);
+        g.shadowIdx.push_back(static_cast<std::uint32_t>(i + 1));
+        g.shadowIdx.push_back(static_cast<std::uint32_t>(i + 2));
+    }
     return g;
 }
 
@@ -883,8 +903,12 @@ HudBuilder buildHud(const Game& g, std::uint32_t width, std::uint32_t height) {
 
 // Push constants use std140 layout in GLSL: vec3 members are 16-byte
 // aligned, so this struct is padded to match (lightDir at 96, time at
-// 108, camPos at 112, styleFlags at 124). A packed version silently
-// shifted every field after clipEnabled.
+// 108, camPos at 112, styleFlags at 124, model at 128). A packed version
+// silently shifted every field after clipEnabled. 192 B exceeds the
+// Vulkan-spec minimum maxPushConstantsSize (128); the device check in
+// init() fails cleanly on a minimum-conformance device — lavapipe and
+// desktop drivers report >= 192. Keep the GLSL Push blocks in
+// world.vert/world.frag byte-identical to this struct.
 struct WorldPush {
     Mat4 mvp;              // 0
     float clipPlane[4];    // 64
@@ -893,9 +917,14 @@ struct WorldPush {
     float lightDir[3];     // 96
     float time;            // 108
     float camPos[3];       // 112
-    float styleFlags;      // 124: 1 = player model (no panel lines/stripes)
+    float styleFlags;      // 124: 1 = player model, kStyleBlob = shadow disc
+    Mat4 model;            // 128
 };
-static_assert(sizeof(WorldPush) == 128, "WorldPush must match the std140 push block");
+static_assert(sizeof(WorldPush) == 192, "WorldPush must match the std140 push block");
+
+// styleFlags value for the blob-shadow pipeline: deliberate dead zone in
+// world.frag (0.25..0.75 matches nothing else: 0 = world, 1 = character).
+constexpr float kStyleBlob = 0.5f;
 struct VmPush {
     Mat4 proj;
     float offset[3];
@@ -937,13 +966,16 @@ std::string defaultAssetsDir() {
 struct CharacterAsset {
     std::vector<WorldVertex> verts;
     std::vector<std::uint32_t> idx;
-    std::vector<std::uint8_t> rgba;  // row 0 = v=0 (Blender bottom row), no flip
+    std::vector<std::uint8_t> rgba;       // albedo, row 0 = v=0 (Blender bottom row), no flip
+    std::vector<std::uint8_t> normalRgba; // v2 only: tangent-space normals, roughness in alpha
+    std::uint32_t version = 0;
     std::uint32_t texW = 0, texH = 0;
 };
 
 // CPU-only loader (usable from --self-test). Every failure names the path
 // and what was wrong: missing vs bad magic vs version vs truncation vs range.
-constexpr std::size_t kCharMaxTris = 10000;  // Plan 02: single-character budget
+// Accepts v1 (albedo only) and v2 (albedo + trailing normal atlas).
+constexpr std::size_t kCharMaxTris = 20000;  // Plan 03: single-character budget
 
 std::expected<CharacterAsset, std::string> loadCharacterAsset(const std::string& path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
@@ -963,14 +995,16 @@ std::expected<CharacterAsset, std::string> loadCharacterAsset(const std::string&
         return std::unexpected("bad magic: not a PDM1 character asset");
     std::uint32_t version = rd32(4), vertCount = rd32(8), idxCount = rd32(12);
     std::uint32_t texW = rd32(16), texH = rd32(20);
-    if (version != 1) return std::unexpected("unsupported version " + std::to_string(version) + " (want 1)");
+    if (version != 1 && version != 2)
+        return std::unexpected("unsupported version " + std::to_string(version) + " (want 1 or 2)");
     if (vertCount == 0 || idxCount == 0) return std::unexpected("zero vertex or index count in header");
     if (idxCount % 3 != 0) return std::unexpected("index count " + std::to_string(idxCount) + " is not a multiple of 3");
-    if (texW == 0 || texH == 0 || texW > 1024 || texH > 1024)
-        return std::unexpected("atlas dimensions " + std::to_string(texW) + "x" + std::to_string(texH) + " outside 1..1024");
+    if (texW == 0 || texH == 0 || texW > 2048 || texH > 2048)
+        return std::unexpected("atlas dimensions " + std::to_string(texW) + "x" + std::to_string(texH) + " outside 1..2048");
     std::size_t expected = 24 + static_cast<std::size_t>(vertCount) * 32 +
                            static_cast<std::size_t>(idxCount) * 4 +
                            static_cast<std::size_t>(texW) * texH * 4;
+    if (version == 2) expected += static_cast<std::size_t>(texW) * texH * 4;  // normal atlas
     if (bytes.size() != expected)
         return std::unexpected("truncated or trailing data: file is " + std::to_string(bytes.size()) +
                                " bytes, header implies " + std::to_string(expected));
@@ -1002,7 +1036,13 @@ std::expected<CharacterAsset, std::string> loadCharacterAsset(const std::string&
                                std::to_string(kCharMaxTris) + " budget");
     std::size_t rgbaOff = 24 + static_cast<std::size_t>(vertCount) * 32 +
                           static_cast<std::size_t>(idxCount) * 4;
-    asset.rgba.assign(bytes.begin() + rgbaOff, bytes.end());
+    asset.version = version;
+    asset.rgba.assign(bytes.begin() + rgbaOff,
+                      bytes.begin() + rgbaOff + static_cast<std::size_t>(texW) * texH * 4);
+    if (version == 2) {
+        std::size_t nOff = rgbaOff + static_cast<std::size_t>(texW) * texH * 4;
+        asset.normalRgba.assign(bytes.begin() + nOff, bytes.end());
+    }
     return asset;
 }
 
@@ -1042,7 +1082,7 @@ class Renderer {
     // Dedicated variants bound to the reflection render pass: reusing a
     // pipeline across render passes is only legal when the passes are
     // compatible, and real drivers reject the finalLayout difference.
-    VkPipeline worldRefPipe = VK_NULL_HANDLE, vmRefPipe = VK_NULL_HANDLE;
+    VkPipeline worldRefPipe = VK_NULL_HANDLE, vmRefPipe = VK_NULL_HANDLE, shadowPipe = VK_NULL_HANDLE;
     VkImage swapDepthImage = VK_NULL_HANDLE;
     VkImageView swapDepthView = VK_NULL_HANDLE;
     VkDeviceMemory swapDepthMem = VK_NULL_HANDLE;
@@ -1053,8 +1093,11 @@ class Renderer {
     VkDescriptorPool worldPool = VK_NULL_HANDLE, mirrorPool = VK_NULL_HANDLE, hudPool = VK_NULL_HANDLE;
     VkDescriptorSet worldSet = VK_NULL_HANDLE, mirrorSet = VK_NULL_HANDLE, hudSet = VK_NULL_HANDLE;
     VkSampler reflSampler = VK_NULL_HANDLE, fontSampler = VK_NULL_HANDLE, charSampler = VK_NULL_HANDLE;
-    VkImage fontImage = VK_NULL_HANDLE, charImage = VK_NULL_HANDLE;
-    VkImageView fontView = VK_NULL_HANDLE, charView = VK_NULL_HANDLE;
+    VkImage fontImage = VK_NULL_HANDLE, charImage = VK_NULL_HANDLE,
+            charNormalImage = VK_NULL_HANDLE;
+    VkImageView fontView = VK_NULL_HANDLE, charView = VK_NULL_HANDLE,
+                charNormalView = VK_NULL_HANDLE;
+    bool closeup = false;  // --closeup: reflection camera 1.5 m from player
     std::string characterPath;  // resolved at init; loaded (not drawn) in T7
     CharacterAsset character;
     VkBuffer hudBuffer = VK_NULL_HANDLE;
@@ -1068,7 +1111,7 @@ class Renderer {
     };
     Buf worldBuf, worldIdx, droneBuf, droneIdx, coreBuf, coreIdx, bpBuf, bpIdx, beBuf,
         beIdx, pickBuf[3], pickIdx[3], gunBuf, gunIdx, mirrorBuf, mirrorIdx, playerBuf,
-        playerIdx, charBuf, charIdx;
+        playerIdx, charBuf, charIdx, shadowBuf, shadowIdx;
 
     void init(bool isHeadless, SDL_Window* window) {
         headless = isHeadless;
@@ -1100,6 +1143,7 @@ class Renderer {
         createBuffers();
         createFontTexture();
         createCharacterTexture();
+        createNormalTexture();
         createDescriptorSets();
         createHudBuffer();
     }
@@ -1516,7 +1560,8 @@ class Renderer {
                             std::size_t fragSize,
                             const std::vector<VkVertexInputBindingDescription>& bindings,
                             const std::vector<VkVertexInputAttributeDescription>& attrs,
-                            VkRenderPass pass, bool depthTest, bool cullBack = true) {
+                            VkRenderPass pass, bool depthTest, bool cullBack = true,
+                            bool depthWrite = true, bool alphaBlend = false) {
         VkShaderModule vs = makeShader(vertCode, vertSize);
         VkShaderModule fs = makeShader(fragCode, fragSize);
         VkPipelineShaderStageCreateInfo stages[2]{};
@@ -1556,12 +1601,20 @@ class Renderer {
         VkPipelineDepthStencilStateCreateInfo depth{};
         depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
         depth.depthTestEnable = depthTest ? VK_TRUE : VK_FALSE;
-        depth.depthWriteEnable = depthTest ? VK_TRUE : VK_FALSE;
+        depth.depthWriteEnable = (depthTest && depthWrite) ? VK_TRUE : VK_FALSE;
         depth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
         VkPipelineColorBlendAttachmentState blend{};
         blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        blend.blendEnable = VK_FALSE;
+        blend.blendEnable = alphaBlend ? VK_TRUE : VK_FALSE;
+        if (alphaBlend) {
+            blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+            blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            blend.colorBlendOp = VK_BLEND_OP_ADD;
+            blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+            blend.alphaBlendOp = VK_BLEND_OP_ADD;
+        }
         VkPipelineColorBlendStateCreateInfo cb{};
         cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
         cb.attachmentCount = 1;
@@ -1587,17 +1640,22 @@ class Renderer {
     }
 
     void createPipelines() {
-        // Character atlas descriptor, shared by worldPipe and worldRefPipe
-        // (they already share worldLayout; the set must be bound per draw).
-        VkDescriptorSetLayoutBinding worldBinding{};
-        worldBinding.binding = 0;
-        worldBinding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        worldBinding.descriptorCount = 1;
-        worldBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        // Character descriptors, shared by worldPipe/worldRefPipe/shadowPipe
+        // (they share worldLayout; the set must be bound per draw).
+        // Binding 0 = albedo atlas, binding 1 = normal atlas (v1 assets
+        // bind a 1x1 dummy so the v2 shader never reads undefined memory).
+        std::array<VkDescriptorSetLayoutBinding, 2> worldBindings{};
+        for (auto& b : worldBindings) {
+            b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            b.descriptorCount = 1;
+            b.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        }
+        worldBindings[0].binding = 0;
+        worldBindings[1].binding = 1;
         VkDescriptorSetLayoutCreateInfo worldSetInfo{};
         worldSetInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        worldSetInfo.bindingCount = 1;
-        worldSetInfo.pBindings = &worldBinding;
+        worldSetInfo.bindingCount = 2;
+        worldSetInfo.pBindings = worldBindings.data();
         VK_CHECK(vkCreateDescriptorSetLayout(device, &worldSetInfo, nullptr, &worldSetLayout));
 
         VkPushConstantRange worldPc{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -1616,6 +1674,11 @@ class Renderer {
         worldRefPipe = makePipeline(worldLayout, world_vert_spv, world_vert_spv_len,
                                     world_frag_spv, world_frag_spv_len, {wb}, wattrs,
                                     reflectionPass, true);
+        // Blob shadow: world shaders with alpha blending and depth test
+        // only (no write, no culling), reflection pass only.
+        shadowPipe = makePipeline(worldLayout, world_vert_spv, world_vert_spv_len,
+                                  world_frag_spv, world_frag_spv_len, {wb}, wattrs,
+                                  reflectionPass, true, false, false, true);
 
         VkPushConstantRange vmPc{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                  0, sizeof(VmPush)};
@@ -1682,7 +1745,9 @@ class Renderer {
     }
 
     VkDescriptorPool makePool() {
-        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+        // 2 per set: worldSet uses two bindings; mirror/hud overprovision
+        // is legal and keeps this shared helper simple.
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
         VkDescriptorPoolCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         info.maxSets = 1;
@@ -1715,7 +1780,13 @@ class Renderer {
         charWrite.descriptorCount = 1;
         charWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         charWrite.pImageInfo = &charInfo;
-        vkUpdateDescriptorSets(device, 1, &charWrite, 0, nullptr);
+        VkDescriptorImageInfo normalInfo{charSampler, charNormalView,
+                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet normalWrite = charWrite;
+        normalWrite.dstBinding = 1;
+        normalWrite.pImageInfo = &normalInfo;
+        const VkWriteDescriptorSet writes[2] = {charWrite, normalWrite};
+        vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
         alloc.descriptorPool = mirrorPool;
         alloc.pSetLayouts = &mirrorSetLayout;
         VK_CHECK(vkAllocateDescriptorSets(device, &alloc, &mirrorSet));
@@ -1794,6 +1865,7 @@ class Renderer {
                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         mirrorIdx.count = static_cast<std::uint32_t>(geometry.mirrorIdx.size());
         world(charBuf, character.verts, character.idx, charIdx);
+        world(shadowBuf, geometry.shadowVerts, geometry.shadowIdx, shadowIdx);
     }
 
     void createFontTexture() {
@@ -1865,16 +1937,20 @@ class Renderer {
         vkFreeMemory(device, stagingMem, nullptr);
     }
 
-    void createCharacterTexture() {
+    // Upload RGBA bytes into a sampled image and view it. One helper for
+    // the albedo (sRGB) and normal (UNORM, linear data) character textures.
+    void uploadImage(std::uint32_t w, std::uint32_t h, VkFormat format,
+                     const std::vector<std::uint8_t>& bytes, VkImage& image,
+                     VkImageView& view) {
         VkDeviceMemory mem;
-        createImage(character.texW, character.texH, VK_FORMAT_R8G8B8A8_SRGB,
-                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, charImage, mem);
-        charView = makeView(charImage, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_ASPECT_COLOR_BIT);
+        createImage(w, h, format, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                    image, mem);
+        view = makeView(image, format, VK_IMAGE_ASPECT_COLOR_BIT);
         VkBuffer staging;
         VkDeviceMemory stagingMem;
         VkBufferCreateInfo binfo{};
         binfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        binfo.size = character.rgba.size();
+        binfo.size = bytes.size();
         binfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         binfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         VK_CHECK(vkCreateBuffer(device, &binfo, nullptr, &staging));
@@ -1886,12 +1962,12 @@ class Renderer {
         alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         alloc.allocationSize = req.size;
         alloc.memoryTypeIndex = findMemoryType(req, props, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                                                            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         VK_CHECK(vkAllocateMemory(device, &alloc, nullptr, &stagingMem));
         VK_CHECK(vkBindBufferMemory(device, staging, stagingMem, 0));
         void* mapped = nullptr;
-        VK_CHECK(vkMapMemory(device, stagingMem, 0, character.rgba.size(), 0, &mapped));
-        std::memcpy(mapped, character.rgba.data(), character.rgba.size());
+        VK_CHECK(vkMapMemory(device, stagingMem, 0, bytes.size(), 0, &mapped));
+        std::memcpy(mapped, bytes.data(), bytes.size());
         vkUnmapMemory(device, stagingMem);
         VkCommandBufferBeginInfo begin{};
         begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -1902,7 +1978,7 @@ class Renderer {
         barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         barrier.srcAccessMask = 0;
         barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        barrier.image = charImage;
+        barrier.image = image;
         barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         barrier.subresourceRange.levelCount = 1;
         barrier.subresourceRange.layerCount = 1;
@@ -1911,8 +1987,8 @@ class Renderer {
         VkBufferImageCopy region{};
         region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         region.imageSubresource.layerCount = 1;
-        region.imageExtent = {character.texW, character.texH, 1};
-        vkCmdCopyBufferToImage(cmd, staging, charImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        region.imageExtent = {w, h, 1};
+        vkCmdCopyBufferToImage(cmd, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -1929,6 +2005,24 @@ class Renderer {
         VK_CHECK(vkQueueWaitIdle(queue));
         vkDestroyBuffer(device, staging, nullptr);
         vkFreeMemory(device, stagingMem, nullptr);
+    }
+
+    void createCharacterTexture() {
+        uploadImage(character.texW, character.texH, VK_FORMAT_R8G8B8A8_SRGB,
+                    character.rgba, charImage, charView);
+    }
+
+    void createNormalTexture() {
+        if (character.version == 2 && !character.normalRgba.empty()) {
+            uploadImage(character.texW, character.texH, VK_FORMAT_R8G8B8A8_UNORM,
+                        character.normalRgba, charNormalImage, charNormalView);
+        } else {
+            // v1 fallback: flat normal (0.5, 0.5, 1.0) with alpha 1.0 so
+            // roughness reads as matte and the Blinn term stays zero.
+            uploadImage(1, 1, VK_FORMAT_R8G8B8A8_UNORM,
+                        std::vector<std::uint8_t>{128, 128, 255, 255},
+                        charNormalImage, charNormalView);
+        }
     }
 
     void createHudBuffer() {
@@ -2001,30 +2095,26 @@ class Renderer {
         push.lightDir[0] = 0.4f; push.lightDir[1] = -0.8f; push.lightDir[2] = 0.3f;
         push.time = g.time;
         push.camPos[0] = camPos.x; push.camPos[1] = camPos.y; push.camPos[2] = camPos.z;
+        push.model = matIdentity();  // static world geometry
+        auto pushInstance = [&](const Mat4& model) {
+            push.mvp = matMultiply(viewProj, model);
+            push.model = model;
+            vkCmdPushConstants(cmd, worldLayout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, sizeof(push), &push);
+        };
         vkCmdPushConstants(cmd, worldLayout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(push), &push);
         bindIndexed(worldBuf.buffer, worldIdx.buffer, worldIdx.count);
         for (const auto& d : g.drones) {
-            Mat4 model = matModel(d.pos, d.phase, 0.55f, 0.55f, 0.55f);
-            push.mvp = matMultiply(viewProj, model);
-            vkCmdPushConstants(cmd, worldLayout,
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                               0, sizeof(push), &push);
+            pushInstance(matModel(d.pos, d.phase, 0.55f, 0.55f, 0.55f));
             bindIndexed(droneBuf.buffer, droneIdx.buffer, droneIdx.count);
-            Mat4 coreModel = matModel(d.pos, d.phase, 0.22f, 0.22f, 0.22f);
-            push.mvp = matMultiply(viewProj, coreModel);
-            vkCmdPushConstants(cmd, worldLayout,
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                               0, sizeof(push), &push);
+            pushInstance(matModel(d.pos, d.phase, 0.22f, 0.22f, 0.22f));
             bindIndexed(coreBuf.buffer, coreIdx.buffer, coreIdx.count);
         }
         for (const auto& b : g.bolts) {
-            Mat4 model = matModel(b.pos, 0, 0.14f, 0.14f, 0.14f);
-            push.mvp = matMultiply(viewProj, model);
-            vkCmdPushConstants(cmd, worldLayout,
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                               0, sizeof(push), &push);
+            pushInstance(matModel(b.pos, 0, 0.14f, 0.14f, 0.14f));
             if (b.friendly) {
                 bindIndexed(bpBuf.buffer, bpIdx.buffer, bpIdx.count);
             } else {
@@ -2034,11 +2124,7 @@ class Renderer {
         for (const auto& p : g.pickups) {
             if (p.taken) continue;
             Vec3 at{p.pos.x, 0.7f + std::sin(g.time * 2.5f + p.pos.x) * 0.12f, p.pos.z};
-            Mat4 model = matModel(at, g.time * 0.8f, 0.35f, 0.35f, 0.35f);
-            push.mvp = matMultiply(viewProj, model);
-            vkCmdPushConstants(cmd, worldLayout,
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                               0, sizeof(push), &push);
+            pushInstance(matModel(at, g.time * 0.8f, 0.35f, 0.35f, 0.35f));
             bindIndexed(pickBuf[p.kind].buffer, pickIdx[p.kind].buffer, pickIdx[p.kind].count);
         }
     }
@@ -2073,17 +2159,18 @@ class Renderer {
     // sees the front of it, exactly as a mirror does. matModel's yaw is
     // CCW-positive while the game's yaw is CW-positive, hence -g.yaw.
     // The body is upright (no pitch) and its feet follow jumpHeight.
-    void drawPlayerModel(const Game& g) {
+    void drawPlayerModel(const Game& g, const Mat4& viewProj, bool clip) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldRefPipe);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldLayout, 0, 1,
                                 &worldSet, 0, nullptr);
         WorldPush push{};
         Mat4 model = matModel({g.playerPos.x, g.jumpHeight, g.playerPos.z}, -g.yaw, 1.0f,
                               1.0f, 1.0f);
-        push.mvp = matMultiply(reflViewProj_, model);
+        push.mvp = matMultiply(viewProj, model);
+        push.model = model;
         push.clipPlane[0] = 0; push.clipPlane[1] = 0; push.clipPlane[2] = 1;
         push.clipPlane[3] = -kMirrorZ;
-        push.clipEnabled = 1.0f;
+        push.clipEnabled = clip ? 1.0f : 0.0f;
         push.lightDir[0] = 0.4f; push.lightDir[1] = -0.8f; push.lightDir[2] = 0.3f;
         push.time = g.time;
         push.camPos[0] = g.eyePos().x; push.camPos[1] = g.eyePos().y;
@@ -2093,12 +2180,31 @@ class Renderer {
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(push), &push);
         bindIndexed(charBuf.buffer, charIdx.buffer, charIdx.count);
-        // Note: world.vert sets vWorldPos = inPos (local coords), so the
-        // clip plane and fog are evaluated in local space for every
-        // model-transformed draw (drones, bolts, pickups, the player) —
-        // the clip plane is effectively a no-op for them and the rifle
-        // tip can poke past the plane when hugging the glass. Accepted
-        // cosmetic artifact for the demo (see pitfalls).
+    }
+
+    // Blob shadow under the player, reflection pass only (the body itself
+    // is reflection-only). Sits 2 cm above the floor so it never z-fights
+    // the arena plane, and stays at ground level while jumping.
+    void drawBlobShadow(const Game& g, const Mat4& viewProj, bool clip) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldLayout, 0, 1,
+                                &worldSet, 0, nullptr);
+        WorldPush push{};
+        Mat4 model = matModel({g.playerPos.x, 0.02f, g.playerPos.z}, -g.yaw, 0.75f, 1.0f, 0.75f);
+        push.mvp = matMultiply(viewProj, model);
+        push.model = model;
+        push.clipPlane[0] = 0; push.clipPlane[1] = 0; push.clipPlane[2] = 1;
+        push.clipPlane[3] = -kMirrorZ;
+        push.clipEnabled = clip ? 1.0f : 0.0f;
+        push.lightDir[0] = 0.4f; push.lightDir[1] = -0.8f; push.lightDir[2] = 0.3f;
+        push.time = g.time;
+        push.camPos[0] = g.eyePos().x; push.camPos[1] = g.eyePos().y;
+        push.camPos[2] = g.eyePos().z;
+        push.styleFlags = kStyleBlob;
+        vkCmdPushConstants(cmd, worldLayout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(push), &push);
+        bindIndexed(shadowBuf.buffer, shadowIdx.buffer, shadowIdx.count);
     }
 
     void renderReflection(const Game& g, const Mat4& proj) {
@@ -2107,7 +2213,8 @@ class Renderer {
         // Fog is measured from the real eye so the reflection is not
         // foggier than the room the player perceives.
         drawWorldSet(reflViewProj_, g.eyePos(), true, g);
-        drawPlayerModel(g);
+        drawPlayerModel(g, reflViewProj_, true);
+        drawBlobShadow(g, reflViewProj_, true);
         vkCmdEndRenderPass(cmd);
         VK_CHECK(vkEndCommandBuffer(cmd));
         VkSubmitInfo submit{};
@@ -2164,12 +2271,39 @@ class Renderer {
         VK_CHECK(vkQueueWaitIdle(queue));
     }
 
+    // Headless --closeup gate: direct view 1.5 m from the player
+    // (yaw-only offset), looking at the torso. Draws the player and its
+    // blob shadow in the main pass — the mirror trick cannot frame a
+    // camera facing the player, so this gate bypasses it.
+    void renderCloseup(const Game& g, const Mat4& proj) {
+        beginPass(offscreenPass, offFrame);
+        Vec3 fwd{std::sin(g.yaw), 0.0f, -std::cos(g.yaw)};
+        Vec3 eye = {g.playerPos.x + fwd.x * 1.5f, 1.0f, g.playerPos.z + fwd.z * 1.5f};
+        // Aim below the torso so feet + the ground strip (blob shadow)
+        // stay in frame.
+        Vec3 target{g.playerPos.x, 0.6f, g.playerPos.z};
+        Mat4 viewProj = matMultiply(proj, matLookAt(eye, target, {0, 1, 0}));
+        drawWorldSet(viewProj, eye, false, g);
+        drawPlayerModel(g, viewProj, false);
+        drawBlobShadow(g, viewProj, false);
+        vkCmdEndRenderPass(cmd);
+        VK_CHECK(vkEndCommandBuffer(cmd));
+        VkSubmitInfo submit{};
+        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &cmd;
+        VK_CHECK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
+        VK_CHECK(vkQueueWaitIdle(queue));
+    }
+
     void renderFrame(const Game& g, std::uint32_t swapIndex) {
         Mat4 proj = matPerspective(70.0f * kPi / 180.0f,
                                    static_cast<float>(width) / static_cast<float>(height),
                                    0.1f, 60.0f);
         renderReflection(g, proj);
-        if (headless) {
+        if (headless && closeup) {
+            renderCloseup(g, proj);
+        } else if (headless) {
             renderMain(g, proj, offFrame, offscreenPass, true);
         } else {
             renderMain(g, proj, swapFrames[swapIndex], mainPass, true);
@@ -2363,8 +2497,14 @@ bool selfTest() {
         check(loaded.has_value(), "character asset parses (kess.pdm)");
         if (loaded) {
             check(loaded->idx.size() / 3 <= kCharMaxTris,
-                  "character asset within 10000-tri budget");
-            check(loaded->texW <= 1024 && loaded->texH <= 1024, "character atlas within 1024");
+                  "character asset within 20000-tri budget");
+            check(loaded->texW <= 2048 && loaded->texH <= 2048, "character atlas within 2048");
+            check(loaded->version == 1 || loaded->version == 2,
+                  "character asset version is 1 or 2");
+            check(loaded->version != 2 ||
+                      loaded->normalRgba.size() ==
+                          static_cast<std::size_t>(loaded->texW) * loaded->texH * 4,
+                  "v2 normal atlas present and exact-size");
             bool uvOk = true;
             for (const auto& v : loaded->verts)
                 uvOk = uvOk && v.u >= -1e-3f && v.u <= 1.0f + 1e-3f && v.v >= -1e-3f &&
@@ -2406,10 +2546,12 @@ bool selfTest() {
 // Entry points
 // ---------------------------------------------------------------------------
 
-int runHeadless(const char* screenshotPath, float playerX, float playerZ, float yawDeg) {
+int runHeadless(const char* screenshotPath, float playerX, float playerZ, float yawDeg,
+                bool closeup) {
     Renderer renderer;
     renderer.width = 640;
     renderer.height = 360;
+    renderer.closeup = closeup;
     renderer.init(true, nullptr);
     Game g;
     g.playerPos = {playerX, 0.0f, playerZ};
@@ -2477,13 +2619,14 @@ int runInteractive() {
 
 int main(int argc, char** argv) {
     std::string screenshot;
-    bool headless = false, selfTestFlag = false;
+    bool headless = false, selfTestFlag = false, closeup = false;
     float playerX = 0.0f, playerZ = 6.0f, yawDeg = 0.0f;
     // Parse everything first: --assets must work in any position.
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--self-test") selfTestFlag = true;
         if (arg == "--headless") headless = true;
+        if (arg == "--closeup") closeup = true;
         if (arg == "--screenshot" && i + 1 < argc) screenshot = argv[++i];
         if (arg == "--assets" && i + 1 < argc) g_assetsDir = argv[++i];
         if (arg == "--x" && i + 1 < argc) playerX = std::stof(argv[++i]);
@@ -2498,7 +2641,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "--headless requires --screenshot PATH\n");
             return 2;
         }
-        return runHeadless(screenshot.c_str(), playerX, playerZ, yawDeg);
+        return runHeadless(screenshot.c_str(), playerX, playerZ, yawDeg, closeup);
     }
     return runInteractive();
 }

@@ -275,7 +275,7 @@ gate green.
 - [x] T1: `KESS_SHAPED` 3,440 tris; clay turntable reviewed by neckbeard + hoodie (2 rounds, patch confirmed)
 - [x] T2: closeups show hands/visor/plates as form; reviewed by neckbeard + hoodie (2 rounds, patch confirmed)
 - [x] T3: `ATLAS_PAINTED` with real normal bake; 2048 closeups reviewed (2 rounds; cage bake NORMAL_STD 0.38->0.07)
-- [ ] T4: PDM1 v2 export + self-test; mirror PPM and in-engine `--closeup` PPM show normals/visor/shadow; frame time recorded
+- [x] T4: PDM1 v2 export + self-test; mirror PPM and in-engine `--closeup` PPM show normals/visor/shadow; frame time recorded (~50 ms v1 -> ~96 ms v2 headless wall, init-upload dominated)
 - [ ] T5: packet on disk and looked at; reviewer verdict recorded; full gate passes
 - [ ] All: the project gate (Rule A) passes on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
