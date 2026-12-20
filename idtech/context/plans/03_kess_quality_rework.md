@@ -2,6 +2,7 @@
 
 > **Status**: pending
 > **Created**: 2026-12-19
+> **Revised**: 2026-12-19 — plan review (neckbeard + hoodie): dedicated shadow pipeline, `mat4 model` in push constants, second descriptor binding + v1 dummy, island dilation, in-engine closeup gate at T4.
 > **Depends on**: Plan 2
 > **Goal**: Kess reads as a designed robot in closeup (1024 px), not only at game distance — segmented limbs, real hands/feet, helmet+visor assembly, bevelled armor plates, baked normal+roughness, grounded in-engine.
 > **Agent**: implementation agent
@@ -146,17 +147,24 @@ Expected: closeups show hands, visor frame, plate edges as form.
 
 **File**: `tools/blender/paint_kess_atlas.py` (rewrite)
 
-**What to do**: UV: texel-density-aware — head/torso islands largest,
-merge the ~100 tiny rivet islands, seams at material/plate edges only.
-Bake on the static mesh: AO (as T4, into albedo alpha) + NORMAL from a
-duplicate with bevel modifier + Subsurf level 2 (bake `type='NORMAL'`,
-open, 1024→2048? normal atlas 2048 same as albedo), roughness map
-from a vertex/attribute-driven recipe (armor semi-gloss, joints
-matte, lens glassy) painted into normal-atlas alpha. Albedo paint:
-world-space value breakup (darken undersides/crotch/armpits, lighten
-head top), panel lines ONLY along real plate edges (sharp dihedral
-edges), no freehand seams. Prints `ATLAS_PAINTED` + AO/normal stats;
-fails on blank bake or flat albedo. Closeups at 2048.
+**What to do**: Spike first: bevel-only vs bevel+Subsurf level 2
+normal bake on the duplicate — pick the variant that keeps plate
+centres flat (subsurf rounds them), pin the selected-to-active
+extrusion distance, record in `context/distilled.md`. UV:
+texel-density-aware — head/torso islands largest, merge the ~100
+tiny rivet islands, seams at material/plate edges only, and **dilate
+every island by ~8 texels** (tangent-free derivatives are garbage
+across island boundaries — T4 shading must not glitch at seams).
+Bake on the static mesh: AO (as T4, into albedo alpha) + NORMAL from
+the winning bevel duplicate (bake `type='NORMAL'`, normal atlas 2048
+same dims as albedo). Roughness is **not** a Cycles bake type: paint
+it manually (PIL/numpy) into normal-atlas alpha — armor semi-gloss,
+joints matte, lens glassy. Albedo paint: world-space value breakup
+(darken undersides/crotch/armpits, lighten head top), panel lines
+ONLY along real plate edges (sharp dihedral edges), no freehand
+seams. Prints `ATLAS_PAINTED` + AO/normal stats; fails on blank
+bake or flat albedo. Closeups at 2048, inspected specifically at
+island seams for normal discontinuities.
 
 **Verify**:
 ```bash
@@ -178,25 +186,41 @@ Expected: normal bake is real (not blank: sampled normal z-variance
 version 2 with normal atlas (same dims as albedo) after the albedo
 bytes; `--normal-image` required for v2. Loader: accept v1 (no
 normal) and v2 (trailing normal atlas, exact-size check); caps
-`kCharMaxTris` 20,000, tex 2048. `world.frag`: tangent-free normal
-perturbation (derivatives of `vWorldPos`/`vUv`) gated on
-`styleFlags > 0.5` + bound normal sampler; roughness from normal
-atlas alpha driving a small Blinn spec term for the character only;
-emissive boost where albedo matches the visor cyan range. Blob
-shadow: radial-falloff disc mesh under the player drawn in
-`drawPlayerModel` with `styleFlags = 0.5` (dead zone: no texture, no
-grid — plain vertex colour). Update self-test (version 2, normal
-dims, caps).
+`kCharMaxTris` 20,000, tex 2048 (loader, exporter, self-test sites
+all listed). Descriptors: world descriptor set gains binding 1
+(normal sampler); second `VkImage` upload; **both** world and mirror
+layouts updated; v1 assets bind a 1×1 dummy normal texture
+`(0.5, 0.5, 1.0)` so the v2 shader never fetches undefined memory.
+Space consistency: add `mat4 model` to `WorldPush` (128→192 B,
+≤256 limit), `world.vert` sets `vWorldPos = model * inPos` (identity
+for world geometry), so Blinn view vector `camPos - vWorldPos` is
+correct for the character. `world.frag`: tangent-free normal
+perturbation (derivatives of `vWorldPos`/`vUv`, flat-normal fallback
+on degenerate determinants) gated on `styleFlags > 0.5`; roughness
+from normal-atlas alpha driving a small Blinn spec term for the
+character only; emissive boost where albedo matches the visor cyan
+range — **binary spike**: if any non-visor texel falls in the cyan
+range, escalate to a reserved-UV-corner flag in the same task, do
+not tune thresholds. Blob shadow: dedicated shadow pipeline clone
+(alpha blending, depth-write off, `styleFlags = kStyleBlob` 0.5
+dead zone: no texture, no grid) with a radial-falloff disc at ground
+level (`y = 0`, does not follow `jumpHeight`), drawn with `charBuf`
+in the reflection pass only. Headless `--closeup` flag: dedicated
+camera 1.5 m from the player for the in-engine closeup gate (EEVEE
+closeups lie; the character's final look must be seen in-engine).
 
 **Verify**:
 ```bash
 blender --background model_scratch/plane-demo/kess/kess.blend --python tools/blender/export_character.py -- --object kess --image kess_atlas --normal-image kess_normal --output games/plane-demo/assets/kess.pdm 2>&1 | grep -E 'TRIS|WROTE|FAIL'
 cmake --build games/plane-demo/build && ./games/plane-demo/build/plane-demo --self-test
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json ./games/plane-demo/build/plane-demo --headless --screenshot /tmp/plane-p3.ppm --z -5
+VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json ./games/plane-demo/build/plane-demo --headless --screenshot /tmp/plane-p3-closeup.ppm --closeup
 ```
 Expected: export prints version 2 + 2048 atlas; self-test all PASS;
-**look at the mirror PPM** — visor glows, plate edges highlight,
-character grounded by shadow disc, not flat.
+**look at both PPMs** — mirror: visor glows, plate edges highlight,
+character grounded by shadow disc, not flat. Closeup: normals/spec
+read in-engine (not EEVEE), seams show no derivative streaks.
+Record frame-time before/after in the tracker.
 
 **Commit**: `[idtech][P3][T4][assets] PDM1 v2 with normals, emissive visor, blob shadow` — *tracker row in the same commit.*
 
@@ -205,9 +229,11 @@ character grounded by shadow disc, not flat.
 **File**: `tools/blender/make_review_packet.py`, `model_scratch/plane-demo/kess/review/`
 
 **What to do**: Packet v2: paired closeups (new Blender 2048 vs
-in-engine), atlas + normal contact sheet, studio strip. Consult
-neckbeard + hoodie on the packet; record verdict and remaining gaps
-in the tracker. Run the full project gate (Rule A) before committing.
+in-engine `--closeup`), paired distance shot (Blender 512 vs
+in-engine gameplay camera), atlas + normal contact sheet, studio
+strip. Consult neckbeard + hoodie on the packet; record verdict and
+remaining gaps in the tracker. Run the full project gate (Rule A)
+before committing.
 
 **Verify**:
 ```bash
@@ -240,7 +266,7 @@ gate green.
 1. **Risk: normal bake fails headless / is blank.** *Mitigation*: T3 opens with a spike on the duplicate-mesh bevel bake; record in `context/distilled.md` before building the pipeline on it.
 2. **Risk: 2048 + normals exceed mirror-pass budget on lavapipe.** *Mitigation*: T4 measures headless render time; normal fetch is one extra sample, no format bump beyond v2.
 3. **Question: should the visor be emissive by albedo-match or a material flag?** *How we'll settle it*: T4 spike — albedo-match first (no format change); if false positives appear on trim, add a visor flag via a reserved UV corner texel.
-4. **Risk: blob shadow with `styleFlags = 0.5` dead zone confuses future readers.** *Mitigation*: comment at the draw site and in `world.frag` that 0.5 is deliberate (no texture, no grid).
+4. **Risk: blob shadow with `styleFlags = 0.5` dead zone confuses future readers.** *Mitigation*: named constant `kStyleBlob` at both sites, comment in `world.frag` that 0.5 is deliberate (no texture, no grid) and only used by the dedicated shadow pipeline.
 
 ---
 
@@ -249,7 +275,7 @@ gate green.
 - [ ] T1: `KESS_SHAPED` ≤20,000 tris; clay turntable reviewed by neckbeard + hoodie
 - [ ] T2: closeups show hands/visor/plates as form; reviewed by neckbeard + hoodie
 - [ ] T3: `ATLAS_PAINTED` with real normal bake; 2048 closeups reviewed
-- [ ] T4: PDM1 v2 export + self-test; mirror PPM shows normals/visor/shadow
+- [ ] T4: PDM1 v2 export + self-test; mirror PPM and in-engine `--closeup` PPM show normals/visor/shadow; frame time recorded
 - [ ] T5: packet on disk and looked at; reviewer verdict recorded; full gate passes
 - [ ] All: the project gate (Rule A) passes on the final commit
 - [ ] All: findings harvested into `context/` (Rule D) — bytes on disk, re-read
