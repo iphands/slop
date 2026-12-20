@@ -56,6 +56,27 @@ section**, which always stays last. Keep it dense.
 - `smart_project(angle_limit=...)` takes **radians** — `angle_limit=66`
   clamps to π (no splitting). Use `math.radians(66)`.
 
+## Plan 02 Kess lessons [LIVE 2026-12-19]
+
+- ANGLE_BASED unwrap cannot solve a **closed** island (23/23 unsolved):
+  cut a radial seam through every connected shell plus material-boundary
+  seams. `smart_project` scatters subdivided shells into blob UVs.
+  Overlap checks must run at full 1024² — 256² misses small islands
+  hiding inside large ones.
+- `images.new('kess_atlas')` when one exists creates `kess_atlas.001`
+  while materials keep the old one: purge `kess_atlas*` before creating.
+- `render_views.make_light`'s vector is a **travel** direction (sun -Z
+  aligned to it; source at the opposite side). A behind-top rim on a
+  -Y-facing character is `(-0.3, -1.0, -0.8)`, not `(0.3, 1.0, 0.8)`.
+- Exporter exports the **evaluated** mesh (`to_mesh`/`to_mesh_clear`,
+  bbox from evaluated vertices) so live modifiers are honoured; Blender
+  preview does not multiply atlas alpha (Base Color only), so studio
+  views read flatter than the in-engine `t.rgb * t.a` path.
+- Kess quality verdict (neckbeard + hoodie, 2026-12-19): coherent
+  stylized indie at game distance, prototype-grade in closeup — smooth
+  lofts, painted seams, box visor, featureless limbs. Plan 03 reworks
+  form + PBR, not proportions.
+
 ## WorldVertex layout after Plan 01 [REPO]
 
 - `WorldVertex{Vec3 pos, normal, color; float u, v}` = 44 B

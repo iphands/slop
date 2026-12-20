@@ -1,6 +1,6 @@
 # Plan 02 — Kess stylized rework
 
-> **Status**: in-progress
+> **Status**: done
 > **Created**: 2026-12-19
 > **Depends on**: Plan 1
 > **Goal**: Replace the box-assembled Kess with a subdivision-cage, stylized-heroic character whose silhouette, proportions, and painted/AO-baked texture read as a well-made game character in Blender renders and in the plane-demo mirror.
