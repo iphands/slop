@@ -77,6 +77,26 @@ section**, which always stays last. Keep it dense.
   lofts, painted seams, box visor, featureless limbs. Plan 03 reworks
   form + PBR, not proportions.
 
+## Normal bake headless (Plan 03 T3 spike) [LIVE 2026-12-19]
+
+- `bpy.ops.object.bake(type='NORMAL', target='IMAGE_TEXTURES',
+  use_selected_to_active=True)` works headless (Cycles, 1 sample).
+  Bake target lookup needs a **single material** on both duplicates
+  (multi-slot materials abort silently, leaving the image at its
+  initial fill); strip slots and use one cloned material with the
+  TexImage node selected + `nodes.active`.
+- Bevel-only (width 0.01, 3 segments, ANGLE) beats bevel+Subsurf L2
+  for plate work: 56.5% of texels flat (z>0.95) vs 36.5% — subsurf
+  rounds plate centres and adds false curvature. Use bevel-only.
+- **Cage projection is mandatory** (`use_cage=True, cage_extrusion=0.002`):
+  the default ray-cast bake samples wrong faces on faceted lofts —
+  interiors came out ~52% flat with Z std 0.49 (reads as camo speckle
+  in EEVEE). With the cage: interiors 100% flat, global 97.2% flat
+  (z>0.95), NORMAL_STD 0.38 -> 0.07. The "flat fraction" spike metric
+  alone is misleading without the cage.
+- Roughness is not a Cycles bake type: paint it manually into the
+  normal atlas alpha.
+
 ## WorldVertex layout after Plan 01 [REPO]
 
 - `WorldVertex{Vec3 pos, normal, color; float u, v}` = 44 B
