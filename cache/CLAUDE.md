@@ -102,10 +102,10 @@ reading. See Verification below.
 ### 3. The live deployment: `noir:/main/docker/cache/`
 
 The host runs **podman** (no docker). The deployment is defined in the **containers repo**
-(`/main/docker` on noir) as services `cache` and `cache-stats` in `mgmt/services.yaml` —
+(`/main/docker` on noir) as services `pkgcache` and `pkgcache-stats` in `mgmt/services.yaml` —
 **change ports, mounts or uid there**. `scripts/noir/` is the retired recipe it was transcribed
 from, kept for reference and rollback (it needs `FORCE_CREATE=true`). Containers are named
-`cacher` and `cacher-stats`, not `pkgcache`.
+`pkgcache` and `pkgcache-stats` (before 2026-12-20: `cacher` and `cacher-stats`).
 
 ```
 /main/docker/cache/
@@ -198,8 +198,8 @@ cache/
 │   ├── fix-fedora       # CLIENT: baseurl repos, disable metalink (+ --revert)
 │   └── noir/            # HOST: retired launch recipe (now in the containers repo)
 │       ├── spec         #   names, ports, uid  (live copy: /main/docker/cache/spec)
-│       ├── create.sh    #   proxy container  (cacher)
-│       └── create-stats.sh  # stats container (cacher-stats)
+│       ├── create.sh    #   proxy container  (pkgcache)
+│       └── create-stats.sh  # stats container (pkgcache-stats)
 ├── containers/          # client/base images that come pre-pointed at the cache
 │   ├── fedora/          #   base pinned by FEDORA_RELEASE; dnf wired to cache; FROM it in builds
 │   │   ├── Dockerfile   #   ARG CACHE baked in, recorded as ENV PKGCACHE_URL

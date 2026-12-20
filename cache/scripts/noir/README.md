@@ -1,7 +1,7 @@
 # `scripts/noir/` — the live host's original launch recipe (retired)
 
 The production cache on `noir` is now defined in the **containers repo** (`/main/docker` on
-the box): services `cache` and `cache-stats` in `mgmt/services.yaml`, run by podman-compose
+the box): services `pkgcache` and `pkgcache-stats` in `mgmt/services.yaml`, run by podman-compose
 and systemd units. **Change the deployment there, not here.**
 
 These scripts are kept as the reference that definition was transcribed from, and for
@@ -16,16 +16,16 @@ rollback. They refuse to run unless `FORCE_CREATE=true` is set.
 | File | Purpose |
 |---|---|
 | `spec` | Names, images, ports, uid — sourced by both scripts |
-| `create.sh` | Launch the proxy container (`cacher`) |
-| `create-stats.sh` | Launch the stats/dashboard container (`cacher-stats`) |
+| `create.sh` | Launch the proxy container (`pkgcache`) |
+| `create-stats.sh` | Launch the stats/dashboard container (`pkgcache-stats`) |
 
 ## Deploying
 
 ```bash
 # on noir, as root
 cd /main/docker
-mgmt/.venv/bin/python mgmt/main.py update cache cache-stats                 # pull only
-mgmt/.venv/bin/python mgmt/main.py update cache cache-stats --start-after   # and recreate
+mgmt/.venv/bin/python mgmt/main.py update pkgcache pkgcache-stats                 # pull only
+mgmt/.venv/bin/python mgmt/main.py update pkgcache pkgcache-stats --start-after   # and recreate
 ```
 
 ### Rolling back to these scripts
@@ -34,8 +34,8 @@ mgmt/.venv/bin/python mgmt/main.py update cache cache-stats --start-after   # an
 those first or they fight over the containers:
 
 ```bash
-systemctl disable --now container-cacher.service container-cacher-stats.service
-podman rm -f cacher cacher-stats
+systemctl disable --now container-pkgcache.service container-pkgcache-stats.service
+podman rm -f pkgcache pkgcache-stats
 cd /main/docker/cache
 FORCE_CREATE=true ./create.sh
 FORCE_CREATE=true ./create-stats.sh

@@ -1,7 +1,7 @@
 # pkgcache deployment spec — sourced by create.sh / create-stats.sh
 #
 # RETIRED: the live deployment is defined in the containers repo
-# (mgmt/services.yaml, services cache and cache-stats). Changing this file does
+# (mgmt/services.yaml, services pkgcache and pkgcache-stats). Changing this file does
 # not change it. Kept for the FORCE_CREATE=true rollback path.
 #
 # The host runs PODMAN and has no docker. The repo's ./build and ./run scripts
@@ -10,12 +10,12 @@
 ROOT=/main/docker/cache
 
 # --- proxy (nginx caching reverse proxy) ------------------------------------
-NAME=cacher
+NAME=pkgcache
 PULL=iphands/pkgcache
 PORT=3129                      # host port -> container 8080
 
 # --- stats (log reader + dashboard) -----------------------------------------
-STATS_NAME=cacher-stats
+STATS_NAME=pkgcache-stats
 STATS_PULL=iphands/pkgcache-stats
 STATS_PORT=3130                # host port -> container 8081
 

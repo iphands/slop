@@ -125,9 +125,9 @@ Measured 2026-11-06 against the running cache.
 ## The live deployment [REPO — operator-confirmed 2026-07-18]
 
 `noir:/main/docker/cache/`. Defined since 2026-12-20 in the containers repo
-(`mgmt/services.yaml`, services `cache` and `cache-stats`); the `spec` + `create*.sh` in
+(`mgmt/services.yaml`, services `pkgcache` and `pkgcache-stats`); the `spec` + `create*.sh` in
 `scripts/noir/` that launched it before are retired. **podman, no docker.**
-Containers are `cacher` and `cacher-stats`.
+Containers are `pkgcache` and `pkgcache-stats` (`cacher` and `cacher-stats` before 2026-12-20).
 
 | Host dir | proxy | stats | Purpose |
 |---|---|---|---|
