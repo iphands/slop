@@ -8,7 +8,7 @@ mod tally;
 use clap::Parser;
 use human::human;
 use scan::{Backend, Kernel, Options};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, IsTerminal, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -18,7 +18,8 @@ use tally::{Entry, Size};
 
 /// Disk usage per directory with true btrfs sizes: compressed, and shared data counted once.
 ///
-/// Like `du -xh --max-depth=1 | sort -h`. Data shared by several rows (reflinks, hardlinks,
+/// Like `du -xh --max-depth=1 | sort -h`, with two sizes per row: the space really used on
+/// disk, then the full size that du itself would report. In the first, data shared by several rows (reflinks, hardlinks,
 /// snapshots) is counted in the first of them in path order, so rows add up to the total.
 /// Must be run as root: the kernel shows extent sizes to nobody else.
 #[derive(Parser, Debug)]
@@ -44,7 +45,7 @@ struct Cli {
     #[arg(short, long)]
     reverse: bool,
 
-    /// Also show the uncompressed size and the disk/uncompressed ratio
+    /// Also show how well the data on disk is compressed: its uncompressed size, and the ratio
     #[arg(short, long)]
     compression: bool,
 
@@ -56,6 +57,17 @@ struct Cli {
     /// Write pending data to disk first; without this, very recent writes are not counted
     #[arg(long)]
     sync: bool,
+}
+
+impl Cli {
+    /// Padding that keeps tab-separated sizes aligned; not wanted by scripts.
+    fn width(&self) -> usize {
+        match (io::stdout().is_terminal(), self.bytes) {
+            (false, _) => 0,
+            (true, true) => 15,
+            (true, false) => 6,
+        }
+    }
 }
 
 /// Drop paths that lie inside another given path: their data would be counted there already.
@@ -129,8 +141,9 @@ fn sort(entries: &mut [Entry]) {
     entries.sort_by_key(|e| (single && e.is_root, e.size.disk));
 }
 
-fn write_row(out: &mut impl Write, path: &[u8], size: Size, cli: &Cli) -> io::Result<()> {
+fn write_row(out: &mut impl Write, path: &[u8], size: Size, cli: &Cli, w: usize) -> io::Result<()> {
     let show = |n: u64| if cli.bytes { n.to_string() } else { human(n) };
+    write!(out, "{:<w$}\t{:<w$}\t", show(size.disk), show(size.du))?;
     if cli.compression {
         let ratio = match size.raw {
             0 => "-".into(),
@@ -139,15 +152,7 @@ fn write_row(out: &mut impl Write, path: &[u8], size: Size, cli: &Cli) -> io::Re
                 (u128::from(size.disk) * 100 + u128::from(raw) / 2) / u128::from(raw)
             ),
         };
-        let w = if cli.bytes { 15 } else { 6 };
-        write!(
-            out,
-            "{:<w$}\t{:<w$}\t{ratio}\t",
-            show(size.disk),
-            show(size.raw)
-        )?;
-    } else {
-        write!(out, "{}\t", show(size.disk))?;
+        write!(out, "{:<w$}\t{ratio}\t", show(size.raw))?;
     }
     out.write_all(path)?;
     out.write_all(if size.estimated {
@@ -177,12 +182,17 @@ fn write_all(mut entries: Vec<Entry>, cli: &Cli) -> io::Result<()> {
     }
 
     let mut out = BufWriter::new(io::stdout().lock());
-    if cli.compression {
-        let w = if cli.bytes { 15 } else { 6 };
-        writeln!(out, "{:<w$}\t{:<w$}\tRATIO\tPATH", "DISK", "UNCOMP")?;
+    // Only for people: scripts and `sort -h` get nothing but rows.
+    let w = cli.width();
+    if w > 0 {
+        write!(out, "{:<w$}\t{:<w$}\t", "DISK", "DU")?;
+        if cli.compression {
+            write!(out, "{:<w$}\tRATIO\t", "UNCOMP")?;
+        }
+        writeln!(out, "PATH")?;
     }
     for (path, size) in rows {
-        write_row(&mut out, path, size, cli)?;
+        write_row(&mut out, path, size, cli, w)?;
     }
     out.flush()
 }
@@ -243,6 +253,7 @@ mod tests {
             size: Size {
                 disk,
                 raw: disk,
+                du: disk,
                 estimated: false,
             },
         }

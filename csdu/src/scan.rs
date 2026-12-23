@@ -210,6 +210,10 @@ impl<B: Backend> Scanner<'_, B> {
             Err(e) => return self.warn(path, &e),
         };
         let mut out = Vec::new();
+        match path.metadata() {
+            Ok(meta) => out.extend(node(&meta, place)),
+            Err(e) => self.warn(path, &e),
+        }
         for entry in entries {
             let entry = match entry {
                 Ok(e) => e,
@@ -225,6 +229,7 @@ impl<B: Backend> Scanner<'_, B> {
                 } else if t.is_file() {
                     self.file(&child, libc::O_NOFOLLOW, place, &mut out)
                 } else {
+                    out.extend(node(&entry.metadata()?, place));
                     Ok(())
                 }
             });
@@ -293,52 +298,56 @@ impl<B: Backend> Scanner<'_, B> {
         if self.opts.all && flags & libc::O_NOFOLLOW != 0 && place.depth < self.opts.max_depth {
             row = self.add_row(place.root, Some(place.row), path);
         }
-        let ino = meta.ino();
-        let Some(extents) = dev.extents else {
-            let disk = meta.blocks() * 512;
-            out.push(Chunk {
-                space: dev.inodes,
-                id: ino,
-                row,
-                disk,
-                raw: disk,
-            });
+        let place = Place { row, dev, ..place };
+        let mut inode = chunk(&meta, place);
+        let Some(space) = dev.extents else {
+            out.push(inode);
             return Ok(());
         };
         let file = match file {
             Some(f) => f,
             None => open(path, flags)?,
         };
-        let mut inline = Extent {
-            addr: None,
-            disk: 0,
-            raw: 0,
-        };
-        self.backend.extents(&file, ino, &mut |e| match e.addr {
-            Some(id) => out.push(Chunk {
-                space: extents,
-                id,
-                row,
-                disk: e.disk,
-                raw: e.raw,
-            }),
-            None => {
-                inline.disk += e.disk;
-                inline.raw += e.raw;
-            }
-        })?;
-        // Inline data belongs to the inode, so its hardlinks are what must not count twice.
-        if inline.disk > 0 {
-            out.push(Chunk {
-                space: dev.inodes,
-                id: ino,
-                row,
-                disk: inline.disk,
-                raw: inline.raw,
+        let result = self
+            .backend
+            .extents(&file, meta.ino(), &mut |e| match e.addr {
+                Some(id) => out.push(Chunk {
+                    space,
+                    id,
+                    row,
+                    disk: e.disk,
+                    raw: e.raw,
+                    du: 0,
+                }),
+                // Inline data belongs to the inode, so its hardlinks must not count again.
+                None => {
+                    inode.disk += e.disk;
+                    inode.raw += e.raw;
+                }
             });
-        }
-        Ok(())
+        out.push(inode);
+        result
     }
+}
+
+/// An inode's own chunk. On btrfs its on-disk size is left at 0, for its extents to fill in;
+/// elsewhere allocated blocks are the best there is.
+fn chunk(meta: &Metadata, place: Place) -> Chunk {
+    let du = meta.blocks() * 512;
+    let disk = if place.dev.extents.is_some() { 0 } else { du };
+    Chunk {
+        space: place.dev.inodes,
+        id: meta.ino(),
+        row: place.row,
+        disk,
+        raw: disk,
+        du,
+    }
+}
+
+/// The chunk of anything but a regular file, if it has blocks and is really on this device.
+fn node(meta: &Metadata, place: Place) -> Option<Chunk> {
+    (meta.blocks() > 0 && meta.dev() == place.dev.dev).then(|| chunk(meta, place))
 }
 
 #[cfg(test)]
@@ -515,17 +524,78 @@ mod tests {
         }
     }
 
+    /// `du`'s own numbers for the rows it prints, in path order.
+    fn real_du(path: &Path, depth: usize) -> Vec<(PathBuf, u64)> {
+        let out = std::process::Command::new("du")
+            .args(["-x", "-B1", &format!("--max-depth={depth}")])
+            .arg(path)
+            .output()
+            .unwrap();
+        let mut rows: Vec<_> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| l.split_once('\t').unwrap())
+            .map(|(n, p)| (p.into(), n.parse().unwrap()))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    fn du_column(backend: &impl Backend, path: &Path, max_depth: usize) -> Vec<(PathBuf, u64)> {
+        let opts = Options { max_depth, ..D1 };
+        let f = scan(backend, &[path.to_owned()], opts);
+        tally(f.rows, f.chunks, &f.estimated)
+            .into_iter()
+            .map(|e| (e.path, e.size.du))
+            .collect()
+    }
+
+    #[test]
+    fn second_size_is_what_du_reports() {
+        let big = "9 1\n".repeat(5000);
+        let t = tree(&[
+            ("loose", "- 1\n"),
+            ("a/f", &big),
+            ("a/b/g", &big),
+            ("c/h", &big),
+        ]);
+        fs::hard_link(t.path().join("a/f"), t.path().join("a/b/f2")).unwrap();
+        std::os::unix::fs::symlink("some/where", t.path().join("c/link")).unwrap();
+        for depth in [0, 1] {
+            let want = real_du(t.path(), depth);
+            assert_eq!(du_column(&Fake, t.path(), depth), want);
+            assert_eq!(du_column(&NotBtrfs, t.path(), depth), want);
+        }
+    }
+
+    /// `CSDU_TREE=/some/tree cargo test --release -- --ignored`: the same on a real tree.
+    #[test]
+    #[ignore = "needs CSDU_TREE"]
+    fn second_size_matches_du_on_a_real_tree() {
+        struct NoExtents;
+        impl Backend for NoExtents {
+            fn btrfs_id(&self, _: &Path) -> io::Result<Option<[u8; 16]>> {
+                Ok(Some([1; 16]))
+            }
+            fn extents(&self, _: &File, _: u64, _: &mut dyn FnMut(Extent)) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let tree = PathBuf::from(std::env::var_os("CSDU_TREE").expect("CSDU_TREE is not set"));
+        // Compare totals: du gives a hardlink to whichever directory it reads first.
+        assert_eq!(du_column(&NoExtents, &tree, 0), real_du(&tree, 0));
+    }
+
     #[test]
     fn non_btrfs_uses_st_blocks_and_says_so() {
         let t = tree(&[("a/f", "some text")]);
-        let blocks = t.path().join("a/f").metadata().unwrap().blocks() * 512;
-        let f = scan(
-            &NotBtrfs,
-            &[t.path().to_owned()],
-            Options { cross: true, ..D1 },
-        );
+        let opts = Options { cross: true, ..D1 };
+        let f = scan(&NotBtrfs, &[t.path().to_owned()], opts);
         let got = tally(f.rows, f.chunks, &f.estimated);
-        assert!(got.iter().all(|e| e.size.disk == blocks));
-        assert_eq!(got[0].size.estimated, blocks > 0 || !f.estimated.is_empty());
+        assert!(
+            got.iter()
+                .all(|e| e.size.disk == e.size.du && e.size.disk > 0)
+        );
+        assert!(got.iter().all(|e| e.size.estimated));
     }
 }

@@ -25,6 +25,7 @@ check() { # NAME GOT WANT
 }
 
 total() { "$csdu" -b -d0 "$@" | tail -n1 | cut -f1; }
+du_column() { "$csdu" -b -d0 "$@" | tail -n1 | cut -f2; }
 
 # compsize's total. It says so and prints no table when there is no data at all.
 compsize_raw() { compsize -b -x "$1" 2>/dev/null | awk '$1 == "TOTAL" { n = $3 } END { print n + 0 }'; }
@@ -49,6 +50,7 @@ expected() { echo $(($(compsize_raw "$1") - $(inline_extra "$1"))); }
 compare_tree() {
     local tree=$1 dir
     check "$tree total" "$(total "$tree")" "$(expected "$tree")"
+    check "$tree du column" "$(du_column "$tree")" "$(du -x -s -B1 "$tree" | cut -f1)"
     # Rows, including loose files, add up to the last row.
     check "$tree rows add up" \
         "$("$csdu" -a -b "$tree" | head -n-1 | awk -F'\t' '{ n += $1 } END { printf "%d", n }')" \

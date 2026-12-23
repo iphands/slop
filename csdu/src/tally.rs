@@ -22,12 +22,15 @@ pub struct Chunk {
     pub row: u32,
     pub disk: u64,
     pub raw: u64,
+    /// What `du` counts: `st_blocks`, held by the inode's chunk and 0 for shareable extents.
+    pub du: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Size {
     pub disk: u64,
     pub raw: u64,
+    pub du: u64,
     /// Includes files whose real on-disk size is unknown (not on btrfs).
     pub estimated: bool,
 }
@@ -36,6 +39,7 @@ impl Size {
     pub fn add(&mut self, o: Size) {
         self.disk += o.disk;
         self.raw += o.raw;
+        self.du += o.du;
         self.estimated |= o.estimated;
     }
 }
@@ -73,6 +77,7 @@ pub fn tally(rows: Vec<Row>, mut chunks: Vec<Chunk>, estimated: &HashSet<u32>) -
         sizes[c.row as usize].add(Size {
             disk: c.disk,
             raw: c.raw,
+            du: c.du,
             estimated,
         });
     }
@@ -117,6 +122,7 @@ mod tests {
             row,
             disk,
             raw: disk * 2,
+            du: 0,
         }
     }
 

@@ -1,7 +1,7 @@
 # csdu
 
 `du -xh --max-depth=1 | sort -h`, but showing the space files really take up on btrfs:
-compressed, and with shared data counted once.
+compressed, and with shared data counted once. Next to it is the size `du` would report.
 
 `du` can't show this, because btrfs reports uncompressed sizes in `st_blocks`.
 
@@ -10,19 +10,26 @@ cargo build --release     # as yourself
 csdu [PATH...]            # as root; default is the current directory
 ```
 
+Each row is `DISK  DU  PATH`, tab-separated and sorted by DISK:
+
+- **DISK** is the space really used, the same measure as compsize's "Disk Usage".
+- **DU** is the uncompressed size `du` reports. It counts reflinked copies every time, and hardlinks once.
+
+A header line is added when the output is a terminal.
+
 | Flag | |
 |---|---|
 | `-d N` | list N levels of directories (default 1; 0 lists only each PATH) |
 | `-a` | list files too |
 | `-b` | exact bytes |
 | `-r` | largest first |
-| `-c` | add the uncompressed size and the disk/uncompressed ratio |
+| `-c` | add the uncompressed size of the data in DISK (shared data once, unlike DU), and the ratio |
 | `--cross` | descend into other filesystems and subvolumes |
 | `--sync` | flush pending writes first; without it, very recent data is missing |
 
 It needs root because the kernel only shows compressed extent sizes to `CAP_SYS_ADMIN`.
 
-## What is counted
+## What DISK counts
 
 - **Everything counts once.** An extent used by several files (reflinks, hardlinks, snapshots)
   goes to the first row in path order. Rows plus loose files in the top directory add up exactly
@@ -32,7 +39,7 @@ It needs root because the kernel only shows compressed extent sizes to `CAP_SYS_
 - Small files stored inline in metadata count their stored bytes. Holes count nothing.
 - Not counted: directories, symlinks and other metadata, and extra RAID or DUP copies.
 - Like `du -x`, it stops at mount points and nested subvolumes unless given `--cross`. Files that
-  aren't on btrfs are then counted by `st_blocks`, and rows that include any are marked.
+  aren't on btrfs are then counted by `st_blocks` in both columns, and rows that include any are marked.
 - With several PATHs, a `total` line is added, and a PATH inside another is skipped.
 
 Exit status: 0 if everything was counted, 1 if some files or PATHs could not be read, 2 if
