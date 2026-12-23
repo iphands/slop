@@ -1,0 +1,46 @@
+# csdu
+
+`du -xh --max-depth=1 | sort -h`, but showing the space files really take up on btrfs:
+compressed, and with shared data counted once.
+
+`du` can't show this, because btrfs reports uncompressed sizes in `st_blocks`.
+
+```
+cargo build --release     # as yourself
+csdu [PATH...]            # as root; default is the current directory
+```
+
+| Flag | |
+|---|---|
+| `-d N` | list N levels of directories (default 1; 0 lists only each PATH) |
+| `-a` | list files too |
+| `-b` | exact bytes |
+| `-r` | largest first |
+| `-c` | add the uncompressed size and the disk/uncompressed ratio |
+| `--cross` | descend into other filesystems and subvolumes |
+| `--sync` | flush pending writes first; without it, very recent data is missing |
+
+It needs root because the kernel only shows compressed extent sizes to `CAP_SYS_ADMIN`.
+
+## What is counted
+
+- **Everything counts once.** An extent used by several files (reflinks, hardlinks, snapshots)
+  goes to the first row in path order. Rows plus loose files in the top directory add up exactly
+  to the total, and results don't vary between runs. The other rows look smaller than they would
+  alone; `csdu THAT_DIR` gives a directory's standalone size.
+- An extent that is only partly used counts in full, because all of it stays on disk.
+- Small files stored inline in metadata count their stored bytes. Holes count nothing.
+- Not counted: directories, symlinks and other metadata, and extra RAID or DUP copies.
+- Like `du -x`, it stops at mount points and nested subvolumes unless given `--cross`. Files that
+  aren't on btrfs are then counted by `st_blocks`, and rows that include any are marked.
+- With several PATHs, a `total` line is added, and a PATH inside another is skipped.
+
+Exit status: 0 if everything was counted, 1 if some files or PATHs could not be read, 2 if
+nothing could be measured.
+
+## Checking it
+
+`cargo test` needs no privileges. `scripts/verify.sh [-t] [TREE...]`, run as root, compares byte
+counts with `compsize` on a generated tree and on any idle TREE you name; `-t` adds timings.
+The two differ in one case, which the script allows for: compsize counts an inline file again for
+each of its hardlinks.

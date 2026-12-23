@@ -99,6 +99,7 @@ Homelab and machine work:
 | `air/` | Laptop s2idle drain scripts — a `systemd-sleep` hook that unloads Wi-Fi/BT and disarms wakeup sources, drain and hook tests — plus an M2 Air thermal/throttle baseline bench (`bench/`) |
 | `readahead-opt/` | Measured write-up on btrfs/NFS readahead under contention, from an overnight fio sweep |
 | `cron/` | Container that toggles a Home Assistant plug on a schedule |
+| `csdu/` | `du -xh --max-depth=1 \| sort -h` with true btrfs sizes (Rust): compressed, and shared extents counted once. Needs root; see [`csdu/README.md`](csdu/README.md) |
 
 Experiments and toys:
 
