@@ -137,6 +137,14 @@ pub fn scan<B: Backend>(backend: &B, roots: &[PathBuf], opts: Options) -> Found 
     }
 }
 
+/// Whether descending into a directory crosses a filesystem or subvolume
+/// boundary. A mount point changes `st_dev`; a nested subvolume does not,
+/// but its root always has inode 256 (BTRFS_FIRST_FREE_OBJECTID). `--cross`
+/// crosses both.
+fn is_boundary(dev: u64, parent_dev: u64, ino: u64, cross: bool) -> bool {
+    !cross && (dev != parent_dev || ino == 256)
+}
+
 impl<B: Backend> Scanner<'_, B> {
     fn warn(&self, path: &Path, e: &io::Error) {
         self.had_errors.store(true, Ordering::Relaxed);
@@ -257,10 +265,14 @@ impl<B: Backend> Scanner<'_, B> {
             depth: parent.depth + 1,
             ..parent
         };
-        if meta.dev() != parent.dev.dev {
-            if !self.opts.cross {
-                return Ok(());
+        if is_boundary(meta.dev(), parent.dev.dev, meta.ino(), self.opts.cross) {
+            // List it, as du -x does for a mount point, but do not descend.
+            if place.depth <= self.opts.max_depth {
+                self.add_row(parent.root, Some(parent.row), &path);
             }
+            return Ok(());
+        }
+        if meta.dev() != parent.dev.dev {
             place.dev = self.dev(&path, meta.dev())?;
         }
         if place.depth <= self.opts.max_depth {
@@ -506,6 +518,18 @@ mod tests {
     fn one_bad_file_is_reported_and_the_rest_counted() {
         let t = tree(&[("a/bad", "nonsense"), ("a/f", "1 1\n")]);
         assert_eq!(sizes(&t, D1), (pairs(&[("", 1), ("a", 1)]), true));
+    }
+
+    #[test]
+    fn subvolume_roots_are_boundaries_only_without_cross() {
+        // Inode 256 marks a subvolume root even when st_dev is unchanged.
+        assert!(is_boundary(92, 92, 256, false));
+        assert!(!is_boundary(92, 92, 256, true));
+        // Ordinary directories are not boundaries.
+        assert!(!is_boundary(92, 92, 1138, false));
+        // Mount points are boundaries on st_dev alone.
+        assert!(is_boundary(39, 92, 1138, false));
+        assert!(!is_boundary(39, 92, 1138, true));
     }
 
     #[test]
