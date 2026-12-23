@@ -1,0 +1,531 @@
+//! Parallel directory walk that collects a `Chunk` for everything stored on disk.
+
+use crate::btrfs::{self, Extent, SearchBuf};
+use crate::tally::{Chunk, Row};
+use rayon::Scope;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::ffi::CString;
+use std::fs::{File, Metadata, OpenOptions};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The kernel calls the scan depends on, replaceable in tests.
+pub trait Backend: Sync {
+    /// The UUID of the btrfs filesystem holding `path`, or `None` if it is another kind.
+    fn btrfs_id(&self, path: &Path) -> io::Result<Option<[u8; 16]>>;
+    fn extents(&self, file: &File, ino: u64, f: &mut dyn FnMut(Extent)) -> io::Result<()>;
+}
+
+pub struct Kernel;
+
+impl Backend for Kernel {
+    fn btrfs_id(&self, path: &Path) -> io::Result<Option<[u8; 16]>> {
+        let c = CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: statfs is plain old data, `c` is NUL-terminated, and both outlive the call.
+        let magic = unsafe {
+            let mut st: libc::statfs = std::mem::zeroed();
+            if libc::statfs(c.as_ptr(), &mut st) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            st.f_type
+        };
+        if magic != libc::BTRFS_SUPER_MAGIC {
+            return Ok(None);
+        }
+        btrfs::fsid(&open(path, 0)?).map(Some)
+    }
+
+    fn extents(&self, file: &File, ino: u64, f: &mut dyn FnMut(Extent)) -> io::Result<()> {
+        thread_local!(static BUF: RefCell<SearchBuf> = RefCell::default());
+        BUF.with_borrow_mut(|buf| btrfs::extents(file, ino, buf, f))
+    }
+}
+
+/// Never blocks on a FIFO or takes a terminal, in case a file is swapped under us.
+pub fn open(path: &Path, extra: i32) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | extra)
+        .open(path)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub max_depth: usize,
+    pub all: bool,
+    pub cross: bool,
+}
+
+/// One device number, as chunk namespaces.
+#[derive(Clone, Copy, Debug)]
+struct Dev {
+    dev: u64,
+    /// For data identified by inode.
+    inodes: u32,
+    /// For data identified by disk address; shared by all subvolumes. `None`: not btrfs.
+    extents: Option<u32>,
+}
+
+#[derive(Default)]
+struct Spaces {
+    next: u32,
+    devs: HashMap<u64, Dev>,
+    btrfs: HashMap<[u8; 16], u32>,
+    estimated: HashSet<u32>,
+}
+
+impl Spaces {
+    fn alloc(&mut self) -> u32 {
+        self.next += 1;
+        self.next
+    }
+}
+
+pub struct Found {
+    pub rows: Vec<Row>,
+    pub chunks: Vec<Chunk>,
+    /// Chunk namespaces whose sizes are `st_blocks`, not real on-disk sizes.
+    pub estimated: HashSet<u32>,
+    pub had_errors: bool,
+}
+
+struct Scanner<'a, B> {
+    backend: &'a B,
+    opts: Options,
+    rows: Mutex<Vec<Row>>,
+    spaces: Mutex<Spaces>,
+    chunks: Mutex<Vec<Vec<Chunk>>>,
+    had_errors: AtomicBool,
+}
+
+/// Where a directory's contents get counted.
+#[derive(Clone, Copy)]
+struct Place {
+    root: usize,
+    row: u32,
+    depth: usize,
+    dev: Dev,
+}
+
+/// Scan `roots`. A symlink given as a root is followed; no others are.
+pub fn scan<B: Backend>(backend: &B, roots: &[PathBuf], opts: Options) -> Found {
+    let s = Scanner {
+        backend,
+        opts,
+        rows: Mutex::default(),
+        spaces: Mutex::default(),
+        chunks: Mutex::default(),
+        had_errors: AtomicBool::new(false),
+    };
+    rayon::scope(|scope| {
+        for (i, path) in roots.iter().enumerate() {
+            if let Err(e) = s.root(scope, i, path) {
+                s.warn(path, &e);
+            }
+        }
+    });
+    Found {
+        rows: s.rows.into_inner().unwrap(),
+        chunks: s.chunks.into_inner().unwrap().concat(),
+        estimated: s.spaces.into_inner().unwrap().estimated,
+        had_errors: s.had_errors.into_inner(),
+    }
+}
+
+impl<B: Backend> Scanner<'_, B> {
+    fn warn(&self, path: &Path, e: &io::Error) {
+        self.had_errors.store(true, Ordering::Relaxed);
+        eprintln!("csdu: {}: {e}", path.display());
+    }
+
+    fn add_row(&self, root: usize, parent: Option<u32>, path: &Path) -> u32 {
+        let mut rows = self.rows.lock().unwrap();
+        rows.push(Row {
+            root,
+            parent,
+            path: path.to_owned(),
+        });
+        rows.len() as u32 - 1
+    }
+
+    fn dev(&self, path: &Path, dev: u64) -> io::Result<Dev> {
+        let mut s = self.spaces.lock().unwrap();
+        if let Some(&d) = s.devs.get(&dev) {
+            return Ok(d);
+        }
+        let id = self.backend.btrfs_id(path)?;
+        let inodes = s.alloc();
+        let extents = match id {
+            Some(id) => Some(match s.btrfs.get(&id) {
+                Some(&space) => space,
+                None => {
+                    let space = s.alloc();
+                    s.btrfs.insert(id, space);
+                    space
+                }
+            }),
+            None => {
+                s.estimated.insert(inodes);
+                None
+            }
+        };
+        let d = Dev {
+            dev,
+            inodes,
+            extents,
+        };
+        s.devs.insert(dev, d);
+        Ok(d)
+    }
+
+    fn root<'s>(&'s self, scope: &Scope<'s>, root: usize, path: &Path) -> io::Result<()> {
+        let meta = path.metadata()?;
+        let dev = self.dev(path, meta.dev())?;
+        let row = self.add_row(root, None, path);
+        let place = Place {
+            root,
+            row,
+            depth: 0,
+            dev,
+        };
+        if meta.is_dir() {
+            let path = path.to_owned();
+            scope.spawn(move |scope| self.dir(scope, &path, place));
+        } else if meta.is_file() {
+            let mut out = Vec::new();
+            self.file(path, 0, place, &mut out)?;
+            self.chunks.lock().unwrap().push(out);
+        }
+        Ok(())
+    }
+
+    fn dir<'s>(&'s self, scope: &Scope<'s>, path: &Path, place: Place) {
+        let entries = match path.read_dir() {
+            Ok(e) => e,
+            Err(e) => return self.warn(path, &e),
+        };
+        let mut out = Vec::new();
+        for entry in entries {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    self.warn(path, &e);
+                    break;
+                }
+            };
+            let child = entry.path();
+            let result = entry.file_type().and_then(|t| {
+                if t.is_dir() {
+                    self.subdir(scope, child.clone(), &entry.metadata()?, place)
+                } else if t.is_file() {
+                    self.file(&child, libc::O_NOFOLLOW, place, &mut out)
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(e) = result {
+                self.warn(&child, &e);
+            }
+        }
+        // A fragmented file can refer to the same extent many times.
+        out.sort_unstable();
+        out.dedup();
+        if !out.is_empty() {
+            out.shrink_to_fit();
+            self.chunks.lock().unwrap().push(out);
+        }
+    }
+
+    fn subdir<'s>(
+        &'s self,
+        scope: &Scope<'s>,
+        path: PathBuf,
+        meta: &Metadata,
+        parent: Place,
+    ) -> io::Result<()> {
+        let mut place = Place {
+            depth: parent.depth + 1,
+            ..parent
+        };
+        if meta.dev() != parent.dev.dev {
+            if !self.opts.cross {
+                return Ok(());
+            }
+            place.dev = self.dev(&path, meta.dev())?;
+        }
+        if place.depth <= self.opts.max_depth {
+            place.row = self.add_row(parent.root, Some(parent.row), &path);
+        }
+        scope.spawn(move |scope| self.dir(scope, &path, place));
+        Ok(())
+    }
+
+    /// `flags` is `O_NOFOLLOW`, except for files named on the command line.
+    fn file(&self, path: &Path, flags: i32, place: Place, out: &mut Vec<Chunk>) -> io::Result<()> {
+        // Opening is only needed, and only known to be harmless, on btrfs.
+        let (file, meta) = if place.dev.extents.is_some() {
+            let file = open(path, flags)?;
+            let meta = file.metadata()?;
+            (Some(file), meta)
+        } else if flags & libc::O_NOFOLLOW != 0 {
+            (None, path.symlink_metadata()?)
+        } else {
+            (None, path.metadata()?)
+        };
+        if !meta.is_file() {
+            return Ok(());
+        }
+        let mut dev = place.dev;
+        if meta.dev() != dev.dev {
+            // Another file bind-mounted over this one.
+            if !self.opts.cross {
+                return Ok(());
+            }
+            dev = self.dev(path, meta.dev())?;
+        }
+
+        let mut row = place.row;
+        if self.opts.all && flags & libc::O_NOFOLLOW != 0 && place.depth < self.opts.max_depth {
+            row = self.add_row(place.root, Some(place.row), path);
+        }
+        let ino = meta.ino();
+        let Some(extents) = dev.extents else {
+            let disk = meta.blocks() * 512;
+            out.push(Chunk {
+                space: dev.inodes,
+                id: ino,
+                row,
+                disk,
+                raw: disk,
+            });
+            return Ok(());
+        };
+        let file = match file {
+            Some(f) => f,
+            None => open(path, flags)?,
+        };
+        let mut inline = Extent {
+            addr: None,
+            disk: 0,
+            raw: 0,
+        };
+        self.backend.extents(&file, ino, &mut |e| match e.addr {
+            Some(id) => out.push(Chunk {
+                space: extents,
+                id,
+                row,
+                disk: e.disk,
+                raw: e.raw,
+            }),
+            None => {
+                inline.disk += e.disk;
+                inline.raw += e.raw;
+            }
+        })?;
+        // Inline data belongs to the inode, so its hardlinks are what must not count twice.
+        if inline.disk > 0 {
+            out.push(Chunk {
+                space: dev.inodes,
+                id: ino,
+                row,
+                disk: inline.disk,
+                raw: inline.raw,
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tally::tally;
+    use std::fs;
+    use std::io::Read;
+
+    /// Files contain their own extents: lines of `addr disk`, with `-` for inline.
+    struct Fake;
+
+    impl Backend for Fake {
+        fn btrfs_id(&self, _: &Path) -> io::Result<Option<[u8; 16]>> {
+            Ok(Some([1; 16]))
+        }
+
+        fn extents(&self, mut file: &File, _: u64, f: &mut dyn FnMut(Extent)) -> io::Result<()> {
+            let mut text = String::new();
+            file.read_to_string(&mut text)?;
+            for line in text.lines() {
+                let (addr, disk) = line.split_once(' ').ok_or(io::ErrorKind::InvalidData)?;
+                let disk = disk.parse().unwrap();
+                f(Extent {
+                    addr: addr.parse().ok(),
+                    disk,
+                    raw: disk,
+                });
+            }
+            Ok(())
+        }
+    }
+
+    struct NotBtrfs;
+
+    impl Backend for NotBtrfs {
+        fn btrfs_id(&self, _: &Path) -> io::Result<Option<[u8; 16]>> {
+            Ok(None)
+        }
+
+        fn extents(&self, _: &File, _: u64, _: &mut dyn FnMut(Extent)) -> io::Result<()> {
+            panic!("tree search on a non-btrfs file")
+        }
+    }
+
+    const D1: Options = Options {
+        max_depth: 1,
+        all: false,
+        cross: false,
+    };
+
+    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let t = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            let path = t.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        t
+    }
+
+    /// `(path relative to the tree, disk size)` for each row, and whether anything failed.
+    fn sizes(t: &tempfile::TempDir, opts: Options) -> (Vec<(String, u64)>, bool) {
+        let f = scan(&Fake, &[t.path().to_owned()], opts);
+        let rows = tally(f.rows, f.chunks, &f.estimated)
+            .into_iter()
+            .map(|e| {
+                (
+                    e.path.strip_prefix(t.path()).unwrap().display().to_string(),
+                    e.size.disk,
+                )
+            })
+            .collect();
+        (rows, f.had_errors)
+    }
+
+    fn pairs(want: &[(&str, u64)]) -> Vec<(String, u64)> {
+        want.iter().map(|(p, n)| (p.to_string(), *n)).collect()
+    }
+
+    #[test]
+    fn deep_files_count_in_the_row_above_them() {
+        let t = tree(&[
+            ("loose", "1 1\n"),
+            ("a/f", "2 10\n"),
+            ("a/b/c/f", "3 100\n"),
+            ("d/f", "4 1000\n"),
+        ]);
+        assert_eq!(
+            sizes(&t, D1),
+            (pairs(&[("", 1111), ("a", 110), ("d", 1000)]), false)
+        );
+        assert_eq!(
+            sizes(&t, Options { max_depth: 0, ..D1 }).0,
+            pairs(&[("", 1111)])
+        );
+        let deep = sizes(&t, Options { max_depth: 9, ..D1 }).0;
+        assert_eq!(
+            deep,
+            pairs(&[
+                ("", 1111),
+                ("a", 110),
+                ("a/b", 100),
+                ("a/b/c", 100),
+                ("d", 1000)
+            ])
+        );
+    }
+
+    #[test]
+    fn all_lists_files_down_to_the_same_depth() {
+        let t = tree(&[("loose", "1 1\n"), ("a/f", "2 10\n")]);
+        let all = Options { all: true, ..D1 };
+        assert_eq!(
+            sizes(&t, all).0,
+            pairs(&[("", 11), ("a", 10), ("loose", 1)])
+        );
+        let two = Options {
+            max_depth: 2,
+            ..all
+        };
+        assert_eq!(
+            sizes(&t, two).0,
+            pairs(&[("", 11), ("a", 10), ("a/f", 10), ("loose", 1)])
+        );
+    }
+
+    #[test]
+    fn shared_extents_and_hardlinks_count_once() {
+        let t = tree(&[
+            ("b/f", "7 100\n"),
+            ("a/f", "7 100\n7 100\n8 5\n"),
+            ("b/tiny", "- 3\n"),
+        ]);
+        fs::hard_link(t.path().join("b/tiny"), t.path().join("a/tiny")).unwrap();
+        fs::hard_link(t.path().join("b/f"), t.path().join("b/f2")).unwrap();
+        assert_eq!(sizes(&t, D1).0, pairs(&[("", 108), ("a", 108), ("b", 0)]));
+    }
+
+    #[test]
+    fn separate_inline_files_both_count() {
+        let t = tree(&[("a/x", "- 3\n"), ("a/y", "- 3\n")]);
+        assert_eq!(sizes(&t, D1).0, pairs(&[("", 6), ("a", 6)]));
+    }
+
+    #[test]
+    fn symlinks_and_special_files_are_ignored() {
+        let t = tree(&[("a/f", "1 1\n")]);
+        std::os::unix::fs::symlink("a", t.path().join("dirlink")).unwrap();
+        std::os::unix::fs::symlink("a/f", t.path().join("link")).unwrap();
+        let _sock = std::os::unix::net::UnixListener::bind(t.path().join("sock")).unwrap();
+        assert_eq!(sizes(&t, D1), (pairs(&[("", 1), ("a", 1)]), false));
+    }
+
+    #[test]
+    fn one_bad_file_is_reported_and_the_rest_counted() {
+        let t = tree(&[("a/bad", "nonsense"), ("a/f", "1 1\n")]);
+        assert_eq!(sizes(&t, D1), (pairs(&[("", 1), ("a", 1)]), true));
+    }
+
+    #[test]
+    fn missing_root_is_an_error_without_a_row() {
+        let f = scan(&Fake, &["/nonexistent/csdu".into()], D1);
+        assert!(f.had_errors && f.rows.is_empty());
+    }
+
+    #[test]
+    fn a_file_can_be_a_root() {
+        let t = tree(&[("f", "1 9\n")]);
+        for all in [false, true] {
+            let f = scan(&Fake, &[t.path().join("f")], Options { all, ..D1 });
+            let got = tally(f.rows, f.chunks, &f.estimated);
+            assert_eq!((got.len(), got[0].size.disk), (1, 9));
+        }
+    }
+
+    #[test]
+    fn non_btrfs_uses_st_blocks_and_says_so() {
+        let t = tree(&[("a/f", "some text")]);
+        let blocks = t.path().join("a/f").metadata().unwrap().blocks() * 512;
+        let f = scan(
+            &NotBtrfs,
+            &[t.path().to_owned()],
+            Options { cross: true, ..D1 },
+        );
+        let got = tally(f.rows, f.chunks, &f.estimated);
+        assert!(got.iter().all(|e| e.size.disk == blocks));
+        assert_eq!(got[0].size.estimated, blocks > 0 || !f.estimated.is_empty());
+    }
+}
