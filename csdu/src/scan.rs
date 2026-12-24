@@ -138,11 +138,24 @@ pub fn scan<B: Backend>(backend: &B, roots: &[PathBuf], opts: Options) -> Found 
 }
 
 /// Whether descending into a directory crosses a filesystem or subvolume
-/// boundary. A mount point changes `st_dev`; a nested subvolume does not,
-/// but its root always has inode 256 (BTRFS_FIRST_FREE_OBJECTID). `--cross`
+/// boundary. A mount point changes `st_dev`. A nested subvolume does not
+/// change `st_dev`, but its root carries inode 256
+/// (BTRFS_FIRST_FREE_OBJECTID) — a heuristic, since objectids are
+/// recycled, so only apply it when the parent device is btrfs, where
+/// 256 is an ordinary inode number on every other filesystem. `--cross`
 /// crosses both.
-fn is_boundary(dev: u64, parent_dev: u64, ino: u64, cross: bool) -> bool {
-    !cross && (dev != parent_dev || ino == 256)
+fn is_boundary(child: &Metadata, parent: &Dev, cross: bool) -> bool {
+    crosses(
+        child.ino(),
+        child.dev() != parent.dev,
+        parent.extents.is_some(),
+        cross,
+    )
+}
+
+/// Pure form of `is_boundary`, so the inode-256 guard is reachable in tests.
+fn crosses(ino: u64, dev_changed: bool, parent_is_btrfs: bool, cross: bool) -> bool {
+    !cross && (dev_changed || (parent_is_btrfs && ino == 256))
 }
 
 impl<B: Backend> Scanner<'_, B> {
@@ -265,7 +278,7 @@ impl<B: Backend> Scanner<'_, B> {
             depth: parent.depth + 1,
             ..parent
         };
-        if is_boundary(meta.dev(), parent.dev.dev, meta.ino(), self.opts.cross) {
+        if is_boundary(meta, &parent.dev, self.opts.cross) {
             // List it, as du -x does for a mount point, but do not descend.
             if place.depth <= self.opts.max_depth {
                 self.add_row(parent.root, Some(parent.row), &path);
@@ -521,15 +534,44 @@ mod tests {
     }
 
     #[test]
-    fn subvolume_roots_are_boundaries_only_without_cross() {
-        // Inode 256 marks a subvolume root even when st_dev is unchanged.
-        assert!(is_boundary(92, 92, 256, false));
-        assert!(!is_boundary(92, 92, 256, true));
-        // Ordinary directories are not boundaries.
-        assert!(!is_boundary(92, 92, 1138, false));
-        // Mount points are boundaries on st_dev alone.
-        assert!(is_boundary(39, 92, 1138, false));
-        assert!(!is_boundary(39, 92, 1138, true));
+    fn subvolume_root_is_a_boundary_only_on_btrfs_without_cross() {
+        // Inode 256 on a btrfs parent, same device: a nested subvolume.
+        assert!(crosses(256, false, true, false));
+        // --cross crosses subvolumes too.
+        assert!(!crosses(256, false, true, true));
+        // Inode 256 on a non-btrfs parent is an ordinary directory.
+        assert!(!crosses(256, false, false, false));
+        // An ordinary inode on btrfs is not a boundary.
+        assert!(!crosses(1138, false, true, false));
+    }
+
+    #[test]
+    fn mount_points_are_boundaries_on_st_dev_alone() {
+        // A changed st_dev is a boundary regardless of filesystem, and
+        // --cross crosses it.
+        assert!(crosses(1138, true, false, false));
+        assert!(!crosses(1138, true, false, true));
+        // A changed st_dev plus inode 256 is still a single boundary.
+        assert!(crosses(256, true, true, false));
+        assert!(!crosses(256, true, true, true));
+    }
+
+    #[test]
+    fn is_boundary_wraps_crosses() {
+        // The Metadata/Dev wrapper agrees with the pure predicate on a
+        // real directory, whatever its inode happens to be.
+        let t = tempfile::tempdir().unwrap();
+        let meta = t.path().metadata().unwrap();
+        let parent = Dev {
+            dev: meta.dev(),
+            inodes: 1,
+            extents: Some(2),
+        };
+        assert_eq!(
+            is_boundary(&meta, &parent, false),
+            crosses(meta.ino(), false, true, false)
+        );
+        assert!(!is_boundary(&meta, &parent, true));
     }
 
     #[test]
