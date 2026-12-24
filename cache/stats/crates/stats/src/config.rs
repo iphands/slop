@@ -59,7 +59,7 @@ impl Config {
                 Some(cache.into())
             },
             bind: env_or("PKGCACHE_BIND", "0.0.0.0:8081"),
-            tick_seconds: env_num("PKGCACHE_TICK_SECONDS", 5).max(1),
+            tick_seconds: env_num("PKGCACHE_TICK_SECONDS", 15).max(1),
             disk_scan_seconds: env_num("PKGCACHE_DISK_SCAN_SECONDS", 300),
             log_retention_days: env_num("PKGCACHE_LOG_RETENTION_DAYS", 3).max(1),
             db_retention_days: env_num("PKGCACHE_DB_RETENTION_DAYS", 30).max(1),
@@ -103,7 +103,7 @@ mod tests {
         assert_eq!(c.logs_dir, PathBuf::from("/logs"));
         assert_eq!(c.data_dir, PathBuf::from("/data"));
         assert_eq!(c.cache_dir, Some(PathBuf::from("/cache")));
-        assert_eq!(c.tick_seconds, 5);
+        assert_eq!(c.tick_seconds, 15);
         assert_eq!(c.disk_scan_seconds, 300);
         assert!(c.wal);
         assert_eq!(c.db_path(), PathBuf::from("/data/stats.sqlite"));
@@ -123,7 +123,7 @@ mod tests {
 
         // A garbage number falls back to the default instead of panicking.
         std::env::set_var("PKGCACHE_TICK_SECONDS", "not-a-number");
-        assert_eq!(Config::from_env().tick_seconds, 5);
+        assert_eq!(Config::from_env().tick_seconds, 15);
 
         // Zero would be a busy-loop; clamped.
         std::env::set_var("PKGCACHE_TICK_SECONDS", "0");

@@ -120,7 +120,7 @@ pub fn router(state: AppState) -> Router {
 async fn get_stats(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let p = st.snapshot.load();
 
-    // An idle dashboard polling every 5s then transfers ~150 bytes of headers
+    // An idle dashboard polling every 15s then transfers ~150 bytes of headers
     // and nothing else.
     if headers
         .get(header::IF_NONE_MATCH)

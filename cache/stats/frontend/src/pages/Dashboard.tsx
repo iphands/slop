@@ -41,10 +41,10 @@ export function Dashboard() {
   const { data, error, isPending } = useQuery({
     queryKey: ['stats'],
     queryFn: fetchStats,
-    refetchInterval: 5000,
+    refetchInterval: 15_000,
     staleTime: 4000,
     // Without this the whole dashboard unmounts and flashes empty on every
-    // 5s poll. The cause is non-obvious when it is missing.
+    // 15s poll. The cause is non-obvious when it is missing.
     placeholderData: keepPreviousData,
     retry: 2,
   });

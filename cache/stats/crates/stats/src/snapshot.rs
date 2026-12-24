@@ -445,7 +445,7 @@ fn cache_disk(dir: &std::path::Path) -> Option<CacheDisk> {
 
 /// Remembers the last [`cache_disk`] walk and repeats it only every `every`.
 ///
-/// Walking on every 5s tick was ~93% of this service's CPU, for a number that
+/// Walking on every tick (5s at the time) was ~93% of this service's CPU, for a number that
 /// moves slowly and feeds one tile.
 #[derive(Debug, Clone)]
 pub struct DiskGauge {

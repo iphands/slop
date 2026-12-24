@@ -110,7 +110,7 @@ export function Kpi({
   return (
     <div className="rounded-lg bg-slate-900 p-3 ring-1 ring-white/5">
       <div className="text-xs uppercase tracking-wide text-slate-400">{label}</div>
-      {/* tabular-nums: without it a 5s-polling dashboard jitters horizontally. */}
+      {/* tabular-nums: without it a polling dashboard jitters horizontally. */}
       <div className="mt-1 font-mono text-2xl tabular-nums">{value}</div>
       {sub && <div className="text-xs tabular-nums text-slate-400">{sub}</div>}
       {ratio !== undefined && (

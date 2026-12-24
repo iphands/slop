@@ -63,7 +63,7 @@ see `context/distilled.md`. An awk that treats it as one number will disagree.
 | `PKGCACHE_DATA` | `/data` | own scratch: sqlite, lock, `labels.json` |
 | `PKGCACHE_CACHE` | `/cache` | nginx cache, **ro**, size only; empty disables the tile |
 | `PKGCACHE_BIND` | `0.0.0.0:8081` | |
-| `PKGCACHE_TICK_SECONDS` | `5` | |
+| `PKGCACHE_TICK_SECONDS` | `15` | ingest + rebuild interval; keep well under 60, where `/healthz` reports stale. The page polls every 15s regardless |
 | `PKGCACHE_DISK_SCAN_SECONDS` | `300` | how often to re-measure `PKGCACHE_CACHE`; the walk is far dearer than a tick |
 | `PKGCACHE_LOG_RETENTION_DAYS` | `3` | |
 | `PKGCACHE_DB_RETENTION_DAYS` | `30` | |
