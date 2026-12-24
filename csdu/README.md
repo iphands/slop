@@ -36,7 +36,9 @@ It needs root because the kernel only shows compressed extent sizes to `CAP_SYS_
   to the total, and results don't vary between runs. The other rows look smaller than they would
   alone; `csdu THAT_DIR` gives a directory's standalone size.
 - An extent that is only partly used counts in full, because all of it stays on disk.
-- Small files stored inline in metadata count their stored bytes. Holes count nothing.
+- Small files stored inline in metadata count their stored bytes, once for all snapshots that
+  still share the metadata block. (If two snapshots rewrote that block in the same transaction, there
+  are really two copies, but only one is counted.) Holes count nothing.
 - Not counted: directories, symlinks and other metadata, and extra RAID or DUP copies.
 - Like `du -x`, it stops at mount points, and also at nested subvolumes (which `du -x` walks into),
   unless given `--cross`. Boundary rows are marked `(not scanned; use --cross)`, and rows with a

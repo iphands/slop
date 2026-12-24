@@ -5,6 +5,7 @@
 //! bounds checks, so there are no `repr(packed)` structs to borrow from.
 
 use std::fs::File;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::os::fd::AsRawFd;
 
@@ -34,8 +35,9 @@ const FS_INFO: libc::Ioctl = ioc(2, 31, FS_INFO_LEN);
 /// Data that occupies disk space on behalf of a file. Holes are never reported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Extent {
-    /// Disk address identifying a shareable extent; `None` for data stored inline in metadata.
-    pub addr: Option<u64>,
+    /// Within one filesystem, equal ids are the same bytes on disk. This is the disk address, or
+    /// `inline_id` for data stored inline in metadata.
+    pub id: u64,
     /// Bytes stored on disk, after compression.
     pub disk: u64,
     /// Bytes before compression.
@@ -56,8 +58,20 @@ fn le64(b: &[u8], at: usize) -> io::Result<u64> {
     Ok(u64::from_le_bytes(s.try_into().unwrap()))
 }
 
-/// Parse a file extent item. `Ok(None)` is a hole.
-fn parse_item(item: &[u8]) -> io::Result<Option<Extent>> {
+/// Identifies data stored inline in a metadata leaf. Snapshots share whole leaves, so the same file
+/// in two of them is stored once until one of them rewrites the leaf, which changes `leaf_gen`.
+///
+/// Leaves rewritten by two snapshots in the same transaction can't be told apart, so an unchanged
+/// file in both counts once instead of twice.
+fn inline_id(ino: u64, leaf_gen: u64, item: &[u8]) -> u64 {
+    let mut h = DefaultHasher::new();
+    (ino, leaf_gen, item).hash(&mut h);
+    // Odd, so never equal to a disk address: those are multiples of the sector size.
+    h.finish() | 1
+}
+
+/// Parse a file extent item, found in a leaf of generation `leaf_gen`. `Ok(None)` is a hole.
+fn parse_item(ino: u64, leaf_gen: u64, item: &[u8]) -> io::Result<Option<Extent>> {
     if item.len() < INLINE_START {
         return Err(bad("truncated extent item"));
     }
@@ -65,7 +79,7 @@ fn parse_item(item: &[u8]) -> io::Result<Option<Extent>> {
     match item[20] {
         // Inline items are often shorter than ITEM_LEN: only the first 21 bytes are header.
         0 => Ok(Some(Extent {
-            addr: None,
+            id: inline_id(ino, leaf_gen, item),
             disk: (item.len() - INLINE_START) as u64,
             raw,
         })),
@@ -77,7 +91,7 @@ fn parse_item(item: &[u8]) -> io::Result<Option<Extent>> {
             let addr = le64(item, 21)?;
             let disk = le64(item, 29)?;
             Ok((addr != 0).then_some(Extent {
-                addr: Some(addr),
+                id: addr,
                 disk,
                 raw,
             }))
@@ -206,7 +220,7 @@ fn page_through(
             if word(8) != ino || half(24) != EXTENT_DATA_KEY {
                 continue;
             }
-            if let Some(extent) = parse_item(item)? {
+            if let Some(extent) = parse_item(ino, word(0), item)? {
                 f(extent);
             }
         }
@@ -311,43 +325,79 @@ mod tests {
     #[test]
     fn regular_and_prealloc() {
         let want = Extent {
-            addr: Some(1 << 20),
+            id: 1 << 20,
             disk: 4096,
             raw: 131072,
         };
         assert_eq!(
-            parse_item(&item(1, 1 << 20, 4096, 131072)).unwrap(),
+            parse_item(7, 1, &item(1, 1 << 20, 4096, 131072)).unwrap(),
             Some(want)
         );
         assert_eq!(
-            parse_item(&item(2, 1 << 20, 4096, 131072)).unwrap(),
+            parse_item(7, 1, &item(2, 1 << 20, 4096, 131072)).unwrap(),
             Some(want)
         );
     }
 
     #[test]
     fn hole_is_nothing() {
-        assert_eq!(parse_item(&item(1, 0, 0, 8192)).unwrap(), None);
+        assert_eq!(parse_item(7, 1, &item(1, 0, 0, 8192)).unwrap(), None);
     }
 
     #[test]
     fn inline_shorter_and_longer_than_a_regular_item() {
         for payload in [0, 1, 31, 32, 2000] {
-            let want = Extent {
-                addr: None,
-                disk: payload as u64,
-                raw: 3000,
-            };
-            assert_eq!(parse_item(&inline(payload, 3000)).unwrap(), Some(want));
+            let got = parse_item(7, 1, &inline(payload, 3000)).unwrap().unwrap();
+            assert_eq!((got.disk, got.raw), (payload as u64, 3000));
         }
     }
 
     #[test]
+    fn inline_data_is_the_same_only_in_a_shared_leaf() {
+        let a = inline(10, 10);
+        let mut b = a.clone();
+        b[INLINE_START] = 1;
+        let id = inline_id(7, 1, &a);
+        assert_eq!(id, inline_id(7, 1, &a));
+        // Another file with the same contents, a rewritten leaf, other contents.
+        for other in [
+            inline_id(8, 1, &a),
+            inline_id(7, 2, &a),
+            inline_id(7, 1, &b),
+        ] {
+            assert_ne!(id, other);
+        }
+        assert_eq!(id % 2, 1);
+    }
+
+    #[test]
+    fn leaf_generation_comes_from_the_search_header() {
+        let id = |leaf_gen: u64| {
+            let mut got = Vec::new();
+            page_through(7, &mut SearchBuf::default(), &mut |e| got.push(e), |b| {
+                let it = inline(10, 10);
+                let out = &mut b.bytes_mut()[ARGS_LEN..];
+                out[..8].copy_from_slice(&leaf_gen.to_ne_bytes());
+                out[8..16].copy_from_slice(&7u64.to_ne_bytes());
+                out[24..28].copy_from_slice(&EXTENT_DATA_KEY.to_ne_bytes());
+                out[28..32].copy_from_slice(&(it.len() as u32).to_ne_bytes());
+                out[32..32 + it.len()].copy_from_slice(&it);
+                b.bytes_mut()[64..68].copy_from_slice(&1u32.to_ne_bytes());
+                Ok(())
+            })
+            .unwrap();
+            got[0].id
+        };
+        assert_eq!(id(5), inline_id(7, 5, &inline(10, 10)));
+        assert_ne!(id(5), id(6));
+    }
+
+    #[test]
     fn malformed_items_are_errors() {
-        assert!(parse_item(&[]).is_err());
-        assert!(parse_item(&[0; INLINE_START - 1]).is_err());
-        assert!(parse_item(&item(1, 1, 1, 1)[..ITEM_LEN - 1]).is_err());
-        assert!(parse_item(&item(9, 1, 1, 1)).is_err());
+        assert!(parse_item(7, 1, &[]).is_err());
+        assert!(parse_item(7, 1, &[0; INLINE_START - 1]).is_err());
+        assert!(parse_item(7, 1, &item(1, 1, 1, 1)[..ITEM_LEN - 1]).is_err());
+        assert!(parse_item(7, 1, &item(9, 1, 1, 1)).is_err());
     }
 
     #[test]
@@ -372,7 +422,7 @@ mod tests {
             let (got, calls) = run(&items, &mut SearchBuf::default()).unwrap();
             assert!(
                 got.iter()
-                    .map(|e| e.addr.unwrap())
+                    .map(|e| e.id)
                     .eq((1..=n as u64).map(|i| i * 4096)),
                 "{n}"
             );
@@ -384,14 +434,7 @@ mod tests {
     fn oversized_item_grows_the_buffer() {
         let mut buf = SearchBuf::with_result_len(64);
         let (got, _) = run(&[(0, inline(2000, 2000))], &mut buf).unwrap();
-        assert_eq!(
-            got,
-            [Extent {
-                addr: None,
-                disk: 2000,
-                raw: 2000
-            }]
-        );
+        assert_eq!((got.len(), got[0].disk, got[0].raw), (1, 2000, 2000));
     }
 
     #[test]

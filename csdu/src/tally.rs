@@ -18,7 +18,7 @@ pub struct Row {
 }
 
 /// Something that takes up disk space. Equal `(space, id)` pairs are the same bytes on disk:
-/// an extent at a disk address in one filesystem, or an inode's own data on one device.
+/// an extent in one filesystem, or an inode's own data on one device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Chunk {
     pub space: u32,

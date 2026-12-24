@@ -353,38 +353,28 @@ impl<B: Backend> Scanner<'_, B> {
             row = self.add_row(place.root, Some(place.row), path, false);
         }
         let place = Place { row, dev, ..place };
-        let mut inode = chunk(&meta, place);
+        out.push(chunk(&meta, place));
         let Some(space) = dev.extents else {
-            out.push(inode);
             return Ok(());
         };
         let file = match file {
             Some(f) => f,
             None => open(path, flags)?,
         };
-        let result = self
-            .backend
-            .extents(&file, meta.ino(), &mut |e| match e.addr {
-                Some(id) => out.push(Chunk {
-                    space,
-                    id,
-                    row,
-                    disk: e.disk,
-                    raw: e.raw,
-                    du: 0,
-                }),
-                // Inline data belongs to the inode, so its hardlinks must not count again.
-                None => {
-                    inode.disk += e.disk;
-                    inode.raw += e.raw;
-                }
+        self.backend.extents(&file, meta.ino(), &mut |e| {
+            out.push(Chunk {
+                space,
+                id: e.id,
+                row,
+                disk: e.disk,
+                raw: e.raw,
+                du: 0,
             });
-        out.push(inode);
-        result
+        })
     }
 }
 
-/// An inode's own chunk. On btrfs its on-disk size is left at 0, for its extents to fill in;
+/// An inode's own chunk. On btrfs its on-disk size is 0, because its extents have their own chunks;
 /// elsewhere allocated blocks are the best there is.
 fn chunk(meta: &Metadata, place: Place) -> Chunk {
     let du = meta.blocks() * 512;
@@ -411,8 +401,8 @@ mod tests {
     use std::fs;
     use std::io::Read;
 
-    /// Files contain their own extents: lines of `addr disk`, with `-` for inline. A directory
-    /// called `stub` is one.
+    /// Files contain their own extents: lines of `id disk`, with `-` for inline data that is not
+    /// shared. A directory called `stub` is one.
     struct Fake;
 
     impl Backend for Fake {
@@ -424,14 +414,14 @@ mod tests {
             Ok(path.ends_with("stub"))
         }
 
-        fn extents(&self, mut file: &File, _: u64, f: &mut dyn FnMut(Extent)) -> io::Result<()> {
+        fn extents(&self, mut file: &File, ino: u64, f: &mut dyn FnMut(Extent)) -> io::Result<()> {
             let mut text = String::new();
             file.read_to_string(&mut text)?;
             for line in text.lines() {
-                let (addr, disk) = line.split_once(' ').ok_or(io::ErrorKind::InvalidData)?;
+                let (id, disk) = line.split_once(' ').ok_or(io::ErrorKind::InvalidData)?;
                 let disk = disk.parse().unwrap();
                 f(Extent {
-                    addr: addr.parse().ok(),
+                    id: id.parse().unwrap_or(u64::MAX - ino),
                     disk,
                     raw: disk,
                 });
