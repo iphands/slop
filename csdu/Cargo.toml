@@ -2,7 +2,7 @@
 name = "csdu"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.85"
 description = "du -xh --max-depth=1 | sort -h, with true compressed on-disk sizes on btrfs"
 license = "GPL-2.0-only"
 
