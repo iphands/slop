@@ -409,7 +409,8 @@ pub fn client_paths(
 /// Cache size and free space, from the read-only `/cache` mount.
 ///
 /// Walks the tree rather than calling `statvfs`, to avoid a libc dependency for
-/// one number; the cache is a few tens of thousands of files at most.
+/// one number. That is NOT cheap: `levels=1:2` alone is 4112 directories to open
+/// before counting a single file. Call it through [`DiskGauge`], never per tick.
 fn cache_disk(dir: &std::path::Path) -> Option<CacheDisk> {
     fn walk(p: &std::path::Path, acc: &mut u64, budget: &mut u32) {
         if *budget == 0 {
@@ -442,18 +443,48 @@ fn cache_disk(dir: &std::path::Path) -> Option<CacheDisk> {
     })
 }
 
+/// Remembers the last [`cache_disk`] walk and repeats it only every `every`.
+///
+/// Walking on every 5s tick was ~93% of this service's CPU, for a number that
+/// moves slowly and feeds one tile.
+#[derive(Debug, Clone)]
+pub struct DiskGauge {
+    every: std::time::Duration,
+    last: Option<(std::time::Instant, CacheDisk)>,
+}
+
+impl DiskGauge {
+    pub fn new(every: std::time::Duration) -> Self {
+        Self { every, last: None }
+    }
+
+    /// The cache size, at most `every` old. A missing `pkg/` is not remembered:
+    /// the check is one `stat`, and the tile should appear once nginx creates it.
+    pub fn read(&mut self, dir: Option<&std::path::Path>) -> Option<CacheDisk> {
+        if let Some((at, disk)) = &self.last {
+            if at.elapsed() < self.every {
+                return Some(disk.clone());
+            }
+        }
+        self.last = dir
+            .and_then(cache_disk)
+            .map(|d| (std::time::Instant::now(), d));
+        self.last.as_ref().map(|(_, d)| d.clone())
+    }
+}
+
 /// Build the whole payload.
 pub fn build(
     conn: &Connection,
     now: i64,
     ingest: Ingest,
-    cache_dir: Option<&std::path::Path>,
+    cache_disk: Option<CacheDisk>,
 ) -> Result<Payload> {
     let day = now - DAY;
     Ok(Payload {
         generated_at: now,
         ingest,
-        cache_disk: cache_dir.and_then(cache_disk),
+        cache_disk,
         kpis: Kpis {
             window: "24h".to_string(),
             all: kpi_for(conn, day, None)?,
@@ -503,6 +534,29 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs_f64()
+    }
+
+    #[test]
+    fn the_disk_gauge_walks_only_when_its_interval_has_passed() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let root = Some(dir.path());
+        let bytes = |g: &mut DiskGauge| g.read(root).map(|d| d.bytes);
+
+        let mut slow = DiskGauge::new(Duration::from_secs(3600));
+        let mut eager = DiskGauge::new(Duration::ZERO);
+        assert_eq!(bytes(&mut slow), None);
+
+        // A missing pkg/ must not be remembered for the whole interval.
+        let leaf = dir.path().join("pkg/a/bc");
+        std::fs::create_dir_all(&leaf).unwrap();
+        std::fs::write(leaf.join("one"), [0u8; 100]).unwrap();
+        assert_eq!(bytes(&mut slow), Some(100));
+        assert_eq!(bytes(&mut eager), Some(100));
+
+        std::fs::write(leaf.join("two"), [0u8; 50]).unwrap();
+        assert_eq!(bytes(&mut slow), Some(100), "inside the interval: no walk");
+        assert_eq!(bytes(&mut eager), Some(150), "interval passed: re-walked");
     }
 
     #[test]

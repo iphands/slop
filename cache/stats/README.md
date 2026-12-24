@@ -64,6 +64,7 @@ see `context/distilled.md`. An awk that treats it as one number will disagree.
 | `PKGCACHE_CACHE` | `/cache` | nginx cache, **ro**, size only; empty disables the tile |
 | `PKGCACHE_BIND` | `0.0.0.0:8081` | |
 | `PKGCACHE_TICK_SECONDS` | `5` | |
+| `PKGCACHE_DISK_SCAN_SECONDS` | `300` | how often to re-measure `PKGCACHE_CACHE`; the walk is far dearer than a tick |
 | `PKGCACHE_LOG_RETENTION_DAYS` | `3` | |
 | `PKGCACHE_DB_RETENTION_DAYS` | `30` | |
 | `PKGCACHE_WAL` | `1` | set `0` on NFS/CIFS, where SQLite WAL does not work |

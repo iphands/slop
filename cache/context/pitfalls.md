@@ -617,3 +617,31 @@ Two stacked failures, found chasing "not all repos are cached" in a child build.
 
 ## Sources
 - cache: containers/fedora/pkgcache-setup, containers/fedora/publish
+
+---
+
+# Walking nginx's cache tree on every tick burned nearly all of the stats service's CPU  [OBSERVED 2026-12-24]
+
+## Problem
+
+On noir, `pkgcache-stats` had used 1h41m of CPU in 2.9 days (~120 ms per 5 s tick) while
+nginx was writing a 2 KB log. Three quarters of it was *kernel* time, which ruled out parsing
+and SQLite. The cause was `cache_disk()`: the snapshot is deliberately rebuilt on every tick,
+even an idle one, and the rebuild included a recursive walk of `data/pkg/` for the one number
+behind the "cache X / 100 GB" tile.
+
+The walk is expensive even for a small cache: `levels=1:2` means 16 + 4096 directories to
+open, plus one `stat` per cached file. Bench on the dev machine (copy of the live DB,
+synthetic 15k-file tree on local disk): 21.7 ms/tick with the walk, 1.7 ms without.
+
+## Fix / How to avoid
+
+- `DiskGauge` (`snapshot.rs`) remembers the size and re-walks only every
+  `PKGCACHE_DISK_SCAN_SECONDS` (default 300). Everything else still updates every tick.
+- "Rebuild unconditionally" is right for the rolling windows and wrong for anything whose
+  cost scales with the *cache* rather than with new log lines. Give those their own interval.
+- `awk '{print $14,$15}' /proc/<pid>/stat` (user/system jiffies) works without root and
+  separates "too much computation" from "too many syscalls" before any code is read.
+
+## Sources
+- pkgcache: `stats/crates/stats/src/snapshot.rs` (`DiskGauge`, `cache_disk`)

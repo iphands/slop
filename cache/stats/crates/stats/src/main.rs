@@ -66,13 +66,16 @@ fn main() -> Result<()> {
 }
 
 /// Build the initial snapshot so the API has something to serve immediately.
-fn initial_snapshot(conn: &rusqlite::Connection, cfg: &config::Config) -> api::Rendered {
+fn initial_snapshot(
+    conn: &rusqlite::Connection,
+    disk: Option<snapshot::CacheDisk>,
+) -> api::Rendered {
     let ing = snapshot::Ingest {
         last_tick_at: now_secs(),
         logs_readable: true,
         ..Default::default()
     };
-    let p = snapshot::build(conn, now_secs(), ing, cfg.cache_dir.as_deref())
+    let p = snapshot::build(conn, now_secs(), ing, disk)
         .unwrap_or_else(|e| panic!("initial snapshot: {e:#}"));
     api::Rendered::build(&p)
 }
@@ -85,7 +88,9 @@ async fn run_loop(conn: rusqlite::Connection, cfg: config::Config) -> Result<()>
     // delay rather than firing a burst to "catch up".
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-    let snap = api::Snapshot::new(initial_snapshot(&conn, &cfg));
+    let mut gauge = snapshot::DiskGauge::new(std::time::Duration::from_secs(cfg.disk_scan_seconds));
+    let disk = gauge.read(cfg.cache_dir.as_deref());
+    let snap = api::Snapshot::new(initial_snapshot(&conn, disk));
 
     // The HTTP server shares the snapshot cell and gets its own connection for
     // the on-demand drilldown, so it never blocks the ingest writer.
@@ -139,7 +144,7 @@ async fn run_loop(conn: rusqlite::Connection, cfg: config::Config) -> Result<()>
         }
 
         // All ingest I/O — bounded reads + synchronous=FULL fsyncs, the
-        // snapshot's table scans, the cache-dir walk, and the hourly prune —
+        // snapshot's table scans, the occasional cache walk, and the hourly prune —
         // runs on the blocking pool, NOT on this current_thread runtime:
         // inline, a slow tick starved the HTTP task and could push
         // last_tick_at past healthz's staleness window (false 503 from a
@@ -150,6 +155,7 @@ async fn run_loop(conn: rusqlite::Connection, cfg: config::Config) -> Result<()>
         let work = conn.clone();
         let cfg2 = cfg.clone();
         let snap2 = snap.clone();
+        let mut gauge2 = gauge.clone();
         let handle = tokio::task::spawn_blocking(move || {
             let mut guard = work.lock().unwrap_or_else(|e| e.into_inner());
             let (mut readable, mut prune_at) = (last_readable, last_prune);
@@ -182,7 +188,8 @@ async fn run_loop(conn: rusqlite::Connection, cfg: config::Config) -> Result<()>
                 logs_readable: readable,
                 db_bytes: db::db_bytes(&cfg2.db_path()),
             };
-            match snapshot::build(&guard, now_secs(), ing, cfg2.cache_dir.as_deref()) {
+            let disk = gauge2.read(cfg2.cache_dir.as_deref());
+            match snapshot::build(&guard, now_secs(), ing, disk) {
                 Ok(p) => snap2.store(api::Rendered::build(&p)),
                 Err(e) => tracing::error!("snapshot rebuild failed: {e:#}"),
             }
@@ -206,13 +213,14 @@ async fn run_loop(conn: rusqlite::Connection, cfg: config::Config) -> Result<()>
                     Err(e) => tracing::error!("prune failed: {e:#}"),
                 }
             }
-            (readable, prune_at)
+            (readable, prune_at, gauge2)
         });
 
         match handle.await {
-            Ok((r, p)) => {
+            Ok((r, p, g)) => {
                 last_readable = r;
                 last_prune = p;
+                gauge = g;
             }
             // A panicking closure is reported here; the poison recovery above
             // makes the next tick safe to run.

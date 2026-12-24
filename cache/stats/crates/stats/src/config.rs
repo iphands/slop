@@ -19,6 +19,9 @@ pub struct Config {
     pub cache_dir: Option<PathBuf>,
     pub bind: String,
     pub tick_seconds: u64,
+    /// How often to re-measure `cache_dir`. Separate from the tick because the
+    /// walk costs far more than everything else a tick does.
+    pub disk_scan_seconds: u64,
     pub log_retention_days: i64,
     pub db_retention_days: i64,
     /// SQLite WAL. Must be false on NFS/CIFS, where WAL does not work.
@@ -57,6 +60,7 @@ impl Config {
             },
             bind: env_or("PKGCACHE_BIND", "0.0.0.0:8081"),
             tick_seconds: env_num("PKGCACHE_TICK_SECONDS", 5).max(1),
+            disk_scan_seconds: env_num("PKGCACHE_DISK_SCAN_SECONDS", 300),
             log_retention_days: env_num("PKGCACHE_LOG_RETENTION_DAYS", 3).max(1),
             db_retention_days: env_num("PKGCACHE_DB_RETENTION_DAYS", 30).max(1),
             wal: !matches!(
@@ -94,11 +98,13 @@ mod tests {
         std::env::remove_var("PKGCACHE_CACHE");
         std::env::remove_var("PKGCACHE_TICK_SECONDS");
         std::env::remove_var("PKGCACHE_WAL");
+        std::env::remove_var("PKGCACHE_DISK_SCAN_SECONDS");
         let c = Config::from_env();
         assert_eq!(c.logs_dir, PathBuf::from("/logs"));
         assert_eq!(c.data_dir, PathBuf::from("/data"));
         assert_eq!(c.cache_dir, Some(PathBuf::from("/cache")));
         assert_eq!(c.tick_seconds, 5);
+        assert_eq!(c.disk_scan_seconds, 300);
         assert!(c.wal);
         assert_eq!(c.db_path(), PathBuf::from("/data/stats.sqlite"));
         assert_eq!(c.lock_path(), PathBuf::from("/data/.ingest.lock"));
