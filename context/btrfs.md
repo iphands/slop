@@ -17,6 +17,8 @@
 - Shared data: same `disk_bytenr` in the same filesystem. Every subvolume has its own `st_dev`, so
   identify the filesystem by `fsid` (`BTRFS_IOC_FS_INFO`, unprivileged), not `st_dev`.
   `(st_dev, st_ino)` still identifies an inode, since inode numbers repeat between subvolumes.
+- A snapshot doesn't include nested subvolumes: each becomes an empty stub directory, inode 2, with
+  the superblock's `st_dev` and no ioctls (ENOTTY). An ext4 root is inode 2 too, so check `statfs`.
 - Data not yet written back has no extent item: `syncfs()` first if it matters.
 
 Used in: `csdu/src/btrfs.rs`

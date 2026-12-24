@@ -18,26 +18,38 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub trait Backend: Sync {
     /// The UUID of the btrfs filesystem holding `path`, or `None` if it is another kind.
     fn btrfs_id(&self, path: &Path) -> io::Result<Option<[u8; 16]>>;
+    /// Whether a directory found on btrfs only marks where a nested subvolume was when a snapshot
+    /// was taken. Snapshots don't include those: the directory is empty, and refuses ioctls.
+    fn is_stub(&self, path: &Path, ino: u64) -> io::Result<bool>;
     fn extents(&self, file: &File, ino: u64, f: &mut dyn FnMut(Extent)) -> io::Result<()>;
+}
+
+fn on_btrfs(path: &Path) -> io::Result<bool> {
+    let c = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: statfs is plain old data, `c` is NUL-terminated, and both outlive the call.
+    let magic = unsafe {
+        let mut st: libc::statfs = std::mem::zeroed();
+        if libc::statfs(c.as_ptr(), &mut st) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        st.f_type
+    };
+    Ok(magic == libc::BTRFS_SUPER_MAGIC)
 }
 
 pub struct Kernel;
 
 impl Backend for Kernel {
     fn btrfs_id(&self, path: &Path) -> io::Result<Option<[u8; 16]>> {
-        let c = CString::new(path.as_os_str().as_bytes())?;
-        // SAFETY: statfs is plain old data, `c` is NUL-terminated, and both outlive the call.
-        let magic = unsafe {
-            let mut st: libc::statfs = std::mem::zeroed();
-            if libc::statfs(c.as_ptr(), &mut st) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            st.f_type
-        };
-        if magic != libc::BTRFS_SUPER_MAGIC {
+        if !on_btrfs(path)? {
             return Ok(None);
         }
         btrfs::fsid(&open(path, 0)?).map(Some)
+    }
+
+    fn is_stub(&self, path: &Path, ino: u64) -> io::Result<bool> {
+        // BTRFS_EMPTY_SUBVOL_DIR_OBJECTID. But a mounted ext4 has a root inode 2 as well.
+        Ok(ino == 2 && on_btrfs(path)?)
     }
 
     fn extents(&self, file: &File, ino: u64, f: &mut dyn FnMut(Extent)) -> io::Result<()> {
@@ -286,6 +298,12 @@ impl<B: Backend> Scanner<'_, B> {
             ..parent
         };
         let listed = place.depth <= self.opts.max_depth;
+        if parent.dev.extents.is_some() && self.backend.is_stub(&path, meta.ino())? {
+            if listed {
+                self.add_row(parent.root, Some(parent.row), &path, false);
+            }
+            return Ok(());
+        }
         if is_boundary(meta, &parent.dev, self.opts.cross) {
             // List it, as du -x does for a mount point, but do not descend.
             if listed {
@@ -393,12 +411,17 @@ mod tests {
     use std::fs;
     use std::io::Read;
 
-    /// Files contain their own extents: lines of `addr disk`, with `-` for inline.
+    /// Files contain their own extents: lines of `addr disk`, with `-` for inline. A directory
+    /// called `stub` is one.
     struct Fake;
 
     impl Backend for Fake {
         fn btrfs_id(&self, _: &Path) -> io::Result<Option<[u8; 16]>> {
             Ok(Some([1; 16]))
+        }
+
+        fn is_stub(&self, path: &Path, _: u64) -> io::Result<bool> {
+            Ok(path.ends_with("stub"))
         }
 
         fn extents(&self, mut file: &File, _: u64, f: &mut dyn FnMut(Extent)) -> io::Result<()> {
@@ -422,6 +445,10 @@ mod tests {
     impl Backend for NotBtrfs {
         fn btrfs_id(&self, _: &Path) -> io::Result<Option<[u8; 16]>> {
             Ok(None)
+        }
+
+        fn is_stub(&self, _: &Path, _: u64) -> io::Result<bool> {
+            panic!("stubs are only looked for on btrfs")
         }
 
         fn extents(&self, _: &File, _: u64, _: &mut dyn FnMut(Extent)) -> io::Result<()> {
@@ -527,6 +554,26 @@ mod tests {
     fn separate_inline_files_both_count() {
         let t = tree(&[("a/x", "- 3\n"), ("a/y", "- 3\n")]);
         assert_eq!(sizes(&t, D1).0, pairs(&[("", 6), ("a", 6)]));
+    }
+
+    #[test]
+    fn stubs_are_empty_directories_and_not_errors() {
+        // A real one can't have contents; these show that it isn't opened.
+        let t = tree(&[("a/stub/f", "nonsense"), ("stub/f", "nonsense")]);
+        for cross in [false, true] {
+            let opts = Options { cross, ..D1 };
+            let want = pairs(&[("", 0), ("a", 0), ("stub", 0)]);
+            assert_eq!(sizes(&t, opts), (want, false));
+            let f = scan(&Fake, &[t.path().to_owned()], opts);
+            assert!(f.rows.iter().all(|r| !r.boundary && !r.skipped));
+        }
+    }
+
+    #[test]
+    fn only_real_btrfs_stubs_have_inode_2() {
+        // /proc's subdirectories aren't on btrfs, whatever their inode.
+        assert!(!Kernel.is_stub(Path::new("/proc"), 2).unwrap());
+        assert!(!Kernel.is_stub(Path::new("/nonexistent"), 256).unwrap());
     }
 
     #[test]
@@ -674,6 +721,9 @@ mod tests {
         impl Backend for NoExtents {
             fn btrfs_id(&self, _: &Path) -> io::Result<Option<[u8; 16]>> {
                 Ok(Some([1; 16]))
+            }
+            fn is_stub(&self, _: &Path, _: u64) -> io::Result<bool> {
+                Ok(false)
             }
             fn extents(&self, _: &File, _: u64, _: &mut dyn FnMut(Extent)) -> io::Result<()> {
                 Ok(())
