@@ -1,7 +1,7 @@
 //! Parallel directory walk that collects a `Chunk` for everything stored on disk.
 
 use crate::btrfs::{self, Extent, SearchBuf};
-use crate::tally::{Chunk, Row};
+use crate::tally::{Chunk, Chunks, Row};
 use rayon::Scope;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -9,10 +9,10 @@ use std::ffi::CString;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirEntryExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, RwLock};
 
 /// The kernel calls the scan depends on, replaceable in tests.
 pub trait Backend: Sync {
@@ -100,7 +100,7 @@ impl Spaces {
 
 pub struct Found {
     pub rows: Vec<Row>,
-    pub chunks: Vec<Chunk>,
+    pub chunks: Chunks,
     /// Chunk namespaces whose sizes are `st_blocks`, not real on-disk sizes.
     pub estimated: HashSet<u32>,
     pub had_errors: bool,
@@ -109,9 +109,9 @@ pub struct Found {
 struct Scanner<'a, B> {
     backend: &'a B,
     opts: Options,
-    rows: Mutex<Vec<Row>>,
+    rows: RwLock<Vec<Row>>,
     spaces: Mutex<Spaces>,
-    chunks: Mutex<Vec<Vec<Chunk>>>,
+    chunks: Chunks,
     had_errors: AtomicBool,
 }
 
@@ -124,14 +124,40 @@ struct Place {
     dev: Dev,
 }
 
+/// What reading one directory has turned up so far.
+#[derive(Default)]
+struct Batch {
+    /// The directory's own chunk. Files that have no other links and no row of their own are added
+    /// to it, since they can only be found again together with it. This saves a chunk per file.
+    dir: Option<Chunk>,
+    /// Whether `dir` holds anything.
+    used: bool,
+    chunks: Vec<Chunk>,
+}
+
+impl Batch {
+    /// Add a file's own chunk. `alone`: it has no other links, and isn't a mount point.
+    fn push(&mut self, c: Chunk, alone: bool) {
+        match &mut self.dir {
+            Some(d) if alone && (d.space, d.row) == (c.space, c.row) => {
+                d.disk += c.disk;
+                d.raw += c.raw;
+                d.du += c.du;
+                self.used = true;
+            }
+            _ => self.chunks.push(c),
+        }
+    }
+}
+
 /// Scan `roots`. A symlink given as a root is followed; no others are.
 pub fn scan<B: Backend>(backend: &B, roots: &[PathBuf], opts: Options) -> Found {
     let s = Scanner {
         backend,
         opts,
-        rows: Mutex::default(),
+        rows: RwLock::default(),
         spaces: Mutex::default(),
-        chunks: Mutex::default(),
+        chunks: Chunks::default(),
         had_errors: AtomicBool::new(false),
     };
     rayon::scope(|scope| {
@@ -143,7 +169,7 @@ pub fn scan<B: Backend>(backend: &B, roots: &[PathBuf], opts: Options) -> Found 
     });
     Found {
         rows: s.rows.into_inner().unwrap(),
-        chunks: s.chunks.into_inner().unwrap().concat(),
+        chunks: s.chunks,
         estimated: s.spaces.into_inner().unwrap().estimated,
         had_errors: s.had_errors.into_inner(),
     }
@@ -177,7 +203,7 @@ impl<B: Backend> Scanner<'_, B> {
     }
 
     fn add_row(&self, root: usize, parent: Option<u32>, path: &Path, boundary: bool) -> u32 {
-        let mut rows = self.rows.lock().unwrap();
+        let mut rows = self.rows.write().unwrap();
         rows.push(Row {
             root,
             parent,
@@ -190,7 +216,16 @@ impl<B: Backend> Scanner<'_, B> {
 
     /// Note that something inside a row is left out.
     fn mark_skipped(&self, row: u32) {
-        self.rows.lock().unwrap()[row as usize].skipped = true;
+        self.rows.write().unwrap()[row as usize].skipped = true;
+    }
+
+    fn finish(&self, batch: Batch) {
+        let dir = batch.dir.filter(|_| batch.used);
+        self.chunks
+            .add(batch.chunks.into_iter().chain(dir), |a, b| {
+                let rows = self.rows.read().unwrap();
+                rows[a as usize].order(&rows[b as usize]).is_lt()
+            });
     }
 
     fn dev(&self, path: &Path, dev: u64) -> io::Result<Dev> {
@@ -237,9 +272,9 @@ impl<B: Backend> Scanner<'_, B> {
             let path = path.to_owned();
             scope.spawn(move |scope| self.dir(scope, &path, place));
         } else if meta.is_file() {
-            let mut out = Vec::new();
-            self.file(path, 0, place, &mut out)?;
-            self.chunks.lock().unwrap().push(out);
+            let mut batch = Batch::default();
+            self.file(path, None, place, &mut batch)?;
+            self.finish(batch);
         }
         Ok(())
     }
@@ -249,9 +284,13 @@ impl<B: Backend> Scanner<'_, B> {
             Ok(e) => e,
             Err(e) => return self.warn(path, &e),
         };
-        let mut out = Vec::new();
+        let mut batch = Batch::default();
         match path.metadata() {
-            Ok(meta) => out.extend(node(&meta, place)),
+            Ok(meta) if meta.dev() == place.dev.dev => {
+                batch.dir = Some(chunk(&meta, place));
+                batch.used = meta.blocks() > 0;
+            }
+            Ok(_) => {}
             Err(e) => self.warn(path, &e),
         }
         for entry in entries {
@@ -267,9 +306,9 @@ impl<B: Backend> Scanner<'_, B> {
                 if t.is_dir() {
                     self.subdir(scope, child.clone(), &entry.metadata()?, place)
                 } else if t.is_file() {
-                    self.file(&child, libc::O_NOFOLLOW, place, &mut out)
+                    self.file(&child, Some(entry.ino()), place, &mut batch)
                 } else {
-                    out.extend(node(&entry.metadata()?, place));
+                    batch.chunks.extend(node(&entry.metadata()?, place));
                     Ok(())
                 }
             });
@@ -277,13 +316,7 @@ impl<B: Backend> Scanner<'_, B> {
                 self.warn(&child, &e);
             }
         }
-        // A fragmented file can refer to the same extent many times.
-        out.sort_unstable();
-        out.dedup();
-        if !out.is_empty() {
-            out.shrink_to_fit();
-            self.chunks.lock().unwrap().push(out);
-        }
+        self.finish(batch);
     }
 
     fn subdir<'s>(
@@ -323,14 +356,26 @@ impl<B: Backend> Scanner<'_, B> {
         Ok(())
     }
 
-    /// `flags` is `O_NOFOLLOW`, except for files named on the command line.
-    fn file(&self, path: &Path, flags: i32, place: Place, out: &mut Vec<Chunk>) -> io::Result<()> {
+    /// `entry_ino` is the inode number in the directory entry, or `None` for a file named on the
+    /// command line. Only those may be symlinks.
+    fn file(
+        &self,
+        path: &Path,
+        entry_ino: Option<u64>,
+        place: Place,
+        batch: &mut Batch,
+    ) -> io::Result<()> {
+        let flags = if entry_ino.is_some() {
+            libc::O_NOFOLLOW
+        } else {
+            0
+        };
         // Opening is only needed, and only known to be harmless, on btrfs.
         let (file, meta) = if place.dev.extents.is_some() {
             let file = open(path, flags)?;
             let meta = file.metadata()?;
             (Some(file), meta)
-        } else if flags & libc::O_NOFOLLOW != 0 {
+        } else if entry_ino.is_some() {
             (None, path.symlink_metadata()?)
         } else {
             (None, path.metadata()?)
@@ -349,11 +394,13 @@ impl<B: Backend> Scanner<'_, B> {
         }
 
         let mut row = place.row;
-        if self.opts.all && flags & libc::O_NOFOLLOW != 0 && place.depth < self.opts.max_depth {
+        if self.opts.all && entry_ino.is_some() && place.depth < self.opts.max_depth {
             row = self.add_row(place.root, Some(place.row), path, false);
         }
         let place = Place { row, dev, ..place };
-        out.push(chunk(&meta, place));
+        // With a file mounted over it, the entry still has the inode number of the one below.
+        let alone = meta.nlink() == 1 && entry_ino == Some(meta.ino());
+        batch.push(chunk(&meta, place), alone);
         let Some(space) = dev.extents else {
             return Ok(());
         };
@@ -362,7 +409,7 @@ impl<B: Backend> Scanner<'_, B> {
             None => open(path, flags)?,
         };
         self.backend.extents(&file, meta.ino(), &mut |e| {
-            out.push(Chunk {
+            batch.chunks.push(Chunk {
                 space,
                 id: e.id,
                 row,
@@ -585,6 +632,29 @@ mod tests {
         assert!(listed[0].size.skipped && !listed[0].boundary);
         assert!(listed.iter().any(|e| e.boundary && e.size.skipped));
         assert!(listed.iter().any(|e| !e.size.skipped));
+    }
+
+    #[test]
+    fn single_files_share_their_directory_s_chunk() {
+        let c = |space, id, row| Chunk {
+            space,
+            id,
+            row,
+            disk: 0,
+            raw: 0,
+            du: 8,
+        };
+        let mut b = Batch {
+            dir: Some(c(1, 256, 0)),
+            ..Batch::default()
+        };
+        b.push(c(1, 300, 0), true);
+        assert!(b.used && b.chunks.is_empty() && b.dir.unwrap().du == 16);
+        // Not if it could turn up elsewhere, has its own row, or is on another device.
+        b.push(c(1, 301, 0), false);
+        b.push(c(1, 302, 1), true);
+        b.push(c(2, 303, 0), true);
+        assert!(b.chunks.len() == 3 && b.dir.unwrap().du == 16);
     }
 
     #[test]
