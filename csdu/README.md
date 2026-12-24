@@ -54,4 +54,6 @@ nothing could be measured.
 `cargo test` needs no privileges. `scripts/verify.sh [-t] [TREE...]`, run as root, compares byte
 counts with `compsize` on a generated tree and on any idle TREE you name; `-t` adds timings.
 The two differ in one case, which the script allows for: compsize counts an inline file again for
-each of its hardlinks.
+each of its hardlinks. The script has not been run yet: `TREE_SEARCH_V2` needs
+`CAP_SYS_ADMIN`, which the development container drops even for uid 0, and
+`compsize`/`btrfs-progs` were not installed there.

@@ -66,7 +66,7 @@ mkdir -p "$here/target"
 fix=$(mktemp -d "$here/target/verify.XXXXXX") || die "cannot create a test tree"
 cleanup() {
     local s
-    for s in "$fix/snap" "$fix/tree/sub"; do
+    for s in "$fix/snap" "$fix/tree/sub/nested" "$fix/tree/sub"; do
         [[ -d $s ]] && btrfs subvolume delete "$s" >/dev/null
     done
     rm -rf --one-file-system "$fix"
@@ -108,6 +108,9 @@ echo "== nested subvolume and snapshot"
 before=$(total "$t")
 btrfs subvolume create "$t/sub" >/dev/null || die "cannot create a subvolume"
 head -c 1M /dev/urandom >"$t/sub/file"
+btrfs subvolume create "$t/sub/nested" >/dev/null || die "cannot create a nested subvolume"
+# Enough small files, stored inline in metadata, to need many leaves for the snapshot to share.
+for ((i = 0; i < 500; i++)); do head -c 1000 /dev/urandom >"$t/sub/small$i"; done
 sync -f "$t"
 sub=$(total "$t/sub")
 check "subvolume size" "$sub" "$(compsize_raw "$t/sub")"
@@ -116,6 +119,14 @@ check "subvolume included by --cross" "$(total --cross "$t")" $((before + sub))
 btrfs subvolume snapshot "$t/sub" "$fix/snap" >/dev/null || die "cannot create a snapshot"
 sync -f "$t"
 check "snapshot adds nothing" "$(total --cross "$t/sub" "$fix/snap")" "$sub"
+# The snapshot has an empty stub where the nested subvolume was.
+for opt in "" --cross; do
+    out=$("$csdu" $opt -b "$fix/snap" 2>&1 >/dev/null)
+    check "snapshot with a stub, no errors${opt:+ ($opt)}" "status $? '$out'" "status 0 ''"
+done
+check "stub is not marked" "$("$csdu" -b "$fix/snap" | grep -c 'not scanned')" 0
+check "left-out subvolume marks the rows above it" \
+    "$("$csdu" -b -d0 "$t" | cut -f4)" "(parts not scanned; use --cross)"
 
 for tree in "$@"; do
     echo "== $tree"
