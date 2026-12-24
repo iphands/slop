@@ -164,14 +164,21 @@ impl<B: Backend> Scanner<'_, B> {
         eprintln!("csdu: {}: {e}", path.display());
     }
 
-    fn add_row(&self, root: usize, parent: Option<u32>, path: &Path) -> u32 {
+    fn add_row(&self, root: usize, parent: Option<u32>, path: &Path, boundary: bool) -> u32 {
         let mut rows = self.rows.lock().unwrap();
         rows.push(Row {
             root,
             parent,
             path: path.to_owned(),
+            boundary,
+            skipped: false,
         });
         rows.len() as u32 - 1
+    }
+
+    /// Note that something inside a row is left out.
+    fn mark_skipped(&self, row: u32) {
+        self.rows.lock().unwrap()[row as usize].skipped = true;
     }
 
     fn dev(&self, path: &Path, dev: u64) -> io::Result<Dev> {
@@ -207,7 +214,7 @@ impl<B: Backend> Scanner<'_, B> {
     fn root<'s>(&'s self, scope: &Scope<'s>, root: usize, path: &Path) -> io::Result<()> {
         let meta = path.metadata()?;
         let dev = self.dev(path, meta.dev())?;
-        let row = self.add_row(root, None, path);
+        let row = self.add_row(root, None, path, false);
         let place = Place {
             root,
             row,
@@ -278,18 +285,21 @@ impl<B: Backend> Scanner<'_, B> {
             depth: parent.depth + 1,
             ..parent
         };
+        let listed = place.depth <= self.opts.max_depth;
         if is_boundary(meta, &parent.dev, self.opts.cross) {
             // List it, as du -x does for a mount point, but do not descend.
-            if place.depth <= self.opts.max_depth {
-                self.add_row(parent.root, Some(parent.row), &path);
+            if listed {
+                self.add_row(parent.root, Some(parent.row), &path, true);
+            } else {
+                self.mark_skipped(parent.row);
             }
             return Ok(());
         }
         if meta.dev() != parent.dev.dev {
             place.dev = self.dev(&path, meta.dev())?;
         }
-        if place.depth <= self.opts.max_depth {
-            place.row = self.add_row(parent.root, Some(parent.row), &path);
+        if listed {
+            place.row = self.add_row(parent.root, Some(parent.row), &path, false);
         }
         scope.spawn(move |scope| self.dir(scope, &path, place));
         Ok(())
@@ -314,6 +324,7 @@ impl<B: Backend> Scanner<'_, B> {
         if meta.dev() != dev.dev {
             // Another file bind-mounted over this one.
             if !self.opts.cross {
+                self.mark_skipped(place.row);
                 return Ok(());
             }
             dev = self.dev(path, meta.dev())?;
@@ -321,7 +332,7 @@ impl<B: Backend> Scanner<'_, B> {
 
         let mut row = place.row;
         if self.opts.all && flags & libc::O_NOFOLLOW != 0 && place.depth < self.opts.max_depth {
-            row = self.add_row(place.root, Some(place.row), path);
+            row = self.add_row(place.root, Some(place.row), path, false);
         }
         let place = Place { row, dev, ..place };
         let mut inode = chunk(&meta, place);
@@ -516,6 +527,27 @@ mod tests {
     fn separate_inline_files_both_count() {
         let t = tree(&[("a/x", "- 3\n"), ("a/y", "- 3\n")]);
         assert_eq!(sizes(&t, D1).0, pairs(&[("", 6), ("a", 6)]));
+    }
+
+    #[test]
+    fn unlisted_boundaries_mark_the_row_above_them() {
+        // /dev/shm or /dev/pts is a mount point on any Linux system that has a /dev at all.
+        let dev = Path::new("/dev").metadata().unwrap().dev();
+        let mounted = ["/dev/shm", "/dev/pts"]
+            .iter()
+            .any(|p| Path::new(p).metadata().is_ok_and(|m| m.dev() != dev));
+        assert!(mounted, "no mount point to test with");
+        let entries = |max_depth| {
+            let opts = Options { max_depth, ..D1 };
+            let f = scan(&NotBtrfs, &["/dev".into()], opts);
+            tally(f.rows, f.chunks, &f.estimated)
+        };
+        let top = entries(0);
+        assert!(top.len() == 1 && top[0].size.skipped && !top[0].boundary);
+        let listed = entries(1);
+        assert!(listed[0].size.skipped && !listed[0].boundary);
+        assert!(listed.iter().any(|e| e.boundary && e.size.skipped));
+        assert!(listed.iter().any(|e| !e.size.skipped));
     }
 
     #[test]

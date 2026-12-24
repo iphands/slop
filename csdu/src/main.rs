@@ -141,7 +141,14 @@ fn sort(entries: &mut [Entry]) {
     entries.sort_by_key(|e| (single && e.is_root, e.size.disk));
 }
 
-fn write_row(out: &mut impl Write, path: &[u8], size: Size, cli: &Cli, w: usize) -> io::Result<()> {
+fn write_row(
+    out: &mut impl Write,
+    path: &[u8],
+    size: Size,
+    boundary: bool,
+    cli: &Cli,
+    w: usize,
+) -> io::Result<()> {
     let show = |n: u64| if cli.bytes { n.to_string() } else { human(n) };
     write!(out, "{:<w$}\t{:<w$}\t", show(size.disk), show(size.du))?;
     if cli.compression {
@@ -155,7 +162,11 @@ fn write_row(out: &mut impl Write, path: &[u8], size: Size, cli: &Cli, w: usize)
         write!(out, "{:<w$}\t{ratio}\t", show(size.raw))?;
     }
     out.write_all(path)?;
-    out.write_all(if size.estimated {
+    out.write_all(if boundary {
+        b"\t(not scanned; use --cross)\n"
+    } else if size.skipped {
+        b"\t(parts not scanned; use --cross)\n"
+    } else if size.estimated {
         b"\t(includes non-btrfs files)\n"
     } else {
         b"\n"
@@ -170,12 +181,12 @@ fn write_all(mut entries: Vec<Entry>, cli: &Cli) -> io::Result<()> {
         roots += 1;
     }
     sort(&mut entries);
-    let mut rows: Vec<(&[u8], Size)> = entries
+    let mut rows: Vec<(&[u8], Size, bool)> = entries
         .iter()
-        .map(|e| (e.path.as_os_str().as_bytes(), e.size))
+        .map(|e| (e.path.as_os_str().as_bytes(), e.size, e.boundary))
         .collect();
     if roots > 1 {
-        rows.push((b"total", total));
+        rows.push((b"total", total, false));
     }
     if cli.reverse {
         rows.reverse();
@@ -191,8 +202,8 @@ fn write_all(mut entries: Vec<Entry>, cli: &Cli) -> io::Result<()> {
         }
         writeln!(out, "PATH")?;
     }
-    for (path, size) in rows {
-        write_row(&mut out, path, size, cli, w)?;
+    for (path, size, boundary) in rows {
+        write_row(&mut out, path, size, boundary, cli, w)?;
     }
     out.flush()
 }
@@ -250,11 +261,12 @@ mod tests {
         Entry {
             path: path.into(),
             is_root,
+            boundary: false,
             size: Size {
                 disk,
                 raw: disk,
                 du: disk,
-                estimated: false,
+                ..Size::default()
             },
         }
     }
@@ -308,6 +320,33 @@ mod tests {
             entry("y", true, 3),
         ];
         assert_eq!(sorted(e), ["x/a", "y", "x"]);
+    }
+
+    #[test]
+    fn boundary_rows_are_marked_and_beat_estimated() {
+        let size = |estimated| Size {
+            estimated,
+            ..Size::default()
+        };
+        let mut out = Vec::new();
+        let cli = Cli::parse_from(["csdu", "-b"]);
+        write_row(&mut out, b"./sub", size(false), true, &cli, 0).unwrap();
+        assert_eq!(out, b"0\t0\t./sub\t(not scanned; use --cross)\n");
+        out.clear();
+        // A boundary row has no chunks, so it can never be estimated,
+        // but the marker must win if both flags were ever set.
+        write_row(&mut out, b"./mnt", size(true), true, &cli, 0).unwrap();
+        assert_eq!(out, b"0\t0\t./mnt\t(not scanned; use --cross)\n");
+        out.clear();
+        write_row(&mut out, b"./a", size(true), false, &cli, 0).unwrap();
+        assert_eq!(out, b"0\t0\t./a\t(includes non-btrfs files)\n");
+        out.clear();
+        let partial = Size {
+            skipped: true,
+            ..Size::default()
+        };
+        write_row(&mut out, b"./var", partial, false, &cli, 0).unwrap();
+        assert_eq!(out, b"0\t0\t./var\t(parts not scanned; use --cross)\n");
     }
 
     #[test]

@@ -11,6 +11,10 @@ pub struct Row {
     pub root: usize,
     pub parent: Option<u32>,
     pub path: PathBuf,
+    /// A mount point or nested subvolume listed but not descended into.
+    pub boundary: bool,
+    /// Has a mount point or nested subvolume somewhere inside that was not descended into.
+    pub skipped: bool,
 }
 
 /// Something that takes up disk space. Equal `(space, id)` pairs are the same bytes on disk:
@@ -33,6 +37,8 @@ pub struct Size {
     pub du: u64,
     /// Includes files whose real on-disk size is unknown (not on btrfs).
     pub estimated: bool,
+    /// Leaves out a mount point or nested subvolume.
+    pub skipped: bool,
 }
 
 impl Size {
@@ -41,6 +47,7 @@ impl Size {
         self.raw += o.raw;
         self.du += o.du;
         self.estimated |= o.estimated;
+        self.skipped |= o.skipped;
     }
 }
 
@@ -48,6 +55,8 @@ impl Size {
 pub struct Entry {
     pub path: PathBuf,
     pub is_root: bool,
+    /// A mount point or nested subvolume listed but not descended into.
+    pub boundary: bool,
     pub size: Size,
 }
 
@@ -71,7 +80,13 @@ pub fn tally(rows: Vec<Row>, mut chunks: Vec<Chunk>, estimated: &HashSet<u32>) -
     chunks.par_sort_unstable();
     chunks.dedup_by_key(|c| (c.space, c.id));
 
-    let mut sizes = vec![Size::default(); rows.len()];
+    let mut sizes: Vec<Size> = order
+        .iter()
+        .map(|&i| Size {
+            skipped: rows[i as usize].skipped || rows[i as usize].boundary,
+            ..Size::default()
+        })
+        .collect();
     for c in &chunks {
         let estimated = estimated.contains(&c.space);
         sizes[c.row as usize].add(Size {
@@ -79,6 +94,7 @@ pub fn tally(rows: Vec<Row>, mut chunks: Vec<Chunk>, estimated: &HashSet<u32>) -
             raw: c.raw,
             du: c.du,
             estimated,
+            skipped: false,
         });
     }
     for r in (0..order.len()).rev() {
@@ -97,6 +113,7 @@ pub fn tally(rows: Vec<Row>, mut chunks: Vec<Chunk>, estimated: &HashSet<u32>) -
             Entry {
                 path: row.path,
                 is_root: row.parent.is_none(),
+                boundary: row.boundary,
                 size,
             }
         })
@@ -112,6 +129,8 @@ mod tests {
             root,
             parent,
             path: path.into(),
+            boundary: false,
+            skipped: false,
         }
     }
 
@@ -216,6 +235,24 @@ mod tests {
         assert_eq!(
             got.iter().map(|e| e.size.estimated).collect::<Vec<_>>(),
             [true, true, false]
+        );
+    }
+
+    #[test]
+    fn skipped_parts_mark_every_row_above_them() {
+        let mut rows = vec![
+            row(0, None, "."),
+            row(0, Some(0), "./deep"),
+            row(0, Some(0), "./full"),
+            row(0, Some(0), "./list"),
+            row(0, Some(3), "./list/mnt"),
+        ];
+        rows[1].skipped = true;
+        rows[4].boundary = true;
+        let got = tally(rows, vec![], &HashSet::new());
+        assert_eq!(
+            got.iter().map(|e| e.size.skipped).collect::<Vec<_>>(),
+            [true, true, false, true, true]
         );
     }
 }

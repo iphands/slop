@@ -38,8 +38,10 @@ It needs root because the kernel only shows compressed extent sizes to `CAP_SYS_
 - An extent that is only partly used counts in full, because all of it stays on disk.
 - Small files stored inline in metadata count their stored bytes. Holes count nothing.
 - Not counted: directories, symlinks and other metadata, and extra RAID or DUP copies.
-- Like `du -x`, it stops at mount points and nested subvolumes unless given `--cross`. Files that
-  aren't on btrfs are then counted by `st_blocks` in both columns, and rows that include any are marked.
+- Like `du -x`, it stops at mount points, and also at nested subvolumes (which `du -x` walks into),
+  unless given `--cross`. Boundary rows are marked `(not scanned; use --cross)`, and rows with a
+  boundary somewhere inside `(parts not scanned; use --cross)`. With `--cross`, files that
+  aren't on btrfs are counted by `st_blocks` in both columns, and rows that include any are marked.
 - With several PATHs, a `total` line is added, and a PATH inside another is skipped.
 
 Exit status: 0 if everything was counted, 1 if some files or PATHs could not be read, 2 if
